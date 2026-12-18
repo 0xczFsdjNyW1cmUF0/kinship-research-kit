@@ -80,7 +80,8 @@ def private(path, directory=False):
             if kind == 1:  # ACCESS_DENIED_ACE
                 continue
             if kind != 0 or security.ConvertSidToStringSid(sid) not in {
-                    current, "S-1-5-18", "S-1-5-32-544"}:
+                    # OWNER RIGHTS resolves to the current user after the owner check above.
+                    current, "S-1-3-4", "S-1-5-18", "S-1-5-32-544"}:
                 raise ValueError("private Windows ACL required; use a new local private directory")
     except pywintypes.error as exc:
         raise ValueError("Windows ACL check failed") from exc

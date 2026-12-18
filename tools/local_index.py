@@ -460,17 +460,18 @@ def batch(a):
         raise ValueError("invalid range")
     print(json.dumps({"manifest":a.manifest,"sha256":sha(data),"range":[a.first,a.last]}),flush=True)
     engine = None
-    if sys.platform == "darwin" and ocr["probe"]()["status"] == "unavailable":
-        print(json.dumps(dict(finished=False, error="ocr_unavailable", engine="apple-vision",
-                              visual="unverified")))
-        return 2
-    if sys.platform != "darwin":
-        try:
-            engine = ocr["setup"]()
-        except (ValueError, OSError):
-            print(json.dumps(dict(finished=False, error="ocr_unavailable", engine="tesseract",
-                                  required=["rus","eng"], visual="unverified")))
+    if any(a.first <= frame <= a.last for frame in records):
+        if sys.platform == "darwin" and ocr["probe"]()["status"] == "unavailable":
+            print(json.dumps(dict(finished=False, error="ocr_unavailable", engine="apple-vision",
+                                  visual="unverified")))
             return 2
+        if sys.platform != "darwin":
+            try:
+                engine = ocr["setup"]()
+            except (ValueError, OSError):
+                print(json.dumps(dict(finished=False, error="ocr_unavailable", engine="tesseract",
+                                      required=["rus","eng"], visual="unverified")))
+                return 2
     seen={}
     incomplete=False
     for n in range(a.first,a.last+1):

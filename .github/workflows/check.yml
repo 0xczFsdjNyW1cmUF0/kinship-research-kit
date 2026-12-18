@@ -3,6 +3,9 @@ on:
   push:
     branches: [main]
   pull_request:
+concurrency:
+  group: synthetic-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -44,9 +47,30 @@ jobs:
         with:
           python-version: '3.13'
       - run: 'python -m pip install --only-binary=:all: pywin32==311'
-      - name: Test Windows adapters and case exchange
-        run: python -IB -X utf8 -m unittest discover -s tools -v -p test_platforms.py
-      - run: python -IB -X utf8 -m unittest discover -s tools -v -p test_case.py
-      - run: python -IB -X utf8 -m unittest discover -s tools -v -p test_print_ocr.py
-      - run: python -IB -X utf8 toolkit.py doctor --self-test
-      - run: python -IB -X utf8 release.py staged
+      - name: Test Windows using the runner account as file owner
+        shell: python
+        run: |
+          # Elevated runners default to group ownership. Keep the application
+          # owner check intact and create test files as the individual user.
+          import ctypes as c
+          import subprocess
+          import sys
+          import win32api
+          import win32security as security
+          token = security.OpenProcessToken(win32api.GetCurrentProcess(), 0x88)
+          sid = security.GetTokenInformation(token, security.TokenUser)[0]
+          owner = c.c_void_p()
+          api = c.windll.advapi32
+          if not api.ConvertStringSidToSidW(security.ConvertSidToStringSid(sid), c.byref(owner)):
+              raise c.WinError()
+          if not api.SetTokenInformation(c.c_void_p(int(token)), 4, c.byref(owner), c.sizeof(owner)):
+              raise c.WinError()
+          token.Close()
+          c.windll.kernel32.LocalFree(owner)
+          def run(*args):
+              return subprocess.call([sys.executable, "-IB", "-X", "utf8", *args])
+          results = [run("-m", "unittest", "discover", "-s", "tools", "-v", "-p", name)
+                     for name in ("test_platforms.py", "test_case.py", "test_print_ocr.py")]
+          results.append(run("toolkit.py", "doctor", "--self-test"))
+          results.append(run("release.py", "staged"))
+          sys.exit(int(any(results)))
