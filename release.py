@@ -1,0 +1,120 @@
+"""Audit a source-only distribution and optionally create an exclusive local ZIP."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import re
+import stat
+import zipfile
+
+ROOT = Path(__file__).resolve().parent
+ARCHIVE_ROOT = "kinship-research-kit/"
+FILES = """
+.gitignore AGENTS.md LICENSE README.md README.en.md SECURITY.md
+examples/card.json examples/sample.txt release.py toolkit.py
+tools/local_index.py tools/preflight.py tools/private_sqlite.py tools/research.py
+tools/sector_pace.py tools/validate_gedcom.py tools/vision_local.swift
+tools/test_fts.py tools/test_gedcom_safety.py tools/test_local_index.py
+tools/test_research.py tools/test_sector_pace.py tools/test_workspace.py
+tools/test_release.py tools/boundary.py tools/test_migration.py
+tools/test_transactions.py tools/test_storage.py tools/test_catalog.py tools/test_integrity.py
+tools/transfer.py tools/disk.py tools/library.py tools/test_features.py
+""".split()
+SENSITIVE = re.compile(
+    r"/(?:Users|home)/[^/\s]+/|[A-Za-z]:[\\/]Users[\\/]|"
+    r"(?i:[\w.+-]+@[\w.-]+\.[a-z]{2,})|"
+    r"(?i:-{5}BEGIN [^\n]*PRIVATE KEY-----|github_pat_[\w]{12,}|gh[pousr]_[\w]{20,}|"
+    r"AKIA[A-Z0-9]{16}|Bearer\s+[\w.-]{16,})|"
+    r"\b[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\b"
+)
+
+
+def collect(root):
+    permitted = set(FILES)
+    if len(permitted) != len(FILES):
+        raise ValueError("duplicate allowlist entry")
+    payload = {}
+    for path in root.rglob("*"):
+        key = path.relative_to(root).as_posix()
+        if path.relative_to(root).parts[0] == ".git":
+            continue
+        info = path.lstat()
+        if stat.S_ISDIR(info.st_mode) and key in ("tools", "examples"):
+            continue
+        if key not in permitted or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("unexpected file, directory or link")
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            if not os.path.samestat(info, os.fstat(stream.fileno())):
+                raise ValueError("source changed")
+            data = stream.read()
+            if os.fstat(stream.fileno()).st_ctime_ns != info.st_ctime_ns:
+                raise ValueError("source edited")
+        if not data or b"\x00" in data or SENSITIVE.search(data.decode("utf-8")):
+            raise ValueError("review sensitive or binary content in " + key)
+        payload[key] = data
+    if set(payload) != permitted:
+        raise ValueError("incomplete distribution")
+    return payload
+
+
+def check_index(root, payload):
+    """Compare every staged blob ID against the exact audited bytes, without reading remotes."""
+    import subprocess
+    if not (root/".git").is_dir() or (root/".git").is_symlink():
+        raise ValueError("use a new standalone repository")
+    command=["git","--no-replace-objects","-c","core.fsmonitor=false",
+             "-c","core.hooksPath=/dev/null","ls-files","--stage","-z"]
+    env={"PATH":os.defpath,"GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":os.devnull,
+         "GIT_NO_LAZY_FETCH":"1","GIT_OPTIONAL_LOCKS":"0","GIT_TERMINAL_PROMPT":"0"}
+    raw=subprocess.check_output(command,cwd=root,env=env)
+    seen=set()
+    for entry in raw.split(b"\0"):
+        if not entry:
+            continue
+        header,key=entry.split(b"\t",1)
+        mode,oid,stage=header.split()
+        name=key.decode("utf-8")
+        if name not in payload or name in seen or stage!=b"0" or mode!=b"100644":
+            raise ValueError("unexpected staged entry")
+        data=payload[name]
+        obj=b"blob "+str(len(data)).encode()+b"\0"+data
+        digest=hashlib.new({40:"sha1",64:"sha256"}[len(oid)],obj,usedforsecurity=False)
+        if digest.hexdigest().encode()!=oid:
+            raise ValueError("staged data differs from audited files")
+        seen.add(name)
+    if seen!=set(payload):
+        raise ValueError("incomplete Git index")
+
+
+def build(dest, payload):
+    if dest != dest.resolve() or ROOT in dest.parents or dest.suffix != ".zip":
+        raise ValueError("choose a new canonical ZIP path outside the source tree")
+    with dest.open("xb") as stream, zipfile.ZipFile(stream, "w") as archive:
+        for name in sorted(payload):
+            entry = zipfile.ZipInfo(ARCHIVE_ROOT + name)
+            entry.external_attr = 0o100600 << 16
+            archive.writestr(entry, payload[name], compress_type=zipfile.ZIP_DEFLATED)
+    with zipfile.ZipFile(dest) as archive:
+        if archive.testzip() is not None or len(archive.namelist()) != len(payload):
+            raise ValueError("release verification failed")
+        for key, data in payload.items():
+            if archive.read(ARCHIVE_ROOT + key) != data:
+                raise ValueError("content mismatch")
+    print("ZIP SHA-256", hashlib.sha256(dest.read_bytes()).hexdigest())
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=["check", "build", "staged"])
+    parser.add_argument("destination", nargs="?", type=Path)
+    args = parser.parse_args()
+    if (args.command == "build") != bool(args.destination):
+        parser.error("build requires a new ZIP path, check takes no arguments")
+    files = collect(ROOT)
+    print("Reviewed file list:", len(files), "UTF-8 files. Manual privacy review still required.")
+    if args.command=="staged":
+        check_index(ROOT,files)
+        print("Staged content matches. Review history, commit and author metadata separately.")
+    if args.destination:
+        build(args.destination.absolute(), files)

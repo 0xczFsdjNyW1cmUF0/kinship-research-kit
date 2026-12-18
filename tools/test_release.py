@@ -1,0 +1,94 @@
+"""Reject unexpected inputs in the release tree."""
+from pathlib import Path
+import os
+import runpy
+import tempfile
+import unittest
+
+release=runpy.run_path(str(Path(__file__).resolve().parents[1]/"release.py"))
+
+
+class Release(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name).resolve()
+        for name in release["FILES"]:
+            p=self.root/name
+            p.parent.mkdir(parents=True,exist_ok=True)
+            p.write_text("demo")
+        self.collect=release["collect"]
+        self.assertEqual(len(self.collect(self.root)),len(release["FILES"]))
+
+    def test_fix7_clean_index(self):
+        import subprocess,shutil
+        if not shutil.which("git"):self.skipTest("Git unavailable")
+        (self.root/'.gitignore').write_bytes((Path(__file__).resolve().parents[1]/'.gitignore').read_bytes())
+        payload=self.collect(self.root)
+        (self.root/'tools/private.sqlite').write_bytes(b'private')
+        env=dict(PATH=os.defpath,GIT_CONFIG_GLOBAL=os.devnull,GIT_CONFIG_NOSYSTEM='1')
+        for args in (['init','-q','--template='],['add','.']):
+            subprocess.run(['git','-c','core.hooksPath=/dev/null',*args],cwd=self.root,env=env,check=True)
+        release['check_index'](self.root,payload)
+
+        for name in ('README.md','tools/disk.py','examples/sample.txt'):
+            path=self.root/name
+            path.unlink()
+            path.mkdir()
+            (path/'private.sqlite').write_bytes(b'private')
+        subprocess.run(['git','-c','core.hooksPath=/dev/null','add','.'],cwd=self.root,env=env,check=True)
+        index=subprocess.check_output(['git','ls-files','-z'],cwd=self.root,env=env)
+        self.assertNotIn(b'private.sqlite',index)
+
+    def test_license_required(self):
+        path = self.root / "LICENSE"
+        self.assertIn("LICENSE", self.collect(self.root))
+        path.unlink()
+        with self.assertRaises(ValueError):
+            self.collect(self.root)
+
+    def test_unlisted(self):
+        for name in ("extra.ged",".cache","private.sqlite","unexpected.md"):
+            path=self.root/name
+            path.write_text("sample")
+            with self.assertRaises(ValueError):
+                self.collect(self.root)
+            path.unlink()
+
+    def test_identifier(self):
+        p=self.root/"README.md"
+        for text in ("name"+"@"+"example.org", "/"+ "Users"+"/"+"example"+"/demo", "ghp_"+"x"*23):
+            p.write_text(text)
+            with self.assertRaises(ValueError):
+                self.collect(self.root)
+
+    def test_link(self):
+        p=self.root/"README.md"
+        p.unlink()
+        target=self.root/"SECURITY.md"
+        p.symlink_to(target)
+        with self.assertRaises(ValueError):
+            self.collect(self.root)
+        p.unlink()
+        os.link(target,p)
+        with self.assertRaises(ValueError):
+            self.collect(self.root)
+
+    def test_staged(self):
+        import subprocess
+        import shutil
+        if not shutil.which("git",path=os.defpath):
+            self.skipTest("Git unavailable")
+        env={"PATH":os.defpath,"GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":os.devnull}
+        def git(*args):
+            subprocess.run(["git",*args],cwd=self.root,env=env,check=True,capture_output=True)
+        git("init","--quiet")
+        git("add","-f",".")
+        payload=self.collect(self.root)
+        release["check_index"](self.root,payload)
+        path=self.root/"README.md"
+        path.write_text("staged only")
+        git("add","-f","README.md")
+        path.write_text("demo")
+        with self.assertRaises(ValueError):
+            release["check_index"](self.root,self.collect(self.root))

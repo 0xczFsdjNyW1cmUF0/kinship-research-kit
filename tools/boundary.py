@@ -1,0 +1,195 @@
+"""Common checks for local data paths, registers and terminal output."""
+import csv
+import io
+import os
+from pathlib import Path
+import stat
+import sys
+import unicodedata
+
+FIELDS = {"log":"search_id timestamp target_person_ids research_goal result_status artifact_ids",
+          "search":"search_id performed_at topic relevant_ids result_summary",
+          "claims":"claim_id subject_person_ids claim_text status confidence artifact_ids contradicting_artifact_ids",
+          "artifacts":"artifact_id source_title archival_reference record_date person_ids status"}
+
+
+def location(root):
+    root=Path(root)
+    if root.resolve()!=root:
+        raise ValueError("use a canonical data path")
+    for p in (root,*root.parents):
+        if p.name.casefold() in (".research-ui-guard",".sector-pace",".git"):
+            raise ValueError("reserved control directory")
+        try:
+            (p/".git").lstat()
+        except FileNotFoundError:
+            continue
+        raise ValueError("keep private data outside Git")
+
+
+def restricted(info):
+    if (info.st_uid!=os.getuid() or info.st_mode & 0o077
+            or not stat.S_ISREG(info.st_mode) or info.st_nlink!=1):
+        raise ValueError("private owner-only regular file required")
+
+
+def check_quotes(text):
+    # The standard reader permits a literal quote inside an unquoted field.
+    state="start"
+    for char in text:
+        if state=="quoted":
+            if char=='"':
+                state="closed"
+        elif char in ",\r\n":
+            state="start"
+        elif char=='"':
+            if state=="plain":
+                raise ValueError("quote inside unquoted field")
+            state="quoted"
+        elif state=="closed":
+            raise ValueError("data after closing quote")
+        else:
+            state="plain"
+    if state=="quoted":
+        raise ValueError("unterminated quoted field")
+
+
+def read_private(path):
+    before=path.lstat()
+    restricted(before)
+    with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as stream:
+        info=os.fstat(stream.fileno())
+        restricted(info)
+        if not os.path.samestat(before,info):
+            raise ValueError("input replaced")
+        data=stream.read()
+        after=path.lstat()
+        restricted(after)
+        if not os.path.samestat(after,info) or after.st_ctime_ns!=info.st_ctime_ns:
+            raise ValueError("input changed")
+        return data
+
+
+def register_rows(kind,data):
+    fields=FIELDS[kind].split()
+    try:
+        text=data.decode("utf-8-sig")
+        check_quotes(text)
+        reader=csv.DictReader(io.StringIO(text,newline=""),strict=True)
+        headers=reader.fieldnames or []
+        names=[x.strip().casefold() for x in headers]
+        if (not set(fields).issubset(headers) or len(names)!=len(set(names))
+                or not all(names) or any("\0" in name for name in names)):
+            raise ValueError(kind+" invalid header")
+        for row in reader:
+            if None in row or any(v is None or "\0" in v for v in row.values()):
+                raise ValueError(f"{kind} malformed row {reader.line_num}")
+            yield reader.line_num,row[fields[0]],' '.join(row[k] for k in fields)
+    except (csv.Error,UnicodeError) as exc:
+        raise ValueError(kind+" invalid CSV") from exc
+
+
+def safe(text):
+    return "".join(c if c in "\n\t" or unicodedata.category(c) not in ("Cc","Cf","Cs")
+                   else ascii(c)[1:-1] for c in text)
+
+
+class Terminal:
+    def __init__(self, stream):
+        self.stream=stream
+
+    def write(self, text):
+        self.stream.write(safe(text))
+        return len(text)
+
+    def __getattr__(self,key):
+        return getattr(self.stream,key)
+
+
+def protect_output():
+    sys.stdout=Terminal(sys.stdout)
+    sys.stderr=Terminal(sys.stderr)
+
+
+def workspace(root):
+    """Refuse nested repositories as well as a workspace inside a repository."""
+    location(root)
+    if not root.exists():
+        return
+    expected={n.casefold():n for n in (".research-archive",".research-store",
+                                        ".local-index",".toolkit-v1","registers","library")}
+    managed={root/".research-archive":{"markdown-initial.zip"},
+             root/".research-store":{"research.sqlite"},
+             root/".local-index":{"catalog.sqlite"}}
+    for parent,names in managed.items():
+        names.update(n+s for n in tuple(names) if n.endswith(".sqlite")
+                     for s in ("-wal","-shm","-journal"))
+    device=root.stat().st_dev
+    def fail(err):
+        raise err
+    for parent,dirs,files in os.walk(root,onerror=fail,followlinks=False):
+        base=Path(parent)
+        for name in (*dirs,*files):
+            key=name.casefold()
+            if key==".git":
+                raise ValueError("nested repository in private workspace")
+            if key in managed.get(base,()) and name!=key:
+                raise ValueError("noncanonical managed filename")
+            if base==root and key in expected and name!=expected[key]:
+                raise ValueError("noncanonical workspace directory")
+        for name in dirs:
+            child=base/name
+            if not child.is_symlink() and child.stat().st_dev!=device:
+                raise ValueError("nested mount in private workspace")
+
+
+SEARCH_HEADER = ("search_id performed_at topic databases query_description hits "
+                 "relevant_ids result_summary next_action files").split()
+
+
+def normalize_search(data):
+    """Opt-in conversion only. Never infer a new relationship or change a source ID."""
+    import json
+    text = data.decode("utf-8-sig")
+    check_quotes(text)
+    reader = csv.reader(io.StringIO(text, newline=""), strict=True)
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream)
+    writer.writerow(SEARCH_HEADER + ["migration_row", "migration_status", "legacy_status",
+                                     "capture_note", "original_columns_json"])
+    try:
+        if next(reader, None) != SEARCH_HEADER:
+            raise ValueError("unexpected legacy search header")
+        for i, row in enumerate(reader, 1):
+            if not row or not row[0].strip() or any("\0" in x for x in row):
+                raise ValueError(f"invalid search row {i}")
+            status = note = ""
+            if len(row) == 10:
+                shape, values = "standard", row
+            elif (len(row) == 6 and row[4] in {"closed-negative", "closed-positive",
+                    "closed-partial", "closed-no-access", "awaiting-owner", "awaiting-retry"}
+                    and row[5].startswith(("https://", "http://"))):
+                shape, status = "summary_status_url", row[4]
+                values = row[:3] + [row[5], "", "", "", row[3], "", ""]
+            elif (len(row) == 9 and row[3] and row[4].isascii() and row[4].isdigit()
+                  and not row[5] and row[6] and row[8]):
+                shape = "inferred_missing_query"
+                values = row[:4] + [""] + row[4:]
+            elif (len(row) == 12 and "(" in row[9] and ")" in row[11]
+                  and all(x.startswith(" ") for x in row[10:])):
+                shape = "file_list"
+                values = row[:9] + [",".join(row[9:])]
+            elif (len(row) == 22 and row[4] == "search-log" and row[5] and row[12]
+                  and row[13:16] == ["agent-capture", "direct", "ocr-sweep"]
+                  and row[21] == "reviewed"):
+                shape, status, note = "capture_metadata", row[21], row[3]
+                values = row[:3] + [row[5], "", "", "", row[12], "", ""]
+            else:
+                raise ValueError(f"unknown search layout at row {i}")
+            writer.writerow(values + [i, shape, status, note, json.dumps(row, ensure_ascii=False)])
+    except csv.Error as exc:
+        raise ValueError("invalid legacy CSV") from exc
+    result = stream.getvalue().encode()
+    if not sum(1 for _ in register_rows("search", result)):
+        raise ValueError("empty legacy search register")
+    return result

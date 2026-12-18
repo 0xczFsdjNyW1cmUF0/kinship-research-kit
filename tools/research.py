@@ -1,0 +1,664 @@
+"""Private offline research store. Standard library only."""
+import sys
+def offline(event,args):
+    if event.startswith("socket."):
+        raise PermissionError("offline")
+sys.addaudithook(offline)
+import io, itertools, tempfile, unicodedata
+import argparse, datetime, hashlib, json, os, re, sqlite3, stat, zipfile
+from pathlib import Path
+from contextlib import closing,contextmanager
+
+import runpy
+_sqlite_guard=runpy.run_path(str(Path(__file__).resolve().with_name('private_sqlite.py')))
+open_private_db=_sqlite_guard['open_private_db']
+boundary=runpy.run_path(str(Path(__file__).resolve().with_name('boundary.py')))
+
+if __name__ == '__main__' and 'WORKSPACE' not in globals():
+    raise SystemExit('Use toolkit.py')
+ROOT = globals().get('WORKSPACE', Path(__file__).resolve().parents[1])
+HOME=ROOT/'.research-store'
+ARCH=ROOT/'.research-archive'
+DB=HOME/'research.sqlite'
+ZIP=ARCH/'markdown-initial.zip'
+# Retired files are forbidden in fresh workspaces.
+ARCHIVE_SIGNATURE=hashlib.sha256(b"{}").hexdigest()
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+def private(p):
+    p.mkdir(mode=0o700,exist_ok=True)
+    s=p.lstat()
+    if not stat.S_ISDIR(s.st_mode) or s.st_mode&0o077 or s.st_uid!=os.getuid():
+        raise ValueError("unsafe directory")
+REGISTERS = {"registers/search-log.csv":"log",
+             "registers/search-register.csv":"search",
+             "registers/claims-register.csv":"claims",
+             "registers/artifact-register.csv":"artifacts"}
+
+
+def validate_register(key,data,prior=None):
+    if key not in REGISTERS:
+        return
+    kind=REGISTERS[key]
+    rows=boundary['register_rows']
+    if not sum(1 for _ in rows(kind,data)):
+        blank=(",".join(boundary['FIELDS'][kind].split())+"\n").encode()
+        if data!=blank or (prior is not None and prior!=blank):
+            raise ValueError('unexpected empty register')
+
+
+def eligible(key):
+    p=Path(key)
+    return (bool(p.parts) and not p.is_absolute() and '..' not in p.parts
+            and str(p)==key and not key.startswith('@')
+            and not any(x.casefold() in ('work-tmp','discard','originals','gedcom-working','__pycache__')
+                        or (x.startswith('.')) for x in p.parts)
+            and (p.suffix.lower() in ('.md','.markdown') or key in REGISTERS))
+
+def historical(key):
+    # Old text and hidden agent notes stay in the database, never on disk as active instructions.
+    p=Path(key)
+    return (ARCHIVE_SIGNATURE!=sha(b"{}") and bool(p.parts) and not p.is_absolute()
+            and str(p)==key and ".." not in p.parts and not key.startswith("@")
+            and not any(x.casefold()==".git" for x in p.parts)
+            and not any(ord(c)<32 or c in "\\:" for c in key)
+            and (p.suffix.lower()==".txt" or ((p.parts[0].startswith(".") or "work-tmp" in p.parts[:-1])
+                 and p.suffix.lower() in (".md",".markdown"))))
+
+
+def paths(existing=()):
+    def fail(err):
+        raise err
+    device=ROOT.stat().st_dev
+    for root,dirs,files in os.walk(ROOT,onerror=fail):
+        base=Path(root)
+        dirs[:]=sorted(x for x in dirs if base/x not in (HOME,ARCH) and not (base/x).is_symlink() and (base/x).stat().st_dev==device)
+        for f in sorted(files):
+            p=base/f
+            if p.suffix.lower() in ('.md','.markdown') or str(p.relative_to(ROOT)) in REGISTERS:
+                key=str(p.relative_to(ROOT))
+                if key in existing or eligible(key):
+                    yield key
+def canonical(key):
+    return unicodedata.normalize("NFD",key).casefold()
+
+def read(key,exact=False):
+    rel=Path(key)
+    if rel.is_absolute() or '..' in rel.parts or not rel.parts or rel.parts[0] in (HOME.name,ARCH.name):
+        raise ValueError('bad path')
+    # Pin every parent during traversal. A later path replacement must not redirect a read.
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        flags=os.O_RDONLY|os.O_NOFOLLOW
+        root_fd=os.open(ROOT,flags|os.O_DIRECTORY)
+        stack.callback(os.close,root_fd)
+        fd=root_fd
+        root_info=os.fstat(root_fd)
+        chain=[]
+        for i,part in enumerate(rel.parts):
+            if exact and part not in os.listdir(fd):
+                raise ValueError('missing or noncanonical path '+str(rel))
+            before=os.stat(part,dir_fd=fd,follow_symlinks=False)
+            last=i==len(rel.parts)-1
+            if not last and (before.st_uid!=os.getuid() or before.st_mode&0o077):
+                raise ValueError("private input directory required")
+            if (before.st_dev!=root_info.st_dev or
+                    (last and (not stat.S_ISREG(before.st_mode) or before.st_nlink!=1)) or
+                    (not last and not stat.S_ISDIR(before.st_mode))):
+                raise ValueError('unsafe path component')
+            child=os.open(part,flags|(os.O_NONBLOCK if last else os.O_DIRECTORY),dir_fd=fd)
+            stack.callback(os.close,child)
+            info=os.fstat(child)
+            if not os.path.samestat(info,before) or (last and info.st_nlink!=1):
+                raise ValueError('input replaced')
+            chain.append((fd,part,info))
+            fd=child
+        with os.fdopen(fd,'rb',closefd=False) as stream:
+            data=stream.read()
+        if not os.path.samestat(root_info,ROOT.lstat()):
+            raise ValueError('root replaced')
+        for parent,part,expected in chain:
+            current=os.stat(part,dir_fd=parent,follow_symlinks=False)
+            if not os.path.samestat(current,expected):
+                raise ValueError('path replaced')
+        if (current.st_nlink!=1 or info.st_ctime_ns!=current.st_ctime_ns or
+                info.st_mtime_ns!=current.st_mtime_ns or info.st_size!=len(data)):
+            raise ValueError('input changed')
+        boundary['restricted'](current)
+        return data
+
+
+SCHEMA="""
+create table versions(id integer primary key,path text not null,digest text not null,body blob not null,stamp text not null,author text not null,kind text not null,branch text not null);
+create index history on versions(path,id);
+create table current(path text primary key,id integer unique references versions);
+create table baseline(path text primary key,id integer unique references versions);
+create virtual table lines using fts5(body,vid unindexed,num unindexed,tokenize='unicode61 remove_diacritics 0');
+create trigger no_update before update on versions begin select raise(abort,'immutable'); end;
+create trigger no_delete before delete on versions begin select raise(abort,'immutable'); end;
+"""
+def check_author(author):
+    if not isinstance(author,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}',author):
+        raise ValueError('use a short local agent ID')
+
+def add(db,key,data,author='archive',kind='markdown',branch=''):
+    check_author(author)
+    if key.startswith('@') == (kind=='markdown'):
+        raise ValueError('reserved namespace')
+    head(db,key)
+    prior=db.execute('select kind from versions where path=? order by id desc limit 1',(key,)).fetchone()
+    if prior and (prior[0]=='markdown') != (kind=='markdown'):
+        raise ValueError('record type conflict')
+    digest=sha(data)
+    vid=db.execute('insert into versions values(NULL,?,?,?,?,?,?,?)',(key,digest,data,now(),author,kind,branch)).lastrowid
+    db.execute('insert or replace into current values(?,?)',(key,vid))
+    db.executemany('insert into lines(body,vid,num) values(?,?,?)',((line,vid,n) for n,line in enumerate(data.decode('utf-8-sig','replace').splitlines(),1) if line.strip()))
+    return vid
+def head(db,key):
+    latest=db.execute('select id,digest from versions where path=? order by id desc limit 1',(key,)).fetchone()
+    pointer=db.execute('select id from current where path=?',(key,)).fetchone()
+    if pointer != (latest[:1] if latest else None):
+        raise ValueError('invalid current pointer '+key)
+    return latest
+def connect(path,write=False):
+    db=open_private_db(path,'rw' if write else 'ro')
+    db.execute("pragma foreign_keys=on")
+    db.execute("pragma trusted_schema=off")
+    return db
+def verify(db,live=False):
+    if db.in_transaction: raise ValueError('verify requires a committed snapshot')
+    db.execute("begin")
+    try:
+        verify_snapshot(db,live)
+    finally:
+        db.rollback()
+
+def schema_contract(db):
+    query="select type,name,sql from sqlite_master where sql is not null and name!='archived_paths'"
+    with closing(sqlite3.connect(':memory:')) as reference:
+        reference.executescript(SCHEMA)
+        if set(reference.execute(query))!=set(db.execute(query)):
+            raise ValueError('unexpected database schema or missing guards')
+    extra=db.execute("select type,sql from sqlite_master where name='archived_paths'").fetchone()
+    if extra and extra!=('table','CREATE TABLE archived_paths(path text primary key references baseline(path),digest text not null)'):
+        raise ValueError('invalid archived_paths schema')
+
+def unique_object(items):
+    result=dict(items)
+    if len(result)!=len(items): raise ValueError('duplicate JSON key')
+    return result
+
+def check_document_paths(db, additions=()):
+    # Compare components, not string prefixes: a.md and a.md2 are siblings.
+    known = {}
+    paths = (row[0] for row in db.execute(
+        "select distinct path from versions where kind='markdown'"))
+    for name in itertools.chain(paths, additions):
+        key = canonical(name)
+        if known.setdefault(key, name) != name:
+            raise ValueError('ambiguous key '+name)
+    for key in known:
+        if any(str(parent) in known for parent in Path(key).parents):
+            raise ValueError('document is also a directory '+known[key])
+
+
+def validate_state(db, *, writing=False):
+    schema_contract(db)
+    if writing:
+        for digest,body in db.execute("select digest,body from versions where kind='markdown'"):
+            if sha(body)!=digest:
+                raise ValueError('damaged Markdown version')
+    for author, in db.execute("select distinct author from versions"):
+        check_author(author)
+    mismatch=db.execute("""select 1 from (select path,max(id) latest from versions group by path) v
+        left join current c using(path) where c.id is not v.latest limit 1""").fetchone()
+    if mismatch or db.execute("select 1 from current c left join versions v on v.id=c.id where c.path is not v.path limit 1").fetchone():
+        raise ValueError("invalid current pointers")
+    if db.execute("select 1 from versions where (substr(path,1,1)='@')=(kind='markdown') limit 1").fetchone():
+        raise ValueError("invalid namespace")
+    if db.execute("select 1 from baseline b left join versions v on v.id=b.id where b.path is not v.path or v.kind!='markdown' limit 1").fetchone():
+        raise ValueError('invalid baseline pointers')
+    for key, in db.execute("select distinct path from versions where kind='markdown'"):
+        if not (eligible(key) or historical(key)): raise ValueError('unsafe document path')
+    check_document_paths(db)
+    if 'WORKSPACE' in globals():
+        baseline=dict(db.execute('select b.path,v.digest from baseline b join versions v using(id)'))
+        if baseline or not writing:
+            with archive_reader() as z:
+                if sorted(z.namelist())!=sorted(baseline) or any(sha(z.read(k))!=v for k,v in baseline.items()):
+                    raise ValueError('baseline mismatch')
+        elif ZIP.exists():
+            raise ValueError('missing baseline')
+    retired={}
+    if db.execute("select 1 from sqlite_master where type='table' and name='archived_paths'").fetchone():
+        for key,digest,base,latest in db.execute("""
+            select a.path,a.digest,bv.digest,cv.digest from archived_paths a
+            left join baseline b on b.path=a.path
+            left join versions bv on bv.id=b.id
+            left join current c on c.path=a.path
+            left join versions cv on cv.id=c.id"""):
+            if not key or not digest or digest!=base or digest!=latest:
+                raise ValueError('inconsistent archived path')
+            retired[key]=digest
+    if sha(json.dumps(retired,sort_keys=True).encode())!=ARCHIVE_SIGNATURE:
+        raise ValueError('incomplete archive register')
+    for key,data in db.execute("select v.path,v.body from current c join versions v using(id) where v.path in (?,?,?,?)",tuple(REGISTERS)):
+        validate_register(key,data)
+    previous={}
+    for vid,key,h,body,kind,branch in db.execute("select id,path,digest,body,kind,branch from versions where kind!='markdown' order by id"):
+        if sha(body)!=h: raise ValueError('card digest mismatch')
+        obj=json.loads(body,object_pairs_hook=unique_object)
+        validate_payload(obj)
+        if (key,branch,kind,previous.get(key,0))!=('@'+obj['id'],obj['branch'],obj['kind'],obj['base']):
+            raise ValueError('card metadata or ancestry mismatch')
+        previous[key]=vid
+    return set(retired) | {k for k, in db.execute("select distinct path from versions where kind='markdown'")
+                           if not eligible(k) and historical(k)}
+
+@contextmanager
+def archive_reader():
+    if ZIP.parent.resolve(strict=True)!=ZIP.parent:
+        raise ValueError('unsafe archive directory')
+    parent=ZIP.parent.lstat()
+    def fingerprint(info):
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or
+                info.st_dev!=parent.st_dev or info.st_nlink!=1 or info.st_mode&0o077):
+            raise ValueError('unsafe archive')
+        return info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns
+    if parent.st_uid!=os.getuid() or parent.st_mode&0o077:
+        raise ValueError('unsafe archive directory')
+    expected=fingerprint(ZIP.lstat())
+    with os.fdopen(os.open(ZIP,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as stream:
+        if fingerprint(os.fstat(stream.fileno()))!=expected:
+            raise ValueError('archive changed')
+        with zipfile.ZipFile(stream) as z:
+            yield z
+        if fingerprint(os.fstat(stream.fileno()))!=expected or fingerprint(ZIP.lstat())!=expected:
+            raise ValueError('archive changed')
+
+def check_rows(db):
+    expected=((vid,num,line) for vid,body in db.execute("select id,body from versions order by id")
+              for num,line in enumerate(body.decode('utf-8-sig','replace').splitlines(),1) if line.strip())
+    actual=db.execute("select vid,num,body from lines order by rowid")
+    if any(a!=b or type(b[0]) is not int or type(b[1]) is not int
+           for a,b in itertools.zip_longest(expected,actual)):
+        raise ValueError("FTS content mismatch")
+
+def native_fts(db):
+    db.execute("insert into lines(lines) values('integrity-check')")
+
+def check_fts(db,writing=False):
+    if writing:
+        # Keep both checks on the active transaction before commit.
+        check_rows(db)
+        native_fts(db)
+        return
+    if not db.in_transaction:
+        raise ValueError('FTS requires a read snapshot')
+    # Only the scratch database changes threads. Its owner waits before closing it.
+    with closing(sqlite3.connect(':memory:',check_same_thread=False)) as scratch:
+        db.backup(scratch)
+        if not sqlite3.threadsafety:
+            check_rows(db)
+            native_fts(scratch)
+            return
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            checked=pool.submit(native_fts,scratch)
+            check_rows(db)
+            checked.result()
+
+ROLES = {f".zcode/agents/{name}.md" for name in
+         ("researcher", "maintenance", "lib-reader", "handwriting")}
+
+
+def installed_role(key, archived):
+    return historical(key) and key not in archived and key in ROLES
+
+
+def check_inert_paths(files, retired, archived):
+    # Restore never installs policies. If present, require the entire known set.
+    permitted = set()
+    roles = ROOT/'.zcode'/'agents'
+    if os.path.lexists(ROOT/'.zcode') and (ROOT/'.zcode').is_symlink():
+        raise ValueError('linked role root')
+    if os.path.lexists(roles):
+        if roles.is_symlink() or not roles.is_dir():
+            raise ValueError('unsafe role directory')
+        names = {str(p.relative_to(ROOT)) for p in roles.iterdir()}
+        if names != ROLES or not names <= files.keys():
+            raise ValueError('unexpected or incomplete role set')
+        for key in names:
+            if not installed_role(key, archived) or sha(read(key,exact=True)) != files[key]:
+                raise ValueError('unverified installed role')
+        permitted.update(names)
+    # This legacy prompt may already exist locally, but is never restored.
+    prompt = 'CONTINUE-PROMPT.txt'
+    if prompt in retired and prompt not in archived and os.path.lexists(ROOT/prompt):
+        if sha(read(prompt,exact=True)) != files[prompt]:
+            raise ValueError('changed legacy prompt')
+        permitted.add(prompt)
+    forbidden = retired - permitted
+    # Never follow a link when looking for reappearing archived material.
+    device = ROOT.stat().st_dev
+    for key in forbidden:
+        path = ROOT
+        for part in Path(key).parts:
+            path = path/part
+            try:
+                entry = path.lstat()
+            except FileNotFoundError:
+                break
+            if (not stat.S_ISDIR(entry.st_mode) or entry.st_dev != device):
+                raise ValueError('drift in archived path '+key)
+        else:
+            raise ValueError('drift in archived path '+key)
+    return permitted
+
+
+def verify_snapshot(db,live):
+    retired=validate_state(db)
+    check_fts(db)
+    if db.execute('pragma integrity_check').fetchall()!=[('ok',)] or db.execute('pragma foreign_key_check').fetchall():
+        raise ValueError('SQLite integrity')
+    archive=dict(db.execute('select b.path,v.digest from baseline b join versions v using(id)'))
+    with archive_reader() as z:
+        if sorted(z.namelist())!=sorted(archive):
+            raise ValueError('archive paths')
+        for k,h in archive.items():
+            if sha(z.read(k))!=h: raise ValueError('archive '+k)
+    count=0
+    for key,h,b in db.execute('select path,digest,body from versions'):
+        if sha(b)!=h: raise ValueError(key)
+        count+=1
+    files=dict(db.execute("select v.path,digest from current c join versions v using(id) where kind='markdown'"))
+    if live:
+        drift=[]
+        archived = ({row[0] for row in db.execute("select path from archived_paths")}
+                    if db.execute("select 1 from sqlite_master where type='table' and name='archived_paths'").fetchone()
+                    else set())
+        permitted=check_inert_paths(files,retired,archived)
+        for k in paths(files):
+            if ((k in retired and k not in permitted)
+                    or sha(read(k,exact=True))!=files.pop(k,None)):
+                drift.append(k)
+        missing=set(files)-retired
+        if drift or missing: raise ValueError('drift '+str((drift+sorted(missing))[:10]))
+    print('verified archive',len(archive),'versions',count,'live',live,flush=True)
+def init():
+    """Create the immutable baseline of a fresh workspace."""
+    if DB.exists() or ZIP.exists(): raise ValueError('already initialized')
+    stage=HOME/'initial.tmp'
+    temp=ARCH/'initial.tmp'
+    if any(p.exists() or p.is_symlink() for p in (stage,temp,DB,ZIP)): raise ValueError('occupied')
+    _sqlite_guard['check_family'](DB,creating=True)
+    with closing(open_private_db(stage,'rwc')) as db:
+        db.executescript(SCHEMA)
+        db.execute('begin immediate')
+        validate_state(db,writing=True)
+        with zipfile.ZipFile(temp,'x',zipfile.ZIP_DEFLATED) as z:
+            for k in sorted(paths()):
+                data=read(k)
+                z.writestr(k,data)
+                db.execute('insert into baseline values(?,?)',(k,add(db,k,data)))
+        db.commit()
+        db.execute("insert into lines(lines) values('integrity-check')")
+        db.commit()
+        temp.chmod(0o600)
+        temp.rename(ZIP)
+        verify(db,True)
+        db.execute('pragma journal_mode=wal')
+    stage.rename(DB)
+def ingest(db,author,expected,approved=None):
+    check_author(author)
+    if not approved or len({p for p,h in approved})!=len(approved):
+        raise ValueError('explicit unique file and SHA-256 pairs required')
+    changes=[]
+    with db:
+        db.execute('begin immediate')
+        retired=validate_state(db,writing=True)
+        if revision(db)!=expected: raise ValueError('revision conflict')
+        check_document_paths(db, (k for k,_ in approved))
+        for k,digest in approved:
+            if not eligible(k) or k in retired: raise ValueError('ineligible or archived path '+k)
+            b=read(k,exact=True)
+            if sha(b)!=digest: raise ValueError('unreviewed content '+k)
+            h=head(db,k)
+            if k in REGISTERS:
+                prior=db.execute('select body from versions where id=?',(h[0],)).fetchone()[0] if h else None
+                validate_register(k,b,prior)
+            if not h or h[1]!=digest:
+                if k=='WORKLOG.md' and h and not b.startswith(db.execute('select body from versions where id=?',(h[0],)).fetchone()[0]):
+                    raise ValueError('non-append WORKLOG')
+                changes.append((k,add(db,k,b,author)))
+        for k,digest in approved:
+            if sha(read(k,exact=True))!=digest: raise ValueError('concurrent change '+k)
+        check_fts(db,writing=True)
+    print('imported',changes)
+def revision(db):
+    return db.execute('select coalesce(max(id),0) from versions').fetchone()[0]
+def check_branch(key):
+    if not re.fullmatch(r'[\w-]+',key): raise ValueError('branch key')
+
+# A rejection must never echo the suspect field or its value.
+UNSAFE_CARD=re.compile(
+    r'://|//(?!(?:фонд|опись|дело)\s+(?:No)?\s*\d)[^\s/]|(?:\bwww\.|\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}[:/])|password|bearer\s+|\b(?:basic|digest)\s+[A-Za-z0-9+/]{8,}={0,2}'
+    r'|(?:api[\s_-]*key|token|secret|passwd|pwd|authorization|cookie|private[\s_-]*key)\s*["\']?\s*[:=]'
+    r'|\b(?:session(?:[\s_-]*id)?|api[\s_-]*key|sid|jsessionid|phpsessid)["\x27]?\s*[:=]'
+    r'|\b(?:api[\s_-]*key|session[\s_-]*id)\s+\S+|[^\s/:@]+:[^\s/@]+@[^\s/@]+'
+    r'|\b(?:aws_secret_access_key|aws_access_key_id|aws_session_token|authorization|client[\s_-]*secret|(?:(?:api|access|refresh)[\s_-]*)?token)(?:["\x27]?\s*[:=]|\s+\S+)'
+    r'|-{5}BEGIN [^\n]*PRIVATE KEY-----',re.IGNORECASE)
+
+def validate_payload(payload):
+    if not isinstance(payload,dict): raise ValueError('invalid record')
+    fields={'id','branch','kind','status','summary','source','next','base'}
+    if set(payload)!=fields or type(payload['base'])!=int or not all(isinstance(payload[k],str) and payload[k].strip() for k in fields-{'base'}):
+        raise ValueError('required '+str(sorted(fields)))
+    for field in fields-{'base'}:
+        text=unicodedata.normalize('NFKC',payload[field])
+        if UNSAFE_CARD.search(text):
+            raise ValueError('use local references only, without credentials')
+    if not re.fullmatch(r'[\w.-]+',payload['id']) or payload['kind'] not in ('check','hypothesis','finding','handoff','blocker'):
+        raise ValueError('invalid id or kind')
+    check_branch(payload['branch'])
+
+def record(db,author,payload):
+    check_author(author)
+    validate_payload(payload)
+    key='@'+payload['id']
+    data=json.dumps(payload,ensure_ascii=False,indent=1,sort_keys=True).encode()
+    with db:
+        db.execute('begin immediate')
+        validate_state(db,writing=True)
+        prior=head(db,key)
+        if (prior[0] if prior else 0)!=payload['base']: raise ValueError('record conflict')
+        vid=add(db,key,data,author,payload['kind'],payload['branch'])
+        check_fts(db,writing=True)
+    print(key,vid)
+def backup(db):
+    path=ARCH/('snapshot-'+now().replace(':','-')+'.sqlite')
+    if db.in_transaction: raise ValueError('backup requires a committed snapshot')
+    with tempfile.TemporaryDirectory(dir=ARCH) as tmp:
+        pending=Path(tmp)/'pending.sqlite'
+        _sqlite_guard['check_family'](path,creating=True)
+        with closing(open_private_db(pending,'rwc')) as copy:
+            db.backup(copy)
+            verify(copy,live=True)
+        os.link(pending,path)
+    print(path,sha(path.read_bytes()))
+
+def output(db,a):
+    db.execute('begin')
+    validate_state(db)
+    rev=revision(db)
+    if a.cmd=='read':
+        version=a.version if a.version is not None else (head(db,a.key) or [None])[0]
+        row=db.execute('select body,digest from versions where id=? and path=?',(version,a.key)).fetchone()
+        if not row or sha(row[0])!=row[1]: raise ValueError('unknown or damaged version')
+        if a.raw:
+            if sys.stdout.isatty():
+                raise ValueError('redirect raw output to a private file')
+            sys.stdout.buffer.write(row[0])
+            return
+        lines=row[0].decode('utf-8-sig','replace').splitlines()
+        start=a.start
+        end=a.end if a.end is not None else len(lines)
+        if not lines and start==1 and end==0:
+            print(a.key,version,row[1],'0 lines')
+            return
+        if start<1 or start>end or end>len(lines): raise ValueError('invalid range')
+        print(a.key,version,row[1],len(lines),'lines')
+        for n in range(start,end+1): print(str(n),lines[n-1])
+        return
+    if a.cmd!='search':print('revision',rev,'offline leads only')
+    if a.cmd=='status': return
+    if a.cmd=='context':
+        check_branch(a.branch)
+        key='CHECKPOINT-DETAILS.md'
+        v,h=head(db,key)
+        if sha(read(key))!=h: raise ValueError('stale handoff, reconcile first')
+        body=db.execute('select body from versions where id=?',(v,)).fetchone()[0]
+        if sha(body)!=h: raise ValueError('damaged handoff')
+        lines=body.decode().splitlines()
+        marker='## '+a.branch
+        if marker in lines:
+            start=lines.index(marker)
+            print(key,v,'line',start+1)
+            for line in lines[start:]:
+                if line.startswith('## ') and line!=marker: break
+                print(line)
+        else: print('no section, check live queue and registers')
+        for path,vid,body in db.execute('select v.path,v.id,v.body from versions v join current c on c.id=v.id where v.branch=? order by v.id desc',(a.branch,)):
+            obj=json.loads(body)
+            print(path,vid,obj['status'],obj['summary'],obj['source'],obj['next'])
+        return
+    if a.limit<1 or a.offset<0: raise ValueError('invalid range')
+    if a.cmd=='search':
+        terms=(a.term,*getattr(a,'also',()))
+        if any(not t.strip() for t in terms):raise ValueError('empty term')
+        check_fts(db)
+        # Keep the entire batch private until every page has been verified.
+        with io.StringIO() as pending:
+            print('revision',rev,'offline leads only',file=pending)
+            for number,term in enumerate(terms,1):
+                if len(terms)>1:print('query',number,file=pending)
+                _page(db,argparse.Namespace(**{**vars(a),'term':term}),rev,pending)
+            sys.stdout.write(pending.getvalue())
+        return
+    _page(db,a,rev,sys.stdout)
+
+def _page(db,a,rev,stream):
+    params=[]
+    if a.cmd=='locate':
+        db.create_function('fold',1,fold)
+        sql="select c.path,c.id from current c where instr(fold(c.path),?)>0 order by c.path"
+        params.append(fold(a.term))
+    elif a.cmd=='search':
+        if a.literal:
+            cond='instr(fold(lines.body),?)>0'
+            params.append(fold(a.term))
+            db.create_function('fold',1,fold)
+        else:
+            cond='lines match ?'
+            params.append('"'+a.term.replace('"','""')+'"')
+        sql="""select v.path,v.id,lines.num,lines.body from lines
+               join current c on c.id=lines.vid join versions v on v.id=c.id where """+cond
+        if a.path:
+            sql+=' and v.path=?'
+            params.append(a.path)
+        sql+=' order by v.id desc,lines.num'
+    else:
+        sql="select v.path,v.id,v.author,v.kind,v.branch,v.stamp from versions v "
+        if a.cmd=='delta':
+            if not 0<=a.since<=rev: raise ValueError('unknown revision')
+            sql+='where v.id>?'
+            params.append(a.since)
+        elif a.cmd=='history':
+            sql+='where v.path=?'
+            params.append(a.key)
+        else:
+            sql+="join current c on c.id=v.id where v.kind!='markdown'"
+            if a.branch:
+                sql+=' and branch=?'
+                params.append(a.branch)
+        sql+=' order by v.id desc'
+    rows=db.execute(sql+' limit ? offset ?',params+[a.limit+1,a.offset]).fetchall()
+    if a.cmd=='search':
+        checked=None
+        for key,vid,num,text in rows:
+            if checked!=vid:
+                body,digest=db.execute('select body,digest from versions where id=?',(vid,)).fetchone()
+                if sha(body)!=digest: raise ValueError('damaged search source')
+                lines=body.decode('utf-8-sig','replace').splitlines()
+                checked=vid
+            if type(num)!=int or not 1<=num<=len(lines) or lines[num-1]!=text or not text.strip():
+                raise ValueError('damaged search hit')
+    last=None
+    for row in rows[:a.limit]:
+        vals=list(map(str,row))
+        if a.cmd=='search' and not a.full and len(vals[-1])>280:
+            pos=max(0,fold(vals[-1]).find(fold(a.term))-95)
+            vals[-1]='[…]' + vals[-1][pos:pos+280]+'[…]'
+        if a.cmd=='search' and a.path:
+            if last!=row[1]:
+                print('version',row[1],file=stream)
+                last=row[1]
+            vals=vals[2:]
+        print('\t'.join(vals),file=stream)
+    if len(rows)>a.limit:print('INCOMPLETE next --offset',a.offset+a.limit,file=stream)
+    if not rows: print('no indexed matches',file=stream)
+def fold(s):
+    return s.casefold().replace('ё','е')
+def positive(value):
+    n=int(value)
+    if n<1: raise argparse.ArgumentTypeError('positive number required')
+    return n
+
+def main():
+    boundary['location'](ROOT)
+    os.umask(0o077)
+    parser=argparse.ArgumentParser(description=__doc__)
+    sub=parser.add_subparsers(dest='cmd',required=True)
+    for cmd in ('status','verify','backup','record','import','search','read','delta','history','cards','locate','context'):
+        p=sub.add_parser(cmd)
+        if cmd in ('record','import'):p.add_argument('--author',required=True)
+        if cmd=='import':
+            p.add_argument('--base',required=True,type=int)
+            p.add_argument('--file',required=True,nargs=2,action='append',metavar=('PATH','SHA256'))
+        if cmd=='verify':p.add_argument('--live',action='store_true')
+        if cmd in ('read','history'):p.add_argument('key')
+        if cmd=='read':
+            p.add_argument('--version',type=positive)
+            p.add_argument('--raw',action='store_true')
+            p.add_argument('--start',type=positive,default=1)
+            p.add_argument('--end',type=positive)
+        if cmd=='locate':p.add_argument('term')
+        if cmd=='search':
+            p.add_argument('term')
+            p.add_argument('--also',action='append',default=[],metavar='TERM',
+                           help='repeat search on the same verified snapshot, in order')
+            p.add_argument('--literal',action='store_true')
+            p.add_argument('--path')
+            p.add_argument('--full',action='store_true')
+        if cmd=='context':p.add_argument('branch')
+        if cmd=='cards':p.add_argument('branch',nargs='?')
+        if cmd=='delta':p.add_argument('since',type=int)
+        if cmd in ('search','history','delta','cards','locate'):
+            p.add_argument('--limit',type=int,default=8)
+            p.add_argument('--offset',type=int,default=0)
+    a=parser.parse_args()
+    if not HOME.exists(): raise ValueError('missing primary store')
+    private(HOME)
+    if a.cmd in ('backup','verify'):private(ARCH)
+    with closing(connect(DB,a.cmd in ('import','record'))) as db:
+        if a.cmd=='import':ingest(db,a.author,a.base,a.file)
+        elif a.cmd=='record':record(db,a.author,json.load(sys.stdin,object_pairs_hook=unique_object))
+        elif a.cmd=='verify':verify(db,a.live)
+        elif a.cmd=='backup':backup(db)
+        else:output(db,a)
+if __name__=='__main__':
+    try:main()
+    except (ValueError,sqlite3.Error,OSError,zipfile.BadZipFile) as e:
+        sys.exit('STOP: '+str(e))

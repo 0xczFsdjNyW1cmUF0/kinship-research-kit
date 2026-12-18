@@ -1,0 +1,77 @@
+# Kinship Research Kit
+
+A local-first toolkit for AI-assisted genealogy research. Kinship Research Kit works alongside the [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research) skill or on its own.
+
+Run the commands below from the `kinship-research-kit` source directory. Keep research files outside the repository.
+
+Local research ledger and CLI for one owner and cooperating agents. Pre-release candidate. See [Russian quick start](README.md), [security policy](SECURITY.md) and [agent contract](AGENTS.md). No account or network required.
+
+## Try it with fictional records
+
+Use Python 3.11+ with SQLite FTS5, POSIX file locking and a local filesystem. Run from this trusted source directory. Use a fresh private path outside every repository, with a canonical parent and at least 3 GiB free. No package installation is required. The optional pacing guard requires Darwin or Linux with atomic file exchange. Apple Vision is optional on supported Macs. Native Windows is unsupported.
+
+```sh
+umask 077
+case_dir="$(mktemp -d)/demo"
+case_dir="$(cd "$(dirname "$case_dir")" && pwd -P)/demo"
+ledger() { python3 -IB toolkit.py --workspace "$case_dir" "$@"; }
+ledger init
+ledger index refresh --initialize
+ledger store record --author reviewer < examples/card.json
+ledger store context sample
+ledger store search synthetic --also parentage --literal
+cp examples/sample.txt "$case_dir/demo.ged"
+ledger gedcom demo.ged
+ledger store verify --live
+ledger store backup
+```
+
+This demo uses temporary space. For lasting work choose a private permanent directory instead. The last line of backup output contains the snapshot path and SHA-256. Save both securely. Test a restore into another **nonexistent** sibling using those values.
+
+```sh
+python3 -IB toolkit.py --workspace "$case_dir-restored" restore "$snapshot" "$sha256"
+python3 -IB toolkit.py --workspace "$case_dir-restored" store verify --live
+python3 -IB toolkit.py --workspace "$case_dir-restored" index refresh --initialize
+```
+
+Snapshots cover versioned cards, imported Markdown and the four managed CSV registers. Separately protect untracked evidence, GEDCOM, scans, custom TSV, index history, OCR cache, security journal and policies. Restored indexes start a new revision sequence. A snapshot on the same disk is not disaster recovery.
+
+## Work cycle
+
+- Run `store status` for the database revision. Use `store context BRANCH`, `store cards BRANCH`, `store delta REV`, `store locate TEXT` and `store read KEY --start 1 --end 3`. Document keys are relative paths. Card keys have an @ prefix. A branch section in CHECKPOINT-DETAILS.md begins with a level-two heading matching the branch. For large branches use paginated cards.
+- Search current text using `store search TERM --also TERM`. FTS uses quoted phrases. Add `--literal` for substring search with case folding and Russian yo normalization. Respect INCOMPLETE markers and pass the next offset. A match is a lead. Keep source images and citations separately.
+- Copy the JSON shape in examples/card.json. Use an anonymous local author and a unique stable ID. A new card uses base 0. An update uses its latest version ID, obtainable from `store history @ID`. Kinds are check, hypothesis, finding, handoff and blocker. Status is descriptive. Review conflicts manually. No automatic merges.
+- Review changed local documents before import. Allowed inputs are visible Markdown and the four generated CSV paths under registers. WORKLOG.md is append-only. Preserve CSV headers. Use the global revision from status and each file's independent SHA-256. Repeat the file flag for a transaction. Example: `ledger store import --author editor --base "$rev" --file RESEARCH-PLAN.md "$digest"`. Do not pass an unreviewed digest automatically.
+- The secondary catalog indexes paths and selected register fields. Use plan rows like `| A1 | Examine source | owner |`. Optional reports under reports/ use README.md, result.md or index-card.tsv with five nonempty fields separated by tabs. Run `index refresh`, then `index card A1`, `index find TEXT` or `index delta REV`. Catalog revisions are independent from store revisions.
+- Verify and back up after edits. Use `gedcom relative.ged` for read-only UTF-8 structural checks, including ancestry cycles. This is a conservative validator, not a standards certification or proof of identity.
+- Use `index audit FILE FIRST LAST` for numbered text rows. For authorized printed scans only, `index vision MANIFEST FIRST LAST` requires one-based frame number, relative JPEG/PNG path and the literal print separated by tabs. It requires the Swift toolchain, sandbox-exec and installed Russian and English recognition support. Reuse existing OCR first. Never infer absence from OCR.
+
+## Optional skills
+
+Install ex-ussr-kinship-research and genealogy-analyzer separately from trusted upstream sources. They are not bundled. For the combined workflow run `python3 -IB toolkit.py preflight SKILL_ROOT [OTHER_ROOT ...] --expected review` for all installations. This deliberately fails and prints a candidate digest. Independently review both SKILL.md files and the research skill's references/research-coordination.md and references/browser-and-captcha.md. Compare to trusted versions. Pin the approved aggregate SHA-256 outside the repository and repeat with that value. Pin and review any additional dependencies separately. Never let a skill relax SECURITY.md. Preflight checks four skill files, matching copies and the bundled agent and security policy hashes. A skill directory alias must point to the same named package in another explicitly supplied canonical root. It never invokes a skill or grants access.
+
+For local agent policy checks, append `--agent-policy "$project" --restrictions "$rules" --restrictions-sha256 "$approved_sha256"` to preflight. Keep the private JSON file (0600) in an owner-only directory (0700) outside Git, the source tree and the workspace. Use exactly four keys, `AGENTS.md`, `AUTONOMOUS-RESEARCH.md`, `NETWORK-CONTROL.md` and `roles`. Each holds a nonempty array of required text fragments. The last applies to every role. Review the file and pin its SHA-256 independently before use. Stop on any mismatch. This checks literal markers and cannot control browser actions. Never ship private rules.
+
+## Development
+
+Run `python3 -IB -m unittest discover -s tools` from the source directory. Tests create disposable synthetic workspaces. Before redistribution run `python3 -IB release.py check` and inspect the release list manually. Verify that [LICENSE](LICENSE) at the project root matches `kinship-research-kit/LICENSE` in the ZIP byte for byte.
+
+## One codebase for private and public use
+
+Keep only this source tree. Put private settings in an owner-only JSON file (0600) inside a private directory (0700) outside Git, the data directory and this distribution. Its minimal shape is `{"workspace":"/absolute/private/case"}`. Invoke `python3 -IB toolkit.py --profile "$profile" store status` instead of specifying --workspace. Both entry paths use the same commands, schemas, tests and security checks. A profile cannot load code or change permissions. Keep the four registers and managed documents owner-only. Move no live case into Git. Use separate backups for source material and access journals.
+
+For compatible snapshots containing a retired-path registry, add archived_paths_sha256 to the external profile with the original independently trusted registry digest. This is separate from the snapshot digest. Use restore into a new path only. Incompatible historical path layouts and schema variants may be rejected. This is not an in-place migration tool. Do not copy unreviewed archive files to a live case.
+
+Each change goes into the shared core with synthetic regression tests. Run tests both from source and from a clean unpacked ZIP. Distribute only the verified output of release.py build. Never use an existing private Git history for distribution. Use python3 -IB release.py staged for a standalone repository. History and authorship require separate review. Check the exact public commit, its history and metadata separately before publishing.
+
+### Legacy search migration
+
+In a disposable private workspace, stage a 0600 copy as legacy-search.csv. Use `ledger normalize-search "$sha256"` with the verified original digest. This creates normalized-search.csv exclusively. Review migration_status (including inferred missing queries), legacy_status and original_columns_json before staging registers/search-register.csv for the normal revision-checked import. Keep the original. Duplicate IDs remain distinct by row number. Unknown layouts fail closed. Historical work-tmp notes stay database-only on pinned restores.
+
+For an existing nested library, append `--collection RELATIVE_DIRECTORY` to the library command. Every path component must be a private directory without links. Live verification of a pinned migration accepts only byte-identical existing copies of the four standard ZCode roles outside the retired set. Restore never installs these roles.
+
+## License
+
+Kinship Research Kit code and documentation are available under the [MIT License](LICENSE). Include the copyright notice and license text when distributing copies or substantial portions of the project.
+
+External skills are distributed separately under their own terms. The project license does not cover private research materials.
