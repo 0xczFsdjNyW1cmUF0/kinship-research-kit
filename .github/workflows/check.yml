@@ -43,7 +43,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - run: python -m pip install --only-binary=:all: pywin32==311
+      - run: 'python -m pip install --only-binary=:all: pywin32==311'
       - run: python -IB -X utf8 toolkit.py doctor --self-test
       - run: python -IB -X utf8 -m unittest discover -s tools -p test_case.py
       - run: python -IB -X utf8 -m unittest discover -s tools -p test_platforms.py
