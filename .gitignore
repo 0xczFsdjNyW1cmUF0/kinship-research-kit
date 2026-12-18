@@ -6,6 +6,7 @@
 /examples/*
 !/.gitignore
 !/AGENTS.md
+!/AGENT-SETUP.md
 !/LICENSE
 !/README.en.md
 !/README.md

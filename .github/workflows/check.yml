@@ -1,8 +1,9 @@
 name: Synthetic case checks
 on:
   push:
-    branches: [main]
+    branches: [stage, main]
   pull_request:
+    branches: [main]
 concurrency:
   group: synthetic-${{ github.ref }}
   cancel-in-progress: true
@@ -25,18 +26,25 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Check release and staged blobs
         run: python3 -IB release.py staged
+      - name: Prepare real bilingual OCR on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr tesseract-ocr-rus tesseract-ocr-eng fonts-dejavu-core
+          python3 -m pip install --only-binary=:all: Pillow==12.2.0
+          echo "KRK_TEST_TESSERACT=1" >> "$GITHUB_ENV"
       - name: Test source and unpacked release
         shell: bash
         run: |
           set -eu
           umask 077
-          python3 -IB -m unittest discover -s tools
+          python3 -IB -X utf8 -m unittest discover -s tools
           out="$(mktemp -d)"
           out="$(cd "$out" && pwd -P)"
           python3 -IB release.py build "$out/kit.zip"
           python3 -IB -m zipfile -e "$out/kit.zip" "$out/unpack"
           cd "$out/unpack/kinship-research-kit"
-          python3 -IB -m unittest discover -s tools
+          python3 -IB -X utf8 -m unittest discover -s tools
   windows-core:
     runs-on: windows-latest
     steps:
@@ -47,12 +55,37 @@ jobs:
         with:
           python-version: '3.13'
       - run: 'python -m pip install --only-binary=:all: pywin32==311'
+      - name: Prepare real bilingual OCR on the disposable Windows runner
+        shell: pwsh
+        run: |
+          choco install tesseract --version=5.5.3.20260724 --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $data = Join-Path $env:ProgramFiles 'Tesseract-OCR\tessdata'
+          $revision = 'b893ed3917f4eb4f3f08a79b1b58fe95097a7473'
+          $models = @{
+            rus = 'b146cb2263acbc6383f8e92ea0ce759537687bb8'
+            eng = 'bbef4675053b5b468cdb477053e28b1c698ba08e'
+          }
+          foreach ($lang in $models.Keys) {
+            $url = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/$revision/$lang.traineddata"
+            $file = Join-Path $env:RUNNER_TEMP "$lang.traineddata"
+            Invoke-WebRequest -Uri $url -OutFile $file
+            $blob = git hash-object --no-filters -- $file
+            if ($LASTEXITCODE -ne 0 -or $blob -ne $models[$lang]) { throw "Unexpected model for $lang" }
+            Copy-Item -LiteralPath $file -Destination $data -Force
+          }
+          python -m pip install --only-binary=:all: Pillow==12.2.0
       - name: Test Windows using the runner account as file owner
+        env:
+          KRK_TEST_TESSERACT: '1'
         shell: python
         run: |
           # Elevated runners default to group ownership. Keep the application
           # owner check intact and create test files as the individual user.
           import ctypes as c
+          from pathlib import Path
+          import tempfile
+          import zipfile
           import subprocess
           import sys
           import win32api
@@ -67,10 +100,22 @@ jobs:
               raise c.WinError()
           token.Close()
           c.windll.kernel32.LocalFree(owner)
-          def run(*args):
-              return subprocess.call([sys.executable, "-IB", "-X", "utf8", *args])
-          results = [run("-m", "unittest", "discover", "-s", "tools", "-v", "-p", name)
-                     for name in ("test_platforms.py", "test_case.py", "test_print_ocr.py")]
-          results.append(run("toolkit.py", "doctor", "--self-test"))
-          results.append(run("release.py", "staged"))
-          sys.exit(int(any(results)))
+          def run(root, *args):
+              subprocess.check_call([sys.executable, "-IB", "-X", "utf8", *args], cwd=root)
+
+          def check(root):
+              run(root, "toolkit.py", "doctor", "--self-test")
+              discover = ("-m", "unittest", "discover", "-s", "tools", "-v", "-p")
+              for name in ("test_platforms.py", "test_case.py", "test_print_ocr.py"):
+                  run(root, *discover, name)
+              run(root, *discover, "test_workspace.py", "-k", "test_agent_connection")
+
+          root = Path.cwd()
+          run(root, "release.py", "staged")
+          check(root)
+          with tempfile.TemporaryDirectory() as tmp:
+              archive = Path(tmp).resolve()/"kit.zip"
+              run(root, "release.py", "build", archive)
+              with zipfile.ZipFile(archive) as source:
+                  source.extractall(tmp)
+              check(archive.parent/"kinship-research-kit")

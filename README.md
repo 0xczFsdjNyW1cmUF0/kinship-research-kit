@@ -1,8 +1,8 @@
 # Kinship Research Kit
 
-[English](README.en.md) · [Инструкции агента](AGENTS.md) · [Безопасность](SECURITY.md)
+[Подключение ИИ-агента](AGENT-SETUP.md) · [English](README.en.md) · [Инструкции агента](AGENTS.md) · [Безопасность](SECURITY.md)
 
-ИИ-агент ведёт дело по методике [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research). Kit хранит версии, проверяет связи реестров и помогает передать работу следующему агенту. Команды ниже относятся к исходникам beta.2.
+ИИ-агент ведёт дело по методике [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research). Kit хранит версии, проверяет связи реестров и помогает передать работу следующему агенту. Команды ниже относятся к исходникам beta.3.
 
 ## Начало сеанса для агента
 
@@ -37,9 +37,20 @@ py -3.13 -m venv "$venv"
 - Windows — `%ProgramFiles%\Tesseract-OCR\tesseract.exe`, `tessdata`
 - Linux — `/usr/bin/tesseract`, `/usr/share/tesseract-ocr/5/tessdata`, `/usr/share/tesseract-ocr/4.00/tessdata` or `/usr/share/tessdata`
 
+Начиная с beta.3, интеграционные тесты на Linux и Windows проверяют распознавание синтетической страницы, кеш и потерю модели на временных копиях. В beta.2 этих тестов нет. Нужны доверенный Tesseract с обеими моделями, Pillow и шрифт DejaVu Sans (Linux) или Arial (Windows). При запуске из корня комплекта следующими командами отсутствие зависимости приводит к ошибке. Проверь, что оба теста `NativeTesseract` прошли без пропусков.
+
+```sh
+KRK_TEST_TESSERACT=1 python3 -IB -X utf8 -m unittest discover -s tools -p test_print_ocr.py -v
+```
+
+```powershell
+$env:KRK_TEST_TESSERACT = '1'
+& "$venv\Scripts\python.exe" -IB -X utf8 -m unittest discover -s tools -p test_print_ocr.py -v
+```
+
 ## Обмен с ex-ussr-kinship-research v1.79.0
 
-Команды доступны в исходниках beta.2. Архив beta.1 их не содержит. Снимок KRK хранит зарегистрированные данные. Отдельно копируйте сканы, GEDCOM, фото, вложения и все строки с пометкой `exclude`.
+Команды доступны с beta.2. Архив beta.1 их не содержит. Снимок KRK хранит зарегистрированные данные. Отдельно копируйте сканы, GEDCOM, фото, вложения и все строки с пометкой `exclude`.
 
 Работайте с закрытой копией дела вне Git и облачных каталогов. Подставьте абсолютные пути в переменные `source_dir` (входное дело), `workspace` и `output_dir` (два новых каталога рядом с ним). Родительские каталоги должны существовать. Доступ к файлам и папкам дела должен быть только у владельца, обычно 0600 и 0700. Символические ссылки запрещены. Не выполняйте `init` перед импортом.
 

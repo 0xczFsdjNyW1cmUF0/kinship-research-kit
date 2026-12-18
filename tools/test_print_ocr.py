@@ -1,5 +1,13 @@
-"""Portable OCR adapters, synthetic responses only."""
+"""Portable OCR adapters, synthetic data and opt-in native integration."""
+import contextlib
+import io
+import json
+import os
 import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -30,20 +38,118 @@ class PrintOCR(unittest.TestCase):
         with patch.object(Path, "is_file", return_value=False):
             self.assertEqual(self.ocr["probe"]()["status"],"unavailable")
 
-    def test_unavailable_never_means_empty_page(self):
-        import contextlib
-        import io
-        import json
-        import sys
+    def test_missing_models(self):
+        # Exercise real discovery and batch handling without changing system files.
         from types import SimpleNamespace
+        self.addCleanup(os.umask, os.umask(0o077))
+        platform = "linux" if sys.platform == "darwin" else sys.platform
         module = runpy.run_path(str(Path(__file__).with_name("local_index.py")))
+        adapter = module["ocr"]
         args = SimpleNamespace(manifest="test.tsv", first=1, last=1, word=None)
-        result = io.StringIO()
-        with patch.object(sys, "platform", "win32"), patch.dict(
-                module["batch"].__globals__, read=lambda name: b"1\tpage.png\tprint\n"), patch.dict(
-                module["ocr"], setup=lambda: (_ for _ in ()).throw(ValueError())), contextlib.redirect_stdout(result):
-            self.assertEqual(module["batch"](args),2)
-        final = json.loads(result.getvalue().splitlines()[-1])
-        self.assertEqual(final["error"],"ocr_unavailable")
-        self.assertFalse(final["finished"])
-        self.assertNotIn("lines",final)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            binary = root/"tesseract"
+            binary.touch()
+            (root/args.manifest).write_bytes(b"1\tpage.png\tprint\n")
+            for missing in ("rus", "eng", "both"):
+                folder = root/missing
+                folder.mkdir()
+                if missing != "both":
+                    remaining = "eng" if missing == "rus" else "rus"
+                    (folder/(remaining+".traineddata")).touch()
+                result = io.StringIO()
+                with self.subTest(missing=missing), patch.object(sys, "platform", platform), \
+                        patch.dict(module["batch"].__globals__, ROOT=root), \
+                        patch.dict(adapter["setup"].__globals__, installation=lambda: (binary, [folder])), \
+                        contextlib.redirect_stdout(result):
+                    self.assertEqual(adapter["probe"]()["status"], "unavailable")
+                    with self.assertRaisesRegex(ValueError, "rus/eng"):
+                        adapter["setup"]()
+                    self.assertEqual(module["batch"](args), 2)
+                    final = json.loads(result.getvalue().splitlines()[-1])
+                    self.assertEqual(final, dict(error="ocr_unavailable", engine="tesseract",
+                                                required=["rus", "eng"], finished=False, visual="unverified"))
+
+
+@unittest.skipUnless(os.environ.get("KRK_TEST_TESSERACT") == "1", "native Tesseract tests disabled")
+class NativeTesseract(unittest.TestCase):
+    def setUp(self):
+        self.assertIn(sys.platform, ("linux", "win32"))
+        self.addCleanup(os.umask, os.umask(0o077))
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        report = json.loads(self.cli("doctor", "--self-test"))
+        self.assertEqual((report["schema"], report["problems"], report["self_test"]), (1, [], "passed"))
+        self.assertIn("index", report["commands"])
+        self.assertEqual(report["ocr"], dict(engine="tesseract", status="probe-on-use",
+                                             languages=["rus", "eng"]))
+
+    def cli(self, *args):
+        tool = Path(__file__).resolve().parents[1]/"toolkit.py"
+        proc = subprocess.run([sys.executable, "-IB", "-X", "utf8", tool, *args],
+                              cwd=self.home, capture_output=True, encoding="utf-8")
+        self.assertEqual(proc.returncode, 0, proc.stdout+proc.stderr)
+        return proc.stdout
+
+    def page(self, width=960):
+        from PIL import Image, ImageDraw, ImageFont
+        font = (Path(os.environ["WINDIR"])/"Fonts/arial.ttf" if sys.platform == "win32" else
+                Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"))
+        image = Image.new("L", (width, 260), 255)
+        ImageDraw.Draw(image).multiline_text((48, 28), "Русский язык\nEnglish language",
+                                             font=ImageFont.truetype(str(font), 72), fill=0, spacing=24)
+        output = io.BytesIO()
+        image.save(output, "PNG", dpi=(300, 300))
+        return output.getvalue()
+
+    def test_bilingual_cache(self):
+        workspace = self.home/"Проверка OCR"
+        self.cli("--workspace", workspace, "init")
+        profile = self.home/"profile.json"
+        profile.write_text(json.dumps({"workspace": str(workspace)}))
+        (workspace/"Лист 1.png").write_bytes(self.page())
+        (workspace/"frames.tsv").write_bytes("1\tЛист 1.png\tprint\r\n".encode("utf-8-sig"))
+        caches = []
+        for option, path, word, reused in (("--workspace", workspace, "Русский", False),
+                                           ("--profile", profile, "English", True)):
+            output = self.cli(option, path, "index", "ocr", "frames.tsv", "1", "1", "--word", word)
+            _, frame, final = map(json.loads, output.splitlines())
+            self.assertTrue(final["finished"])
+            self.assertFalse(final["gaps_or_duplicates"])
+            self.assertEqual(frame["visual"], "unverified")
+            self.assertIs(frame["reused"], reused)
+            self.assertTrue(frame["hits"], word)
+            caches.append(frame["cache"])
+        self.assertEqual(caches[0], caches[1])
+        (workspace/"Лист 1.png").write_bytes(self.page(width=1000))
+        output = self.cli("--profile", profile, "index", "ocr", "frames.tsv", "1", "1", "--word", "English")
+        _, changed, final = map(json.loads, output.splitlines())
+        self.assertTrue(final["finished"])
+        self.assertTrue(changed["hits"])
+        self.assertFalse(changed["reused"])
+        self.assertNotEqual(changed["cache"], caches[0])
+
+    def test_language_lost_after_setup(self):
+        # A real engine may exit successfully with only one language loaded.
+        adapter = runpy.run_path(str(Path(__file__).with_name("print_ocr.py")))
+        binary, installed, _ = adapter["setup"]()
+        page = self.page()
+        for missing in ("rus", "eng"):
+            with self.subTest(missing=missing):
+                folder = self.home/missing
+                folder.mkdir()
+                for model in adapter["models"](installed):
+                    shutil.copyfile(model, folder/model.name)
+                with patch.dict(adapter["setup"].__globals__, installation=lambda: (binary, [folder])):
+                    engine = adapter["setup"]()
+                    result = adapter["recognize"](page, engine)
+                    text = " ".join(line["text"] for line in result["lines"]).casefold()
+                    for word in ("русский", "english"):
+                        self.assertIn(word, text)
+                    (folder/(missing+".traineddata")).unlink()
+                    self.assertEqual(adapter["probe"]()["status"], "unavailable")
+                    with self.assertRaisesRegex(ValueError, "rus/eng"):
+                        adapter["setup"]()
+                    with self.assertRaisesRegex(ValueError, "incomplete Tesseract run"):
+                        adapter["recognize"](page, engine)

@@ -43,6 +43,40 @@ class Workspace(unittest.TestCase):
     def store(self, *args, **kw):
         return self.call("store", *args, **kw)
 
+    def test_agent_connection_guide(self):
+        import runpy
+        name = "AGENT-SETUP.md"
+        release = runpy.run_path(str(CODE/"release.py"))
+        self.assertIn(name, release["FILES"])
+        pins = runpy.run_path(str(CODE/"tools/preflight.py"))["POLICY"]
+        self.assertEqual(pins[name], sha256((CODE/name).read_bytes()).hexdigest())
+        for doc in ("README.md", "README.en.md", "AGENTS.md"):
+            self.assertIn("]("+name+")", (CODE/doc).read_text(encoding="utf-8"))
+
+    def test_agent_connection_handoff(self):
+        info = json.loads(self.invoke("doctor", "--self-test"))
+        self.assertEqual((info["schema"], info["problems"], info["self_test"]), (1, [], "passed"))
+        self.assertFalse(info["network_authorized"])
+        profile = self.home/"settings"/"profile.json"
+        profile.parent.mkdir(mode=0o700)
+        profile.write_text(json.dumps({"workspace": str(self.w)}))
+        def reader(*args):
+            return self.invoke("--profile", profile, "store", *args)
+        before = reader("status")
+        self.assertEqual(before, self.store("status"))
+        rev = before.split()[1]
+        reader("context", "sample")
+        self.assertEqual(before, self.store("status"))
+        self.store("record", "--author", "writer", data=DEMO)
+        self.assertIn("sample-1", reader("delta", rev))
+        self.assertIn("unverified", reader("context", "sample"))
+        after = reader("status")
+        refusal = self.invoke("--profile", profile, "store", "record", "--author", "second", data=DEMO, ok=False)
+        self.assertEqual(self.last_rc, 1)
+        self.assertEqual(refusal.strip(), "STOP: record conflict")
+        self.assertEqual(after, self.store("status"))
+        self.assertIn("verified", reader("verify", "--live"))
+
     def test_roundtrip(self):
         self.call("index","refresh","--initialize")
         self.call("index","card","sample")

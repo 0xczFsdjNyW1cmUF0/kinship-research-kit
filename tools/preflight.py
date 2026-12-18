@@ -15,7 +15,11 @@ FILES = {
     'ex-ussr-kinship-research/references/browser-and-captcha.md': ('## 5. Handling CAPTCHA', '## 7. Rate limits and blocking', 'issue one query at a time', '## 8. Failed access'),
 }
 
-POLICY = {'AGENTS.md': '639050b26ee56003c4ed5b687461e29fb7cfe304be02a7fa59c58972ecaab50b', 'SECURITY.md': 'c75fccd4302823beb5f56cbef258d512c99449291d0494bb78cf989ea6c1ac2f'}
+POLICY = {
+    'AGENTS.md': '5f354040b2ecb2bd7e779da502ce7e33c821f7e3be1a0a276cfef618df37ffaa',
+    'SECURITY.md': 'c75fccd4302823beb5f56cbef258d512c99449291d0494bb78cf989ea6c1ac2f',
+    'AGENT-SETUP.md': '81233c772f758db4e876fc85883d93fe9da4b0c87c9b3d2dfd1a62bdb10bce17',
+}
 
 
 def read_restrictions(project, path, digest):

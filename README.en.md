@@ -1,8 +1,8 @@
 # Kinship Research Kit
 
-[Русский](README.md) · [Agent contract](AGENTS.md) · [Security](SECURITY.md)
+[Connect an AI agent](AGENT-SETUP.md) · [Русский](README.md) · [Agent contract](AGENTS.md) · [Security](SECURITY.md)
 
-Use [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research) for research methodology. Use this kit for local revisions, register validation and agent handoff. These commands target the beta.2 source tree.
+Use [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research) for research methodology. Use this kit for local revisions, register validation and agent handoff. These commands target the beta.3 source tree.
 
 ## Agent startup
 
@@ -37,9 +37,20 @@ Treat `ocr.status=probe-on-use` as preliminary. Read JSON lines. Exit 2, `ocr_un
 - Windows — `%ProgramFiles%\Tesseract-OCR\tesseract.exe`, `tessdata`
 - Linux — `/usr/bin/tesseract`, `/usr/share/tesseract-ocr/5/tessdata`, `/usr/share/tesseract-ocr/4.00/tessdata` or `/usr/share/tessdata`
 
+Starting with beta.3, native Linux and Windows integration tests check a synthetic page, cache behavior and model loss on temporary copies. These tests are absent from beta.2. They require trusted Tesseract with both models, Pillow and DejaVu Sans (Linux) or Arial (Windows). Run from the kit root as shown below to fail on missing dependencies. Verify both `NativeTesseract` tests passed without skips.
+
+```sh
+KRK_TEST_TESSERACT=1 python3 -IB -X utf8 -m unittest discover -s tools -p test_print_ocr.py -v
+```
+
+```powershell
+$env:KRK_TEST_TESSERACT = '1'
+& "$venv\Scripts\python.exe" -IB -X utf8 -m unittest discover -s tools -p test_print_ocr.py -v
+```
+
 ## Exchange with ex-ussr-kinship-research v1.79.0
 
-These commands require the beta.2 source tree. The beta.1 download predates them. A KRK snapshot covers managed data only. Keep separate backups of scans, GEDCOM, photos, attachments and every excluded item.
+These commands are available since beta.2. The beta.1 download predates them. A KRK snapshot covers managed data only. Keep separate backups of scans, GEDCOM, photos, attachments and every excluded item.
 
 Use an owner-only copy outside Git and cloud folders (directories 0700, files 0600, no symlinks). Set `source_dir` to the input directory and `workspace` and `output_dir` to two new sibling paths. Use absolute paths with existing parents. Do not initialize the destination first.
 
