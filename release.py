@@ -14,7 +14,7 @@ FILES = """
 .github/ISSUE_TEMPLATE/feature.yml
 .github/ISSUE_TEMPLATE/feedback.yml
 .github/workflows/check.yml
-.gitignore AGENTS.md LICENSE README.md README.en.md SECURITY.md
+.gitattributes .gitignore AGENTS.md LICENSE README.md README.en.md SECURITY.md
 examples/card.json examples/sample.txt release.py toolkit.py
 tools/local_index.py tools/preflight.py tools/private_sqlite.py tools/research.py
 tools/sector_pace.py tools/validate_gedcom.py tools/vision_local.swift
@@ -22,6 +22,8 @@ tools/test_fts.py tools/test_gedcom_safety.py tools/test_local_index.py
 tools/test_research.py tools/test_sector_pace.py tools/test_workspace.py
 tools/test_release.py tools/boundary.py tools/test_migration.py
 tools/test_transactions.py tools/test_storage.py tools/test_catalog.py tools/test_integrity.py
+tools/print_ocr.py tools/test_print_ocr.py
+tools/windows_fs.py tools/test_platforms.py
 tools/case_format.py tools/test_case.py tools/transfer.py tools/disk.py tools/library.py tools/test_features.py
 """.split()
 SENSITIVE = re.compile(
@@ -43,11 +45,14 @@ def collect(root):
         if path.relative_to(root).parts[0] == ".git":
             continue
         info = path.lstat()
+        if os.name == "nt" and info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError("unexpected reparse point")
         if stat.S_ISDIR(info.st_mode) and key in ("tools", "examples", ".github", ".github/ISSUE_TEMPLATE", ".github/workflows"):
             continue
         if key not in permitted or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise ValueError("unexpected file, directory or link")
-        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        flags = os.O_BINARY if os.name == "nt" else os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(path, os.O_RDONLY | flags), "rb") as stream:
             if not os.path.samestat(info, os.fstat(stream.fileno())):
                 raise ValueError("source changed")
             data = stream.read()
@@ -70,6 +75,8 @@ def check_index(root, payload):
              "-c","core.hooksPath=/dev/null","ls-files","--stage","-z"]
     env={"PATH":os.defpath,"GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":os.devnull,
          "GIT_NO_LAZY_FETCH":"1","GIT_OPTIONAL_LOCKS":"0","GIT_TERMINAL_PROMPT":"0"}
+    if os.name == "nt":
+        env.update(SystemRoot=os.environ["SystemRoot"], PATH=os.environ["PATH"])
     raw=subprocess.check_output(command,cwd=root,env=env)
     seen=set()
     for entry in raw.split(b"\0"):

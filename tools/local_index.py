@@ -49,6 +49,11 @@ def local(name):
     return q
 
 def read(name):
+    if boundary["windows"]:
+        parts = boundary["windows"]["check_key"](name)
+        if any(part.startswith(".") or part.casefold() in SKIP for part in parts):
+            raise ValueError("excluded path")
+        return boundary["windows"]["read"](ROOT, name)
     local(name)
     rel=Path(name)
     exact=True
@@ -111,7 +116,7 @@ def inventory(start=None):
                 continue
             s = path.lstat()
             if stat.S_ISREG(s.st_mode) and s.st_dev==device and s.st_nlink==1:
-                yield str(path.relative_to(ROOT)),fingerprint(s)
+                yield path.relative_to(ROOT).as_posix(),fingerprint(s)
 
 def clean(text):
     text = re.sub(r'(?i)\b(?:https?|file|codex)://\S+','[link]',text)
@@ -356,6 +361,8 @@ def private(path):
     if path.is_symlink():
         raise ValueError("unsafe storage")
     path.mkdir(mode=0o700,exist_ok=True)
+    if boundary["windows"]:
+        return boundary["windows"]["private"](path, directory=True)
     s=path.lstat()
     if not stat.S_ISDIR(s.st_mode) or s.st_uid!=os.getuid() or s.st_mode & 0o077:
         raise ValueError("private storage required")
@@ -390,7 +397,10 @@ def vision_data(raw):
             raise ValueError("invalid OCR bounds")
     return obj
 
-def vision(name,word=None):
+ocr = runpy.run_path(str(Path(__file__).with_name("print_ocr.py")))
+
+
+def vision(name,word=None,*,tesseract=None):
     if check_disk()<=5*1024**3:
         raise ValueError("low disk: stop batch, coordinate before proceeding")
     if Path(name).suffix.lower() not in ('.jpg','.jpeg','.png'):
@@ -398,10 +408,13 @@ def vision(name,word=None):
     data=read(name)
     if not data.startswith((b'\xff\xd8\xff',b'\x89PNG\r\n\x1a\n')):
         raise ValueError("invalid image signature")
-    helper=Path(__file__).with_name("vision_local.swift")
-    if helper.is_symlink() or not helper.is_file():
-        raise ValueError("untrusted OCR helper")
-    engine=sha(helper.read_bytes()+os.uname().release.encode())
+    if tesseract:
+        engine = tesseract[2]
+    else:
+        helper=Path(__file__).with_name("vision_local.swift")
+        if helper.is_symlink() or not helper.is_file():
+            raise ValueError("untrusted OCR helper")
+        engine=sha(helper.read_bytes()+os.uname().release.encode())
     digest=sha(data)
     folder=CACHE/'vision'
     private(folder)
@@ -410,12 +423,15 @@ def vision(name,word=None):
         raise ValueError("unsafe cache")
     reused=path.exists()
     if not reused:
-        response=subprocess.run(['/usr/bin/sandbox-exec','-p','(version 1)(allow default)(deny network*)',
-                                 '/usr/bin/swift',str(helper)],input=data,stdout=subprocess.PIPE,check=True)
-        result=vision_data(response.stdout)
+        if tesseract:
+            result = vision_data(json.dumps(ocr["recognize"](data, tesseract)))
+        else:
+            response=subprocess.run(['/usr/bin/sandbox-exec','-p','(version 1)(allow default)(deny network*)',
+                                     '/usr/bin/swift',str(helper)],input=data,stdout=subprocess.PIPE,check=True)
+            result=vision_data(response.stdout)
         result.update(source_sha256=digest,engine=engine)
         import tempfile
-        with tempfile.NamedTemporaryFile(dir=folder,delete=False,mode='w') as f:
+        with tempfile.NamedTemporaryFile(dir=folder,delete=False,mode='w',encoding='utf-8') as f:
             json.dump(result,f,ensure_ascii=False)
         os.replace(f.name,path)
     result=vision_data(boundary["read_private"](path))
@@ -423,7 +439,7 @@ def vision(name,word=None):
         raise ValueError("invalid cache")
     lines=result['lines']
     hits=[i for i,l in enumerate(lines,1) if word and fold(word) in fold(l['text'])]
-    return dict(file=name,cache=str(path.relative_to(ROOT)),reused=reused,lines=len(lines),
+    return dict(file=name,cache=path.relative_to(ROOT).as_posix(),reused=reused,lines=len(lines),
                 weak=[i for i,l in enumerate(lines,1) if l['confidence']<0.7],
                 hits=hits,visual="unverified" if lines else "blank")
 
@@ -443,6 +459,18 @@ def batch(a):
     if a.first<1 or a.last<a.first:
         raise ValueError("invalid range")
     print(json.dumps({"manifest":a.manifest,"sha256":sha(data),"range":[a.first,a.last]}),flush=True)
+    engine = None
+    if sys.platform == "darwin" and ocr["probe"]()["status"] == "unavailable":
+        print(json.dumps(dict(finished=False, error="ocr_unavailable", engine="apple-vision",
+                              visual="unverified")))
+        return 2
+    if sys.platform != "darwin":
+        try:
+            engine = ocr["setup"]()
+        except (ValueError, OSError):
+            print(json.dumps(dict(finished=False, error="ocr_unavailable", engine="tesseract",
+                                  required=["rus","eng"], visual="unverified")))
+            return 2
     seen={}
     incomplete=False
     for n in range(a.first,a.last+1):
@@ -450,7 +478,17 @@ def batch(a):
             print(json.dumps(dict(frame=n,error="missing")),flush=True)
             incomplete=True
             continue
-        result=vision(records[n],a.word)
+        try:
+            result = (vision(records[n],a.word,tesseract=engine) if engine else
+                      vision(records[n],a.word))
+        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+            missing = (not engine and
+                       (isinstance(exc, FileNotFoundError) and exc.filename in
+                        ("/usr/bin/sandbox-exec", "/usr/bin/swift")
+                        or isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 3))
+            print(json.dumps(dict(frame=n,finished=False,visual="unverified",
+                                  error="ocr_unavailable" if missing else "ocr_failed")))
+            return 2
         key=result['cache']
         if key in seen:
             result['same_image_as']=seen[key]
@@ -512,7 +550,10 @@ def initialize_catalog(path, adopt):
             if set(stage.parent.iterdir()) != {stage}:
                 raise ValueError("unexpected catalog sidecar")
             # link is atomic and never replaces an existing destination.
-            os.link(stage, path, follow_symlinks=False)
+            if boundary["windows"]:
+                os.link(stage, path)
+            else:
+                os.link(stage, path, follow_symlinks=False)
             stage.unlink()
     print(output.getvalue(), end="")
 
@@ -537,12 +578,12 @@ def main():
         p.add_argument('--limit',type=positive,default=10)
         if cmd=='card':
             p.add_argument('--full',action='store_true')
-    for cmd in ('audit','vision'):
+    for cmd in ('audit','vision','ocr'):
         p=sub.add_parser(cmd)
         p.add_argument('manifest')
         p.add_argument('first',type=positive)
         p.add_argument('last',type=positive)
-        if cmd=='vision':
+        if cmd in ('vision','ocr'):
             p.add_argument('--word')
     a=parser.parse_args()
     if a.cmd=='overlap':
@@ -553,10 +594,10 @@ def main():
         return
     if getattr(a,'offset',0)<0:
         parser.error('negative offset')
-    if a.cmd not in ('refresh','vision') and not CACHE.exists():
+    if a.cmd not in ('refresh','vision','ocr') and not CACHE.exists():
         raise ValueError("missing index")
     private(CACHE)
-    if a.cmd=='vision':
+    if a.cmd in ('vision','ocr'):
         return batch(a)
     path=CACHE/'catalog.sqlite'
     if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_nlink!=1)):

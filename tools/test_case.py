@@ -37,7 +37,7 @@ class Exchange(unittest.TestCase):
             path.write_text(json.dumps({"workspace":str(dest)}))
             location = ["--profile", path]
         p = subprocess.run([sys.executable, "-IB", CODE/"toolkit.py", *location, *args],
-                           capture_output=True, text=True, cwd=self.home)
+                           capture_output=True, encoding="utf-8", cwd=self.home)
         self.assertNotIn("Traceback", p.stderr)
         self.assertEqual(p.returncode == 0, ok, p.stdout+p.stderr)
         return p.stdout+p.stderr
@@ -54,7 +54,13 @@ class Exchange(unittest.TestCase):
         (self.src/"photos").mkdir()
         (self.src/"photos/README.md").write_text("Demo")
         (self.src/"photos/private.jpg").write_bytes(b"demo")
+        inspection = json.loads(self.cli("case","inspect",self.src,"--json"))
+        self.assertEqual(inspection["sha256"], self.inspect())
+        self.assertEqual(inspection["excluded"], ["photos/private.jpg"])
         self.create()
+        audit = json.loads(self.cli("case","audit","--json"))
+        self.assertEqual(audit["rows"]["person-register.csv"],2)
+        self.assertFalse(audit["kinship_verified"])
         self.cli("index","refresh","--initialize")
         self.assertIn("P1",self.cli("store","search","One","--literal"))
         self.cli("case","audit")
@@ -102,7 +108,10 @@ class Exchange(unittest.TestCase):
         self.cli("case","import",self.src,pin,ok=False)
         self.assertFalse(self.w.exists())
         p.rename(self.home/"copy")
-        p.symlink_to(self.home/"copy")
+        if os.name == "nt":
+            p.hardlink_to(self.home/"copy")
+        else:
+            p.symlink_to(self.home/"copy")
         self.cli("case","inspect",self.src,ok=False)
 
     def test_update_rolls_back(self):
@@ -137,8 +146,12 @@ class Exchange(unittest.TestCase):
 
     def test_missing_and_private_files(self):
         path = self.src/"claims-register.csv"
-        path.chmod(0o644)
-        self.assertIn("private",self.cli("case","inspect",self.src,ok=False))
+        if os.name == "nt":
+            (self.home/"extra").hardlink_to(path)
+            self.cli("case","inspect",self.src,ok=False)
+        else:
+            path.chmod(0o644)
+            self.assertIn("private",self.cli("case","inspect",self.src,ok=False))
         path.unlink()
         self.assertIn("missing",self.cli("case","inspect",self.src,ok=False))
 

@@ -1,6 +1,7 @@
 """Offline case exchange. The source directory is data only."""
 import argparse
-from contextlib import closing
+import io
+from contextlib import closing, redirect_stdout
 import ctypes
 import json
 import os
@@ -129,6 +130,10 @@ def scan(source, load, boundary, check_folder):
 
 def publish(stage, target):
     """Atomic directory rename, refusing even an empty existing destination."""
+    if os.name == "nt":
+        # Windows rename refuses an existing destination, including directories.
+        os.rename(stage, target)
+        return
     api = {"darwin": ("renameatx_np", 4), "linux": ("renameat2", 1)}
     name, flags = api.get(sys.platform, ("", 0))
     rename = getattr(ctypes.CDLL(None, use_errno=True), name, None)
@@ -150,9 +155,11 @@ def run(args, r, app):
     for cmd in ("inspect", "import", "export"):
         p = sub.add_parser(cmd)
         p.add_argument("directory", type=app.checked_path)
+        if cmd == "inspect":
+            p.add_argument("--json", action="store_true")
         if cmd == "import":
             p.add_argument("sha256")
-    sub.add_parser("audit")
+    sub.add_parser("audit").add_argument("--json", action="store_true")
     opt = parser.parse_args(args)
     root = r.ROOT
     boundary = r.boundary
@@ -166,10 +173,15 @@ def run(args, r, app):
             raise ValueError("baseline changed")
         with closing(r.connect(r.DB)) as db:
             db.execute("begin")
-            r.verify_snapshot(db, True)
+            with redirect_stdout(io.StringIO()):
+                r.verify_snapshot(db, True)
             files = stored(db)
             counts = audit(files, boundary)
-            print("revision", r.revision(db), "references checked", counts)
+            if opt.action == "audit" and opt.json:
+                print(json.dumps(dict(schema=1, revision=r.revision(db), rows=counts,
+                                      references_valid=True, kinship_verified=False)))
+            else:
+                print("revision", r.revision(db), "references checked", counts)
         if opt.action == "audit":
             return
         target = other
@@ -178,6 +190,11 @@ def run(args, r, app):
             return scan(other, app.load, boundary, app.check_folder)
         files, counts, excluded, digest = read_source()
         if opt.action == "inspect":
+            if opt.json:
+                print(json.dumps(dict(schema=1, sha256=digest, rows=counts, excluded=excluded,
+                                      included={key:r.sha(data) for key,data in files.items()}),
+                                 sort_keys=True))
+                return
             for key in sorted(files):
                 print("include", key, counts.get(key, "document"), r.sha(files[key]))
             for name in excluded:

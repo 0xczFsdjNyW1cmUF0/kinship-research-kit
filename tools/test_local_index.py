@@ -210,7 +210,7 @@ class BoundaryTests(unittest.TestCase):
         a=SimpleNamespace(manifest="test.tsv",first=1,last=2,word=None)
         for data,lines in ((b"",[1]),(b"1\ta.png\tprint\n2\tb.png\tprint\n",[]),
                            (b"1\ta.png\tprint\n2\tb.png\tprint\n",[1])):
-            with patch.object(m,"read",return_value=data),patch.object(m,"vision",return_value={"cache":"same","lines":lines}),contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(m.sys,"platform","linux"),patch.dict(m.ocr,setup=lambda: ("t","m","d")),patch.object(m,"read",return_value=data),patch.object(m,"vision",return_value={"cache":"same","lines":lines}),contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(m.batch(a),2)
 
 if __name__=='__main__':

@@ -29,6 +29,8 @@ def now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 def private(p):
     p.mkdir(mode=0o700,exist_ok=True)
+    if boundary["windows"]:
+        return boundary["windows"]["private"](p, directory=True)
     s=p.lstat()
     if not stat.S_ISDIR(s.st_mode) or s.st_mode&0o077 or s.st_uid!=os.getuid():
         raise ValueError("unsafe directory")
@@ -59,9 +61,11 @@ def validate_case(db):
 
 
 def eligible(key):
+    if boundary["windows"]:
+        boundary["windows"]["check_key"](key)
     p=Path(key)
     return (bool(p.parts) and not p.is_absolute() and '..' not in p.parts
-            and str(p)==key and not key.startswith('@')
+            and p.as_posix()==key and not key.startswith('@')
             and not any(x.casefold() in ('work-tmp','discard','originals','gedcom-working','__pycache__')
                         or (x.startswith('.')) for x in p.parts)
             and (p.suffix.lower() in ('.md','.markdown') or key in REGISTERS or key in case_format["EXTRA"]))
@@ -70,7 +74,7 @@ def historical(key):
     # Old text and hidden agent notes stay in the database, never on disk as active instructions.
     p=Path(key)
     return (ARCHIVE_SIGNATURE!=sha(b"{}") and bool(p.parts) and not p.is_absolute()
-            and str(p)==key and ".." not in p.parts and not key.startswith("@")
+            and p.as_posix()==key and ".." not in p.parts and not key.startswith("@")
             and not any(x.casefold()==".git" for x in p.parts)
             and not any(ord(c)<32 or c in "\\:" for c in key)
             and (p.suffix.lower()==".txt" or ((p.parts[0].startswith(".") or "work-tmp" in p.parts[:-1])
@@ -86,8 +90,8 @@ def paths(existing=()):
         dirs[:]=sorted(x for x in dirs if base/x not in (HOME,ARCH) and not (base/x).is_symlink() and (base/x).stat().st_dev==device)
         for f in sorted(files):
             p=base/f
-            if p.suffix.lower() in ('.md','.markdown') or str(p.relative_to(ROOT)) in REGISTERS or str(p.relative_to(ROOT)) in case_format["EXTRA"]:
-                key=str(p.relative_to(ROOT))
+            if p.suffix.lower() in ('.md','.markdown') or p.relative_to(ROOT).as_posix() in REGISTERS or p.relative_to(ROOT).as_posix() in case_format["EXTRA"]:
+                key=p.relative_to(ROOT).as_posix()
                 if key in existing or eligible(key):
                     yield key
 def canonical(key):
@@ -97,6 +101,8 @@ def read(key,exact=False):
     rel=Path(key)
     if rel.is_absolute() or '..' in rel.parts or not rel.parts or rel.parts[0] in (HOME.name,ARCH.name):
         raise ValueError('bad path')
+    if boundary["windows"]:
+        return boundary["windows"]["read"](ROOT, key)
     # Pin every parent during traversal. A later path replacement must not redirect a read.
     from contextlib import ExitStack
     with ExitStack() as stack:
@@ -209,7 +215,7 @@ def check_document_paths(db, additions=()):
         if known.setdefault(key, name) != name:
             raise ValueError('ambiguous key '+name)
     for key in known:
-        if any(str(parent) in known for parent in Path(key).parents):
+        if any(parent.as_posix() in known for parent in Path(key).parents):
             raise ValueError('document is also a directory '+known[key])
 
 
@@ -269,6 +275,11 @@ def validate_state(db, *, writing=False):
 def archive_reader():
     if ZIP.parent.resolve(strict=True)!=ZIP.parent:
         raise ValueError('unsafe archive directory')
+    if boundary["windows"]:
+        with boundary["windows"]["locked_file"](ZIP) as stream:
+            with zipfile.ZipFile(stream) as archive:
+                yield archive
+        return
     parent=ZIP.parent.lstat()
     def fingerprint(info):
         if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or
@@ -335,7 +346,7 @@ def check_inert_paths(files, retired, archived):
     if os.path.lexists(roles):
         if roles.is_symlink() or not roles.is_dir():
             raise ValueError('unsafe role directory')
-        names = {str(p.relative_to(ROOT)) for p in roles.iterdir()}
+        names = {p.relative_to(ROOT).as_posix() for p in roles.iterdir()}
         if names != ROLES or not names <= files.keys():
             raise ValueError('unexpected or incomplete role set')
         for key in names:

@@ -4,8 +4,11 @@ import io
 import os
 from pathlib import Path
 import stat
+import runpy
 import sys
 import unicodedata
+
+windows = runpy.run_path(str(Path(__file__).with_name("windows_fs.py"))) if os.name == "nt" else None
 
 FIELDS = {"people":"person_id preferred_label",
           "relations":"relationship_id person_a_id person_b_id relationship_type",
@@ -18,6 +21,8 @@ FIELDS = {"people":"person_id preferred_label",
 
 def location(root):
     root=Path(root)
+    if windows:
+        windows["local_path"](root)
     if root.resolve()!=root:
         raise ValueError("use a canonical data path")
     for p in (root,*root.parents):
@@ -58,6 +63,9 @@ def check_quotes(text):
 
 
 def read_private(path):
+    if windows:
+        with windows["locked_file"](path) as stream:
+            return stream.read()
     before=path.lstat()
     restricted(before)
     with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as stream:
@@ -139,6 +147,9 @@ def workspace(root):
     for parent,dirs,files in os.walk(root,onerror=fail,followlinks=False):
         base=Path(parent)
         for name in (*dirs,*files):
+            if windows:
+                windows["reject_reparse"]((base/name).lstat())
+                windows["check_key"](name)
             key=name.casefold()
             if key==".git":
                 raise ValueError("nested repository in private workspace")

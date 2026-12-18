@@ -1,44 +1,41 @@
 # Kinship Research Kit
 
-**[Скачать бета-версию v0.1.0-beta.1](https://github.com/0xczFsdjNyW1cmUF0/kinship-research-kit/releases/tag/v0.1.0-beta.1)** · [Оставить отзыв](https://github.com/0xczFsdjNyW1cmUF0/kinship-research-kit/issues/new/choose) · [English](README.en.md)
+[English](README.en.md) · [Инструкции агента](AGENTS.md) · [Безопасность](SECURITY.md)
 
-Для первого теста пройдите пробный запуск ниже. Проверьте, находит ли поиск карточку `sample-1`, проходит ли проверка GEDCOM и создаётся ли снимок. В публичном отзыве используйте только вымышленные примеры. Удалите личные данные, пути и секреты.
+ИИ-агент ведёт дело по методике [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research). Kit хранит версии, проверяет связи реестров и помогает передать работу следующему агенту. Команды ниже относятся к исходникам beta.2.
 
-Локальная картотека для генеалогических исследований с ИИ. Kinship Research Kit дополняет скилл [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research) и может работать самостоятельно.
+## Начало сеанса для агента
 
-Репозиторий и каталог исходного кода — `kinship-research-kit`. Выполняйте команды из этого каталога. Храните материалы исследования отдельно.
+1. Прочитай AGENTS.md и SECURITY.md. Начни в STOP. Сам проверь доверенную среду без доступа к делу. Не загружай зависимости без разрешения.
+2. Из каталога программы запусти команду для своей ОС. Нужен SQLite с FTS5. В Windows используй отдельное доверенное окружение с pywin32 311. При разрешённой установке из проверенных локальных пакетов выполни команды из раздела ниже.
 
-Программа хранит версии документов и выводов, находит нужные строки, выявляет конфликты правок, проверяет GEDCOM и создаёт проверяемые снимки. Для работы достаточно локальной учётной записи, Python 3.11+ и SQLite с FTS5 на совместимой POSIX-системе. Не загружайте личные данные в каталог программы.
+| OS | doctor |
+|---|---|
+| Windows · Python 3.13+ · experimental | `py -3.13 -IB -X utf8 toolkit.py doctor --self-test` |
+| Linux / macOS · Python 3.11+ | `python3 -IB -X utf8 toolkit.py doctor --self-test` |
 
-## Пробный запуск
+3. Требуй код 0 и JSON с `schema=1`, `problems=[]`, `self_test=passed`. Выбирай только команды из `commands`. Отдельно проверь навыки и разрешения. В Windows недоступны `pace`, `disk`, `library`, `transfer` и проверка `--agent-policy`. Если действие требует отсутствующей защиты, останови его.
+4. В примерах `ledger` и `krk` обозначают вызов проверенного интерпретатора с `-IB -X utf8 toolkit.py --workspace WORK` или `--profile PROFILE`. Передавай пути отдельными аргументами. Храни данные вне Git и синхронизируемых папок. Права 0700/0600 относятся к POSIX, в Windows проверяй ACL.
+5. Для входящего дела начни с `case inspect INPUT --json` и раздела обмена. Для существующей базы прочитай `store status`, `store context BRANCH` и `store delta REV` с последней известной ревизии. При конфликте перечитай изменения. Заверши через `store verify --live` и `store backup`. Сообщи ревизию, проверенное покрытие, пробелы и следующий шаг. Не публикуй отчёты или пути.
 
-Откройте терминал в каталоге программы. Выберите новый каталог для данных вне репозиториев и облачных папок. Команды ниже создают временную папку для вымышленного примера. Для длительного исследования выберите новый постоянный путь. Если каталог уже существует, остановитесь и выберите другое имя.
+### Windows PowerShell при разрешённой подготовке среды
 
-```sh
-umask 077
-case_dir="$(mktemp -d)" || exit 1
-case_dir="$(cd "$case_dir" && pwd -P)/demo"
-ledger() { python3 -IB toolkit.py --workspace "$case_dir" "$@"; }
-ledger init
-ledger index refresh --initialize
-ledger store record --author reviewer < examples/card.json
-ledger store context sample
-ledger store search synthetic --also parentage --literal
-cp examples/sample.txt "$case_dir/demo.ged"
-ledger gedcom demo.ged
-ledger store verify --live
-ledger store backup
+Используй новый путь `$venv` вне дела и репозитория и проверенный каталог `$wheels`. Проверяй код после каждой команды. Далее вызывай этот же python.exe.
+
+```powershell
+py -3.13 -m venv "$venv"
+& "$venv\Scripts\python.exe" -m pip install --no-index --find-links "$wheels" --only-binary=:all: pywin32==311
+& "$venv\Scripts\python.exe" -IB -X utf8 toolkit.py doctor --self-test
 ```
 
-Сохраните путь к снимку и его SHA-256 отдельно. Для восстановления укажите ещё один новый каталог, путь к проверенному снимку и его доверенную контрольную сумму.
+## Локальный OCR для агента
 
-```sh
-python3 -IB toolkit.py --workspace "$case_dir-restored" restore "$snapshot" "$sha256"
-python3 -IB toolkit.py --workspace "$case_dir-restored" store verify --live
-python3 -IB toolkit.py --workspace "$case_dir-restored" index refresh --initialize
-```
+Переиспользуй имеющийся текст. Для разрешённой печати вызови `ledger index ocr frames.tsv 1 10`. Каждая строка TSV содержит номер от 1, относительный путь к PNG/JPEG и слово `print`. Рукописи читай визуально. В macOS нужны Apple Vision, Swift, sandbox-exec и языки ru-RU/en-US. В Windows и Linux нужен локальный Tesseract с моделями rus и eng. Пути приведены ниже. У Tesseract нет встроенной в Kit сетевой изоляции. Соблюдай SECURITY.md.
 
-Снимок включает карточки, версии управляемых документов и перечисленные при резервировании CSV-реестры. Дерево, изображения, оригиналы документов, посторонние файлы, журнал доступа и историю вспомогательного индекса сохраняйте отдельно. Восстановление не снимает запреты и блокировки.
+Поле `ocr.status=probe-on-use` означает предварительную проверку. Читай JSON по строкам. Код 2, `ocr_unavailable`, `ocr_failed` или пропуск кадра означают неполное покрытие. Зафиксируй пробел без облачной замены. Сверяй совпадения и слабые строки с оригиналом. Отсутствие совпадений ничего не доказывает.
+
+- Windows — `%ProgramFiles%\Tesseract-OCR\tesseract.exe`, `tessdata`
+- Linux — `/usr/bin/tesseract`, `/usr/share/tesseract-ocr/5/tessdata`, `/usr/share/tesseract-ocr/4.00/tessdata` or `/usr/share/tessdata`
 
 ## Обмен с ex-ussr-kinship-research v1.79.0
 
@@ -49,14 +46,14 @@ python3 -IB toolkit.py --workspace "$case_dir-restored" index refresh --initiali
 ```sh
 umask 077
 krk() { python3 -IB toolkit.py --workspace "$workspace" "$@"; }
-krk case inspect "$source_dir"
+krk case inspect "$source_dir" --json
 ```
 
 Сверьте перечни включённых и пропущенных файлов, число строк и хеши. Сохраните итоговую сумму SHA-256 в переменной `approved_sha256` только после проверки. Отчёт содержит имена файлов и предназначен для локального просмотра.
 
 ```sh
 krk case import "$source_dir" "$approved_sha256"
-krk case audit
+krk case audit --json
 krk index refresh --initialize
 krk store backup
 krk case export "$output_dir"
@@ -84,7 +81,6 @@ krk case export "$output_dir"
 
 ## Справочник команд
 
-Для работы используйте Python 3.11 или новее с SQLite FTS5. Все примеры запускаются из каталога программы. Механизм рассчитан на локальную файловую систему с POSIX-блокировками. Журнал контроля действий требует macOS или Linux с атомарным обменом файлов. Нативный Windows не поддерживается.
 
 | Задача | Команда после определения функции ledger |
 |---|---|
@@ -125,7 +121,6 @@ krk case export "$output_dir"
 
 Входные пути библиотеки относительны её корню. Содержимое CSV и TSV из внешних источников открывайте как текст, не исполняйте формулы. Файлы должны быть закрыты для других пользователей.
 
-Для печатных изображений на совместимом Mac доступна команда `ledger index vision manifest.tsv 1 10`. Строка манифеста содержит номер кадра от единицы, относительный путь к JPEG или PNG и слово print, разделённые табуляцией. Нужны Swift, sandbox-exec и установленные языки распознавания. Код 2 указывает на неполную обработку. Для рукописей проверяйте оригиналы визуально.
 
 Проверка исторического пакета `ledger transfer "$directory" "$manifest_hash"` использует переданный отдельно SHA-256 файла MANIFEST.json и проверяет состав комплекта. Команда `ledger disk --apply` предназначена только для явно отложенных файлов work-tmp/discard/*.ready старше часа и старого воспроизводимого кэша Python. Предварительно проверьте вывод без флага. Не используйте эту папку для документов.
 
@@ -158,6 +153,34 @@ krk case export "$output_dir"
 В отдельной закрытой копии поместите исходный CSV в корень рабочей области под именем `legacy-search.csv` с правами 0600. Сверьте SHA-256 с оригиналом и выполните `ledger normalize-search "$sha256"`. Команда создаёт новый `normalized-search.csv` без перезаписи файлов и без импорта. Проверьте столбцы migration_status и legacy_status, особенно предполагаемый пропуск описания запроса. Для каждой строки сохранены её номер и исходные поля в JSON. Повторные идентификаторы не объединяются. Неизвестный формат прерывает преобразование. После сверки перенесите результат в registers/search-register.csv и используйте штатный импорт с проверкой ревизии и хеша. Храните оригинал отдельно. При восстановлении с проверенным реестром архива старые заметки work-tmp остаются только в базе.
 
 При переносе существующей библиотеки можно сохранить её расположение внутри рабочей области. Добавьте к команде library параметр `--collection ОТНОСИТЕЛЬНЫЙ_КАТАЛОГ`. Все компоненты пути должны быть закрытыми каталогами без ссылок. При проверке существующего профиля с закреплённым реестром архива допускаются четыре уже установленных файла ролей ZCode только при точном совпадении с текущими версиями в базе. Восстановление не устанавливает эти роли.
+
+## Синтетическая проверка агента в POSIX
+
+```sh
+umask 077
+case_dir="$(mktemp -d)" || exit 1
+case_dir="$(cd "$case_dir" && pwd -P)/demo"
+ledger() { python3 -IB toolkit.py --workspace "$case_dir" "$@"; }
+ledger init
+ledger index refresh --initialize
+ledger store record --author reviewer < examples/card.json
+ledger store context sample
+ledger store search synthetic --also parentage --literal
+cp examples/sample.txt "$case_dir/demo.ged"
+ledger gedcom demo.ged
+ledger store verify --live
+ledger store backup
+```
+
+Сохраните путь к снимку и его SHA-256 отдельно. Для восстановления укажите ещё один новый каталог, путь к проверенному снимку и его доверенную контрольную сумму.
+
+```sh
+python3 -IB toolkit.py --workspace "$case_dir-restored" restore "$snapshot" "$sha256"
+python3 -IB toolkit.py --workspace "$case_dir-restored" store verify --live
+python3 -IB toolkit.py --workspace "$case_dir-restored" index refresh --initialize
+```
+
+Снимок включает карточки, версии управляемых документов и перечисленные при резервировании CSV-реестры. Дерево, изображения, оригиналы документов, посторонние файлы, журнал доступа и историю вспомогательного индекса сохраняйте отдельно. Восстановление не снимает запреты и блокировки.
 
 ## Лицензия
 

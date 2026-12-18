@@ -5,7 +5,8 @@ import hashlib
 import importlib.util
 import json
 import os
-import pwd
+if os.name == 'posix':
+    import pwd
 from pathlib import Path
 import runpy
 import shutil
@@ -13,6 +14,7 @@ import secrets
 import sqlite3
 import stat
 import sys
+import subprocess
 import zipfile
 
 
@@ -25,7 +27,7 @@ sys.addaudithook(offline)
 os.umask(0o077)
 CODE = Path(__file__).resolve().parent
 TOOLS = CODE / "tools"
-boundary = runpy.run_path(str(TOOLS / "boundary.py"))
+boundary = {} if sys.argv[1:2] == ["doctor"] else runpy.run_path(str(TOOLS / "boundary.py"))
 MARK = ".toolkit-v1"
 GUARD = ".research-ui-guard"
 
@@ -39,7 +41,11 @@ def load(name, root):
 
 
 def checked_path(text):
+    if os.name == "nt" and Path(text).drive and not Path(text).is_absolute():
+        raise ValueError("ambiguous drive-relative path")
     p = Path(text).absolute()
+    if boundary["windows"]:
+        boundary["windows"]["local_path"](p)
     for item in (p,*p.parents):
         if not item.exists():
             continue
@@ -51,6 +57,8 @@ def checked_path(text):
 
 
 def check_folder(p):
+    if boundary["windows"]:
+        return boundary["windows"]["private"](p, directory=True)
     info = p.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise ValueError("owner-only directory required")
@@ -131,7 +139,9 @@ def restore(r, source, digest):
     fresh(r.ROOT)
     r.private(r.HOME)
     r.private(r.ARCH)
-    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as src:
+    stream = (boundary["windows"]["locked_file"](source) if boundary["windows"] else
+              os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"))
+    with stream as src:
         with r.DB.open("xb") as dst:
             shutil.copyfileobj(src, dst)
     if r.sha(r.DB.read_bytes()) != digest:
@@ -180,14 +190,65 @@ def pace(args):
     runpy.run_path(str(TOOLS / "sector_pace.py"), init_globals={"WORKSPACE": home}, run_name="__main__")
 
 
+def doctor(args):
+    """Report runtime capabilities without reading a private workspace."""
+    parser = argparse.ArgumentParser(prog="doctor")
+    parser.add_argument("--self-test", action="store_true")
+    options = parser.parse_args(args)
+    windows = os.name == "nt"
+    problems = []
+    if sys.version_info < ((3, 13) if windows else (3, 11)):
+        problems.append("python-version")
+    if sys.platform not in {"darwin", "linux", "win32"}:
+        problems.append("unsupported-platform")
+    if windows:
+        try:
+            import win32security, win32api, win32event, win32file, pywintypes
+        except ImportError:
+            problems.append("pywin32")
+    try:
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute("CREATE VIRTUAL TABLE probe USING fts5(body)")
+    except sqlite3.Error:
+        problems.append("fts5")
+    available = ["case", "init", "restore", "store", "index", "gedcom", "normalize-search", "preflight"]
+    if not windows:
+        available += ["pace", "library", "transfer", "disk"]
+    report = dict(schema=1, platform=sys.platform, python=sys.version.split()[0],
+                  sqlite=sqlite3.sqlite_version, fts5="fts5" not in problems,
+                  case_format="ex-ussr-kinship-research@1.79.0", experimental=windows,
+                  network_authorized=False, skill_reviewed=False, problems=problems,
+                  self_test="not-run", ocr=load("print_ocr",CODE).probe())
+    if options.self_test and not problems:
+        report["self_test"] = "passed"
+        for pattern, test in (("test_platforms.py", "test_core"), ("test_case.py", "test_roundtrip")):
+            proc = subprocess.run([sys.executable, "-IB", "-X", "utf8", "-m", "unittest",
+                                   "discover", "-s", "tools", "-p", pattern, "-k", test],
+                                  cwd=CODE, capture_output=True)
+            if proc.returncode or b"Ran 1 test " not in proc.stderr:
+                problems.append(test)
+                report["self_test"] = "failed"
+                break
+    report["commands"] = [] if problems else available
+    print(json.dumps(report, sort_keys=True))
+    return int(bool(problems))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     location=parser.add_mutually_exclusive_group()
     location.add_argument("--workspace", type=checked_path)
     location.add_argument("--profile", type=checked_path)
-    parser.add_argument("command", choices=["case", "init", "restore", "store", "index", "pace", "gedcom", "preflight", "transfer", "disk", "library", "normalize-search"])
+    parser.add_argument("command", choices=["doctor", "case", "init", "restore", "store", "index", "pace", "gedcom", "preflight", "transfer", "disk", "library", "normalize-search"])
     parser.add_argument("args", nargs=argparse.REMAINDER)
     a = parser.parse_args()
+    if a.command == "doctor":
+        if a.workspace or a.profile:
+            parser.error("doctor does not use a workspace")
+        return doctor(a.args)
+    if os.name == "nt" and a.command in {"pace", "library", "transfer", "disk"}:
+        print(json.dumps(dict(error="platform_unavailable",command=a.command,network_authorized=False)))
+        return 2
     if a.command in ("pace","preflight") and (a.workspace or a.profile):
         parser.error("this command is independent of workspaces")
     if a.command == "pace":
@@ -282,7 +343,11 @@ def main():
 
 
 if __name__ == "__main__":
-    boundary["protect_output"]()
+    if os.name == "nt":
+        for stream in (sys.stdin, sys.stdout, sys.stderr):
+            stream.reconfigure(encoding="utf-8")
+    if boundary:
+        boundary["protect_output"]()
     try:
         sys.exit(main())
     except (OSError, sqlite3.Error, ValueError, zipfile.BadZipFile, KeyError, TypeError) as error:

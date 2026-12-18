@@ -1,17 +1,24 @@
 """Filesystem boundary shared by isolated (-I) offline tools."""
 import os
-import fcntl
+if os.name == "posix":
+    import fcntl
+import runpy
 from contextlib import contextmanager
 import sqlite3
 import stat
 from pathlib import Path
+
+windows = runpy.run_path(str(Path(__file__).with_name("windows_fs.py"))) if os.name == "nt" else None
+
 
 def check_family(path, creating=False):
     """Reject ambiguous files before SQLite can open a journal, even for mode=ro."""
     if not path.is_absolute() or path.parent.resolve(strict=True)!=path.parent:
         raise ValueError('unsafe SQLite directory path')
     directory=path.parent.lstat()
-    if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid!=os.getuid()
+    if windows:
+        windows["private"](path.parent, directory=True)
+    elif (not stat.S_ISDIR(directory.st_mode) or directory.st_uid!=os.getuid()
             or directory.st_mode&0o077):
         raise ValueError('private SQLite directory required')
     main=None
@@ -21,7 +28,9 @@ def check_family(path, creating=False):
             info=item.lstat()
         except FileNotFoundError:
             continue
-        if (not stat.S_ISREG(info.st_mode) or info.st_dev!=directory.st_dev
+        if windows:
+            windows["private"](item)
+        elif (not stat.S_ISREG(info.st_mode) or info.st_dev!=directory.st_dev
                 or info.st_uid!=os.getuid() or info.st_nlink!=1 or info.st_mode&0o077):
             raise ValueError('unsafe SQLite file '+item.name)
         if suffix and main is None:
@@ -78,6 +87,10 @@ class PrivateConnection(sqlite3.Connection):
 
 @contextmanager
 def directory_lock(path,directory):
+    if windows:
+        with windows["directory_lock"](path, directory):
+            yield
+        return
     fd=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
     try:
         if not os.path.samestat(directory,os.fstat(fd)):
@@ -96,11 +109,13 @@ def open_private_db(path,mode):
         if not os.path.samestat(directory,folder) or (main and (not current or not os.path.samestat(main,current))):
             raise ValueError('SQLite path changed')
         if current is None:
-            fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+            fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY|(os.O_BINARY if windows else os.O_NOFOLLOW),0o600)
             try:
                 current=os.fstat(fd)
             finally:
                 os.close(fd)
+        if windows:
+            windows["private"](path)
         uri=path.as_uri()+('?mode=ro' if mode=='ro' else '?mode=rw')
         db=sqlite3.connect(uri,timeout=30,uri=True,factory=PrivateConnection)
         try:

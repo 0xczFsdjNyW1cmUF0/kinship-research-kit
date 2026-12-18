@@ -15,7 +15,7 @@ FILES = {
     'ex-ussr-kinship-research/references/browser-and-captcha.md': ('## 5. Handling CAPTCHA', '## 7. Rate limits and blocking', 'issue one query at a time', '## 8. Failed access'),
 }
 
-POLICY = {'AGENTS.md': '94d9c5db0267c95f05f0cb78c4b94da07f0361ab06bd392b904d5c4b22e4f757', 'SECURITY.md': '424eb183bbc7686052a3c7819f9abaa5b34cf86663664f5cfe4fe0225e20c0e3'}
+POLICY = {'AGENTS.md': '639050b26ee56003c4ed5b687461e29fb7cfe304be02a7fa59c58972ecaab50b', 'SECURITY.md': 'c75fccd4302823beb5f56cbef258d512c99449291d0494bb78cf989ea6c1ac2f'}
 
 
 def read_restrictions(project, path, digest):
@@ -98,6 +98,8 @@ def check(args):
     opt=parser.parse_args(args)
     if not opt.agent_policy and (opt.restrictions is not None or opt.restrictions_sha256 is not None):
         parser.error("private restrictions require --agent-policy")
+    if opt.agent_policy and os.name == "nt":
+        parser.error("this optional local policy format requires POSIX; stop if required")
     if opt.agent_policy:
         check_agent_policy(opt.agent_policy.absolute(), opt.restrictions, opt.restrictions_sha256)
     for name,pin in POLICY.items():
@@ -121,7 +123,16 @@ def check(args):
             resolved=target/Path(key).relative_to(package.name)
             if path.resolve(strict=True)!=resolved:
                 raise ValueError("unsafe skill file")
-            with os.fdopen(os.open(resolved,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as f:
+            if os.name == "nt":
+                from pathlib import PureWindowsPath
+                if len(PureWindowsPath(resolved).drive) != 2 or any(
+                        p.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                        for p in (resolved,*resolved.parents)):
+                    raise ValueError("use local skill files without reparse points")
+                flags = os.O_BINARY
+            else:
+                flags = os.O_NOFOLLOW | os.O_NONBLOCK
+            with os.fdopen(os.open(resolved,os.O_RDONLY|flags),"rb") as f:
                 info=os.fstat(f.fileno())
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1:
                     raise ValueError("expected an ordinary skill file")

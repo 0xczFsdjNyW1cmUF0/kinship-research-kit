@@ -50,3 +50,8 @@
 !/.github/workflows/
 /.github/workflows/*
 !/.github/workflows/check.yml
+!/tools/windows_fs.py
+!/tools/test_platforms.py
+!/tools/print_ocr.py
+!/tools/test_print_ocr.py
+!/.gitattributes
