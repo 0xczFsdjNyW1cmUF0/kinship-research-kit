@@ -38,14 +38,42 @@ python3 -IB toolkit.py --workspace "$case_dir-restored" store verify --live
 python3 -IB toolkit.py --workspace "$case_dir-restored" index refresh --initialize
 ```
 
-Snapshots cover versioned cards, imported Markdown and the four managed CSV registers. Separately protect untracked evidence, GEDCOM, scans, custom TSV, index history, OCR cache, security journal and policies. Restored indexes start a new revision sequence. A snapshot on the same disk is not disaster recovery.
+Snapshots cover versioned cards, managed documents and the CSV registers listed at backup. Separately protect untracked evidence, GEDCOM, scans, custom TSV, index history, OCR cache, security journal and policies. Restored indexes start a new revision sequence. A snapshot on the same disk is not disaster recovery.
+
+## Exchange with ex-ussr-kinship-research v1.79.0
+
+These commands require the beta.2 source tree. The beta.1 download predates them. A KRK snapshot covers managed data only. Keep separate backups of scans, GEDCOM, photos, attachments and every excluded item.
+
+Use an owner-only copy outside Git and cloud folders (directories 0700, files 0600, no symlinks). Set `source_dir` to the input directory and `workspace` and `output_dir` to two new sibling paths. Use absolute paths with existing parents. Do not initialize the destination first.
+
+```sh
+umask 077
+krk() { python3 -IB toolkit.py --workspace "$workspace" "$@"; }
+krk case inspect "$source_dir"
+```
+
+Review the included and excluded files, counts and hashes locally. Set `approved_sha256` to the final digest only after reviewing the report. Keep file names private.
+
+```sh
+krk case import "$source_dir" "$approved_sha256"
+krk case audit
+krk index refresh --initialize
+krk store backup
+krk case export "$output_dir"
+```
+
+Place `person-register.csv`, `relationship-register.csv`, `artifact-register.csv`, `claims-register.csv`, `search-log.csv` and optional `claims-history.csv` (keyed by claim_id and seq) together at the case root or under `registers/`. Empty templates, additional columns, multiple subjects and negative searches retain their UTF-8 bytes. Export places these files at the root and leaves the separate KRK search-register.csv in the workspace.
+
+Exchange also covers `case-intake.yaml`, `research-state.md`, `final-report.md`, `photos/README.md`, `sources/index.csv`, `interview-note.md`, dated drafts such as `previous-draft-2026-01-01.md` and Markdown directly under `sources/` with letters, digits, underscores or hyphens in the stem. YAML is inert text. No external link is opened. Export omits database history, private KRK cards, arbitrary reports and originals. Retain the source and snapshot.
+
+`case audit` checks IDs, structure and references. It cannot establish kinship or source independence. Submit related edits in one `store import` with repeated `--file` options. Failure leaves the database unchanged. Correct or revert edited files before verifying again. For an older workspace restore a snapshot to a new location first and reconcile reviewed data before importing. Plain `init` retains the minimal KRK layout.
 
 ## Work cycle
 
 - Run `store status` for the database revision. Use `store context BRANCH`, `store cards BRANCH`, `store delta REV`, `store locate TEXT` and `store read KEY --start 1 --end 3`. Document keys are relative paths. Card keys have an @ prefix. A branch section in CHECKPOINT-DETAILS.md begins with a level-two heading matching the branch. For large branches use paginated cards.
 - Search current text using `store search TERM --also TERM`. FTS uses quoted phrases. Add `--literal` for substring search with case folding and Russian yo normalization. Respect INCOMPLETE markers and pass the next offset. A match is a lead. Keep source images and citations separately.
 - Copy the JSON shape in examples/card.json. Use an anonymous local author and a unique stable ID. A new card uses base 0. An update uses its latest version ID, obtainable from `store history @ID`. Kinds are check, hypothesis, finding, handoff and blocker. Status is descriptive. Review conflicts manually. No automatic merges.
-- Review changed local documents before import. Allowed inputs are visible Markdown and the four generated CSV paths under registers. WORKLOG.md is append-only. Preserve CSV headers. Use the global revision from status and each file's independent SHA-256. Repeat the file flag for a transaction. Example: `ledger store import --author editor --base "$rev" --file RESEARCH-PLAN.md "$digest"`. Do not pass an unreviewed digest automatically.
+- Review changed local documents before import. Allowed inputs are visible Markdown and managed case files and CSV paths under registers. WORKLOG.md is append-only. Preserve CSV headers. Use the global revision from status and each file's independent SHA-256. Repeat the file flag for a transaction. Example: `ledger store import --author editor --base "$rev" --file RESEARCH-PLAN.md "$digest"`. Do not pass an unreviewed digest automatically.
 - The secondary catalog indexes paths and selected register fields. Use plan rows like `| A1 | Examine source | owner |`. Optional reports under reports/ use README.md, result.md or index-card.tsv with five nonempty fields separated by tabs. Run `index refresh`, then `index card A1`, `index find TEXT` or `index delta REV`. Catalog revisions are independent from store revisions.
 - Verify and back up after edits. Use `gedcom relative.ged` for read-only UTF-8 structural checks, including ancestry cycles. This is a conservative validator, not a standards certification or proof of identity.
 - Use `index audit FILE FIRST LAST` for numbered text rows. For authorized printed scans only, `index vision MANIFEST FIRST LAST` requires one-based frame number, relative JPEG/PNG path and the literal print separated by tabs. It requires the Swift toolchain, sandbox-exec and installed Russian and English recognition support. Reuse existing OCR first. Never infer absence from OCR.
@@ -62,7 +90,7 @@ Run `python3 -IB -m unittest discover -s tools` from the source directory. Tests
 
 ## One codebase for private and public use
 
-Keep only this source tree. Put private settings in an owner-only JSON file (0600) inside a private directory (0700) outside Git, the data directory and this distribution. Its minimal shape is `{"workspace":"/absolute/private/case"}`. Invoke `python3 -IB toolkit.py --profile "$profile" store status` instead of specifying --workspace. Both entry paths use the same commands, schemas, tests and security checks. A profile cannot load code or change permissions. Keep the four registers and managed documents owner-only. Move no live case into Git. Use separate backups for source material and access journals.
+Keep only this source tree. Put private settings in an owner-only JSON file (0600) inside a private directory (0700) outside Git, the data directory and this distribution. Its minimal shape is `{"workspace":"/absolute/private/case"}`. Invoke `python3 -IB toolkit.py --profile "$profile" store status` instead of specifying --workspace. Both entry paths use the same commands, schemas, tests and security checks. A profile cannot load code or change permissions. Keep all registers and managed documents owner-only. Move no live case into Git. Use separate backups for source material and access journals.
 
 For compatible snapshots containing a retired-path registry, add archived_paths_sha256 to the external profile with the original independently trusted registry digest. This is separate from the snapshot digest. Use restore into a new path only. Incompatible historical path layouts and schema variants may be rejected. This is not an in-place migration tool. Do not copy unreviewed archive files to a live case.
 

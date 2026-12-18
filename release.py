@@ -13,6 +13,7 @@ FILES = """
 .github/ISSUE_TEMPLATE/bug.yml
 .github/ISSUE_TEMPLATE/feature.yml
 .github/ISSUE_TEMPLATE/feedback.yml
+.github/workflows/check.yml
 .gitignore AGENTS.md LICENSE README.md README.en.md SECURITY.md
 examples/card.json examples/sample.txt release.py toolkit.py
 tools/local_index.py tools/preflight.py tools/private_sqlite.py tools/research.py
@@ -21,7 +22,7 @@ tools/test_fts.py tools/test_gedcom_safety.py tools/test_local_index.py
 tools/test_research.py tools/test_sector_pace.py tools/test_workspace.py
 tools/test_release.py tools/boundary.py tools/test_migration.py
 tools/test_transactions.py tools/test_storage.py tools/test_catalog.py tools/test_integrity.py
-tools/transfer.py tools/disk.py tools/library.py tools/test_features.py
+tools/case_format.py tools/test_case.py tools/transfer.py tools/disk.py tools/library.py tools/test_features.py
 """.split()
 SENSITIVE = re.compile(
     r"/(?:Users|home)/[^/\s]+/|[A-Za-z]:[\\/]Users[\\/]|"
@@ -42,7 +43,7 @@ def collect(root):
         if path.relative_to(root).parts[0] == ".git":
             continue
         info = path.lstat()
-        if stat.S_ISDIR(info.st_mode) and key in ("tools", "examples", ".github", ".github/ISSUE_TEMPLATE"):
+        if stat.S_ISDIR(info.st_mode) and key in ("tools", "examples", ".github", ".github/ISSUE_TEMPLATE", ".github/workflows"):
             continue
         if key not in permitted or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise ValueError("unexpected file, directory or link")

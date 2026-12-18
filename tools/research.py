@@ -32,21 +32,30 @@ def private(p):
     s=p.lstat()
     if not stat.S_ISDIR(s.st_mode) or s.st_mode&0o077 or s.st_uid!=os.getuid():
         raise ValueError("unsafe directory")
-REGISTERS = {"registers/search-log.csv":"log",
-             "registers/search-register.csv":"search",
-             "registers/claims-register.csv":"claims",
-             "registers/artifact-register.csv":"artifacts"}
+case_format = runpy.run_path(str(Path(__file__).with_name("case_format.py")))
+REGISTERS = {"registers/"+name: kind for name, kind in case_format["TABLES"].items()}
+REGISTERS["registers/search-register.csv"] = "search"
 
 
-def validate_register(key,data,prior=None):
-    if key not in REGISTERS:
-        return
-    kind=REGISTERS[key]
-    rows=boundary['register_rows']
-    if not sum(1 for _ in rows(kind,data)):
-        blank=(",".join(boundary['FIELDS'][kind].split())+"\n").encode()
-        if data!=blank or (prior is not None and prior!=blank):
-            raise ValueError('unexpected empty register')
+def validate_register(key, data, prior=None):
+    kind = REGISTERS[key]
+    rows = boundary["register_rows"]
+    count = sum(1 for _ in rows(kind, data))
+    if not count and prior is not None and any(rows(kind, prior)):
+        raise ValueError("refusing to empty populated register " + key)
+
+
+def validate_case(db):
+    files = {path.removeprefix("registers/"): body for path,body in db.execute(
+        "select v.path,v.body from current c join versions v using(id) "
+        "where v.path glob 'registers/*.csv'")}
+    if files.keys() & {"person-register.csv", "relationship-register.csv", "claims-history.csv"}:
+        case_format["audit"](files, boundary)
+        files = {k:v for k,v in files.items() if k not in case_format["TABLES"]}
+    for name, data in files.items():
+        key = "registers/" + name
+        if key in REGISTERS:
+            validate_register(key, data)
 
 
 def eligible(key):
@@ -55,7 +64,7 @@ def eligible(key):
             and str(p)==key and not key.startswith('@')
             and not any(x.casefold() in ('work-tmp','discard','originals','gedcom-working','__pycache__')
                         or (x.startswith('.')) for x in p.parts)
-            and (p.suffix.lower() in ('.md','.markdown') or key in REGISTERS))
+            and (p.suffix.lower() in ('.md','.markdown') or key in REGISTERS or key in case_format["EXTRA"]))
 
 def historical(key):
     # Old text and hidden agent notes stay in the database, never on disk as active instructions.
@@ -77,7 +86,7 @@ def paths(existing=()):
         dirs[:]=sorted(x for x in dirs if base/x not in (HOME,ARCH) and not (base/x).is_symlink() and (base/x).stat().st_dev==device)
         for f in sorted(files):
             p=base/f
-            if p.suffix.lower() in ('.md','.markdown') or str(p.relative_to(ROOT)) in REGISTERS:
+            if p.suffix.lower() in ('.md','.markdown') or str(p.relative_to(ROOT)) in REGISTERS or str(p.relative_to(ROOT)) in case_format["EXTRA"]:
                 key=str(p.relative_to(ROOT))
                 if key in existing or eligible(key):
                     yield key
@@ -244,8 +253,7 @@ def validate_state(db, *, writing=False):
             retired[key]=digest
     if sha(json.dumps(retired,sort_keys=True).encode())!=ARCHIVE_SIGNATURE:
         raise ValueError('incomplete archive register')
-    for key,data in db.execute("select v.path,v.body from current c join versions v using(id) where v.path in (?,?,?,?)",tuple(REGISTERS)):
-        validate_register(key,data)
+    validate_case(db)
     previous={}
     for vid,key,h,body,kind,branch in db.execute("select id,path,digest,body,kind,branch from versions where kind!='markdown' order by id"):
         if sha(body)!=h: raise ValueError('card digest mismatch')
@@ -435,6 +443,7 @@ def ingest(db,author,expected,approved=None):
                 changes.append((k,add(db,k,b,author)))
         for k,digest in approved:
             if sha(read(k,exact=True))!=digest: raise ValueError('concurrent change '+k)
+        validate_case(db)
         check_fts(db,writing=True)
     print('imported',changes)
 def revision(db):
@@ -486,6 +495,18 @@ def backup(db):
         with closing(open_private_db(pending,'rwc')) as copy:
             db.backup(copy)
             verify(copy,live=True)
+            included = {k for k, in copy.execute("select path from current")}
+            print("Snapshot registers:", ", ".join(sorted(included.intersection(REGISTERS))))
+            missing = sorted(name for name in case_format["REQUIRED"] if "registers/"+name not in included)
+            if missing:
+                print("Incomplete upstream case. Missing:", ", ".join(missing))
+            for folder in (ROOT, ROOT/"registers"):
+                if folder.is_dir() and not folder.is_symlink():
+                    for entry in sorted(folder.glob("*.csv")):
+                        key = entry.relative_to(ROOT).as_posix()
+                        if key not in included:
+                            print("Excluded CSV:", key)
+            print("Managed documents and cards only. Back up GEDCOM, scans and other files separately.")
         os.link(pending,path)
     print(path,sha(path.read_bytes()))
 

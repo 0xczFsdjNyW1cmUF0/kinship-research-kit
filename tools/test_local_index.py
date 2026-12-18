@@ -180,9 +180,13 @@ class BoundaryTests(unittest.TestCase):
         for kind,names in m.FIELDS.items():
             header=",".join(names.split())
             self.assertEqual(list(m.rows(kind,(header+"\n").encode())),[])
-            for bad in ("broken",header+","+names.split()[0].upper(), header+"\nbad,row"):
-                with self.assertRaises(ValueError):
-                    list(m.rows(kind,bad.encode()))
+            width = len(names.split())
+            malformed = ["broken", header + "," + names.split()[0].upper()]
+            for size in (width - 1, width + 1):
+                malformed.append(header + "\n" + ",".join(["value"] * size))
+            for bad in malformed:
+                with self.subTest(kind=kind, row=bad), self.assertRaises(ValueError):
+                    list(m.rows(kind, (bad + "\n").encode()))
 
     def test_guard_inside_home(self):
         with tempfile.TemporaryDirectory() as d:

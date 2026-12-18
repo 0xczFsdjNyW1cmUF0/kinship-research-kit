@@ -7,7 +7,10 @@ import stat
 import sys
 import unicodedata
 
-FIELDS = {"log":"search_id timestamp target_person_ids research_goal result_status artifact_ids",
+FIELDS = {"people":"person_id preferred_label",
+          "relations":"relationship_id person_a_id person_b_id relationship_type",
+          "history":"claim_id seq text",
+          "log":"search_id timestamp target_person_ids research_goal result_status artifact_ids",
           "search":"search_id performed_at topic relevant_ids result_summary",
           "claims":"claim_id subject_person_ids claim_text status confidence artifact_ids contradicting_artifact_ids",
           "artifacts":"artifact_id source_title archival_reference record_date person_ids status"}
@@ -70,7 +73,7 @@ def read_private(path):
         return data
 
 
-def register_rows(kind,data):
+def register_records(kind,data):
     fields=FIELDS[kind].split()
     try:
         text=data.decode("utf-8-sig")
@@ -84,9 +87,15 @@ def register_rows(kind,data):
         for row in reader:
             if None in row or any(v is None or "\0" in v for v in row.values()):
                 raise ValueError(f"{kind} malformed row {reader.line_num}")
-            yield reader.line_num,row[fields[0]],' '.join(row[k] for k in fields)
+            yield reader.line_num, row
     except (csv.Error,UnicodeError) as exc:
         raise ValueError(kind+" invalid CSV") from exc
+
+
+def register_rows(kind, data):
+    fields = FIELDS[kind].split()
+    for number, row in register_records(kind, data):
+        yield number, row[fields[0]], " ".join(row[k] for k in fields)
 
 
 def safe(text):

@@ -22,6 +22,11 @@ CASE = "registers/"
 DOCS = {"plan":"RESEARCH-PLAN.md",
         "log":CASE+"search-log.csv","search":CASE+"search-register.csv",
         "claims":CASE+"claims-register.csv","artifacts":CASE+"artifact-register.csv"}
+OPTIONAL = {"people":"person-register.csv", "relations":"relationship-register.csv",
+            "history":"claims-history.csv"}
+for kind, name in OPTIONAL.items():
+    if os.path.lexists(ROOT / CASE / name):
+        DOCS[kind] = CASE + name
 FIELDS = boundary['FIELDS']
 EXT = set(".md .txt .tsv .csv .jsonl .json .xml .docx .doc .xlsx .xls .html .htm .pdf .djvu .png .jpg .jpeg .heic .tif .tiff .webp .jp2 .zip .gz".split())
 SKIP = {"originals","work-tmp","venv","node_modules","__pycache__","skills","conversation","gedcom-working","before","discard"}
@@ -210,8 +215,7 @@ def refresh(db,*,adopt=None,initialize=False):
         if new[name]!=fingerprint(local(name).stat()):
             raise ValueError("registry changed during refresh")
         records=list(rows(kind,data))
-        blank=(",".join(FIELDS[kind].split())+"\n").encode() if kind in FIELDS else b""
-        if not records and (data!=blank or kind in populated):
+        if not records and ((kind not in FIELDS and data) or kind in populated):
             raise ValueError("empty registry "+kind)
         counts[kind]=len(records)
         db.executemany("insert into entries values(?,?,?,?)",[(kind,*r) for r in records])

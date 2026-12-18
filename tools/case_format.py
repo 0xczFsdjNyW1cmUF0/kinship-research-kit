@@ -1,0 +1,211 @@
+"""Offline case exchange. The source directory is data only."""
+import argparse
+from contextlib import closing
+import ctypes
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import sys
+import tempfile
+
+TABLES = {
+    "person-register.csv": "people",
+    "artifact-register.csv": "artifacts",
+    "claims-register.csv": "claims",
+    "relationship-register.csv": "relations",
+    "search-log.csv": "log",
+    "claims-history.csv": "history",
+}
+REQUIRED = set(TABLES) - {"claims-history.csv"}
+EXTRA = {"case-intake.yaml", "sources/index.csv"}
+LINKS = {
+    "people": {"source_artifact_ids": "artifacts"},
+    "artifacts": {"person_ids": "people", "related_claim_ids": "claims"},
+    "claims": {"subject_person_ids": "people", "artifact_ids": "artifacts",
+               "contradicting_artifact_ids": "artifacts"},
+    "relations": {"person_a_id": "people", "person_b_id": "people",
+                  "claim_ids": "claims", "supporting_artifact_ids": "artifacts",
+                  "contradicting_artifact_ids": "artifacts"},
+    "log": {"target_person_ids": "people", "artifact_ids": "artifacts"},
+    "history": {"claim_id": "claims"},
+}
+
+
+def document(name):
+    # Fixed paths only. Never copy agent policies, hooks or executable files.
+    return (name in EXTRA or name in {"research-state.md", "final-report.md", "photos/README.md"}
+            or bool(re.fullmatch(r"(?:sources/[\w-]+|previous-draft-[\d-]+|interview-note)\.md", name)))
+
+
+def audit(files, boundary):
+    """Check identifiers across the entire revision, including forward references."""
+    missing = REQUIRED.difference(files)
+    if missing:
+        raise ValueError("missing case registers: " + ", ".join(sorted(missing)))
+    ids = {kind: set() for kind in TABLES.values()}
+    refs = []
+    for name, kind in TABLES.items():
+        if name not in files:
+            continue
+        data = files[name]
+        primary = boundary["FIELDS"][kind].split()[0]
+        for line, row in boundary["register_records"](kind, data):
+            loc = f"{name}:{line}"
+            key = row[primary].strip()
+            if not key or re.search(r"[;,\x00-\x1f]", key):
+                raise ValueError(f"{loc} invalid {primary}")
+            if kind == "history":
+                seq = row["seq"].strip()
+                if not re.fullmatch(r"[0-9]+", seq):
+                    raise ValueError(f"{loc} invalid seq")
+                key = (key, int(seq))
+            if key in ids[kind]:
+                raise ValueError(f"{loc} duplicate identifier")
+            ids[kind].add(key)
+            for column, target in LINKS[kind].items():
+                values = [part.strip() for part in re.split("[;,]", row.get(column, "")) if part.strip()]
+                if column in ("person_a_id", "person_b_id") and len(values) != 1:
+                    raise ValueError(f"{loc} expected one {column}")
+                refs.extend((loc, column, target, value) for value in values)
+    for loc, column, target, value in refs:
+        if value not in ids[target]:
+            raise ValueError(f"{loc} unknown reference in {column}")
+    return {name: len(ids[kind]) for name, kind in TABLES.items() if name in files}
+
+
+def stored(db):
+    result = {}
+    for key, body in db.execute("select v.path,v.body from current c join versions v using(id) "
+                                "where v.kind='markdown'"):
+        if key.startswith("registers/") and key.removeprefix("registers/") in TABLES:
+            result[key.removeprefix("registers/")] = body
+        elif document(key):
+            result[key] = body
+    return result
+
+
+def inventory(source):
+    names = set()
+    def fail(error):
+        raise error
+    for base, dirs, files in os.walk(source, onerror=fail):
+        for name in dirs + files:
+            p = Path(base)/name
+            info = p.lstat()
+            if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+                raise ValueError("links and special files are not allowed in a case")
+            if stat.S_ISREG(info.st_mode):
+                names.add(p.relative_to(source).as_posix())
+    return names
+
+
+def scan(source, load, boundary, check_folder):
+    check_folder(source)
+    boundary["workspace"](source)
+    names = inventory(source)
+    if ".toolkit-v1" in names:
+        raise ValueError("use case export for a KRK workspace")
+    nested = any("registers/"+key in names for key in TABLES)
+    if nested and names.intersection(TABLES):
+        raise ValueError("ambiguous register layout")
+    prefix = "registers/" if nested else ""
+    mapping = {prefix+name: name for name in TABLES if prefix+name in names}
+    mapping.update({name: name for name in names if document(name)})
+    reader = load("research", source)
+    files = {key: reader.read(name, exact=True) for name, key in mapping.items()}
+    for data in files.values():
+        if b"\0" in data:
+            raise ValueError("binary case input")
+        data.decode("utf-8-sig")
+    counts = audit(files, boundary)
+    excluded = sorted(names.difference(mapping))
+    hashes = {key: reader.sha(data) for key, data in files.items()}
+    pin = reader.sha(json.dumps([prefix, hashes, excluded], sort_keys=True).encode())
+    return files, counts, excluded, pin
+
+
+def publish(stage, target):
+    """Atomic directory rename, refusing even an empty existing destination."""
+    api = {"darwin": ("renameatx_np", 4), "linux": ("renameat2", 1)}
+    name, flags = api.get(sys.platform, ("", 0))
+    rename = getattr(ctypes.CDLL(None, use_errno=True), name, None)
+    if rename is None:
+        raise ValueError("atomic no-replace rename unavailable")
+    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if rename(fd, os.fsencode(stage.relative_to(target.parent)), fd, os.fsencode(target.name), flags):
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code))
+    finally:
+        os.close(fd)
+
+
+def run(args, r, app):
+    parser = argparse.ArgumentParser(prog="case")
+    sub = parser.add_subparsers(dest="action", required=True)
+    for cmd in ("inspect", "import", "export"):
+        p = sub.add_parser(cmd)
+        p.add_argument("directory", type=app.checked_path)
+        if cmd == "import":
+            p.add_argument("sha256")
+    sub.add_parser("audit")
+    opt = parser.parse_args(args)
+    root = r.ROOT
+    boundary = r.boundary
+    if opt.action != "audit":
+        other = opt.directory
+        if root == other or root in other.parents or other in root.parents:
+            raise ValueError("use separate case directories")
+    if opt.action in ("audit", "export"):
+        app.check_folder(root)
+        if r.read(app.MARK, exact=True) != app.manifest(r):
+            raise ValueError("baseline changed")
+        with closing(r.connect(r.DB)) as db:
+            db.execute("begin")
+            r.verify_snapshot(db, True)
+            files = stored(db)
+            counts = audit(files, boundary)
+            print("revision", r.revision(db), "references checked", counts)
+        if opt.action == "audit":
+            return
+        target = other
+    else:
+        def read_source():
+            return scan(other, app.load, boundary, app.check_folder)
+        files, counts, excluded, digest = read_source()
+        if opt.action == "inspect":
+            for key in sorted(files):
+                print("include", key, counts.get(key, "document"), r.sha(files[key]))
+            for name in excluded:
+                print("exclude", name)
+            print("SHA256", digest)
+            return
+        if digest != opt.sha256:
+            raise ValueError("case changed or digest not approved")
+        target = root
+    if shutil.disk_usage(target.parent).free <= 3 * 1024**3:
+        raise ValueError("insufficient free disk")
+    boundary["location"](target)
+    if os.path.lexists(target) or any((p/app.MARK).exists() or (p/".research-store").exists()
+                                     for p in target.parents):
+        raise ValueError("use a new destination outside existing workspaces")
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        stage = Path(tmp)/"data"
+        if opt.action == "import":
+            new = app.load("research", stage)
+            app.initialize(new, files)
+            app.write_new(stage/app.MARK, app.manifest(new))
+            if read_source()[-1] != digest:
+                raise ValueError("case changed during import")
+        else:
+            app.fresh(stage)
+            for key, data in files.items():
+                dest = stage/key
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                app.write_new(dest, data)
+        publish(stage, target)
+    print(opt.action, "case files", len(files), "external materials require separate backup")

@@ -1,0 +1,36 @@
+name: Synthetic case checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+        python: ['3.11', '3.13']
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Check release and staged blobs
+        run: python3 -IB release.py staged
+      - name: Test source and unpacked release
+        shell: bash
+        run: |
+          set -eu
+          umask 077
+          python3 -IB -m unittest discover -s tools
+          out="$(mktemp -d)"
+          out="$(cd "$out" && pwd -P)"
+          python3 -IB release.py build "$out/kit.zip"
+          python3 -IB -m zipfile -e "$out/kit.zip" "$out/unpack"
+          cd "$out/unpack/kinship-research-kit"
+          python3 -IB -m unittest discover -s tools

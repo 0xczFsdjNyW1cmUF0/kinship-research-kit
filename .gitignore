@@ -45,3 +45,8 @@
 !/.github/ISSUE_TEMPLATE/bug.yml
 !/.github/ISSUE_TEMPLATE/feature.yml
 !/.github/ISSUE_TEMPLATE/feedback.yml
+!/tools/case_format.py
+!/tools/test_case.py
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/check.yml

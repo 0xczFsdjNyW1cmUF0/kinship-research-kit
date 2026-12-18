@@ -97,16 +97,22 @@ def fresh(root):
     check_folder(root)
 
 
-def templates(root):
+def templates(root, files):
     idx = load("local_index", root)
     (root / "registers").mkdir()
-    for kind, fields in idx.FIELDS.items():
-        write_new(root / idx.DOCS[kind], (",".join(fields.split()) + "\n").encode())
+    for kind, key in idx.DOCS.items():
+        if kind in idx.FIELDS and Path(key).name not in files:
+            write_new(root / key, (",".join(idx.FIELDS[kind].split()) + "\n").encode())
 
 
-def initialize(r):
+def initialize(r, files=None):
     fresh(r.ROOT)
-    templates(r.ROOT)
+    files = files or {}
+    templates(r.ROOT, files)
+    for name, data in files.items():
+        target = r.ROOT / ("registers" if name in r.case_format["TABLES"] else "") / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        write_new(target, data)
     write_new(r.ROOT / "WORKLOG.md", ("<!-- workspace " + secrets.token_hex(16) + " -->\n").encode())
     for name in ("CHECKPOINT-DETAILS.md", "RESEARCH-PLAN.md"):
         write_new(r.ROOT / name, b"")
@@ -179,7 +185,7 @@ def main():
     location=parser.add_mutually_exclusive_group()
     location.add_argument("--workspace", type=checked_path)
     location.add_argument("--profile", type=checked_path)
-    parser.add_argument("command", choices=["init", "restore", "store", "index", "pace", "gedcom", "preflight", "transfer", "disk", "library", "normalize-search"])
+    parser.add_argument("command", choices=["case", "init", "restore", "store", "index", "pace", "gedcom", "preflight", "transfer", "disk", "library", "normalize-search"])
     parser.add_argument("args", nargs=argparse.REMAINDER)
     a = parser.parse_args()
     if a.command in ("pace","preflight") and (a.workspace or a.profile):
@@ -197,6 +203,10 @@ def main():
         if a.command=="init":
             parser.error("an archive pin requires a matching snapshot")
         r.ARCHIVE_SIGNATURE=pin
+    if a.command == "case":
+        if pin and a.args[:1] == ["import"]:
+            parser.error("restore a pinned workspace before use")
+        return r.case_format["run"](a.args, r, sys.modules[__name__])
     if a.command in ("init", "restore"):
         if shutil.disk_usage(root.parent).free <= 3 * 1024**3:
             raise ValueError("insufficient free disk")
