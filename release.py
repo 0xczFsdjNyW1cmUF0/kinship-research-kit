@@ -10,6 +10,9 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 ARCHIVE_ROOT = "kinship-research-kit/"
 FILES = """
+.github/ISSUE_TEMPLATE/bug.yml
+.github/ISSUE_TEMPLATE/feature.yml
+.github/ISSUE_TEMPLATE/feedback.yml
 .gitignore AGENTS.md LICENSE README.md README.en.md SECURITY.md
 examples/card.json examples/sample.txt release.py toolkit.py
 tools/local_index.py tools/preflight.py tools/private_sqlite.py tools/research.py
@@ -39,7 +42,7 @@ def collect(root):
         if path.relative_to(root).parts[0] == ".git":
             continue
         info = path.lstat()
-        if stat.S_ISDIR(info.st_mode) and key in ("tools", "examples"):
+        if stat.S_ISDIR(info.st_mode) and key in ("tools", "examples", ".github", ".github/ISSUE_TEMPLATE"):
             continue
         if key not in permitted or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise ValueError("unexpected file, directory or link")

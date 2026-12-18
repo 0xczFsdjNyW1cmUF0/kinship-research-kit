@@ -38,3 +38,10 @@
 !/tools/transfer.py
 !/tools/validate_gedcom.py
 !/tools/vision_local.swift
+!/.github/
+/.github/*
+!/.github/ISSUE_TEMPLATE/
+/.github/ISSUE_TEMPLATE/*
+!/.github/ISSUE_TEMPLATE/bug.yml
+!/.github/ISSUE_TEMPLATE/feature.yml
+!/.github/ISSUE_TEMPLATE/feedback.yml

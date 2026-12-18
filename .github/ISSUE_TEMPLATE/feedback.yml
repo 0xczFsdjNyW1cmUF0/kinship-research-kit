@@ -1,0 +1,48 @@
+name: "Итоги тестирования / Beta feedback"
+description: "Расскажите, что сработало и где было трудно."
+title: "[Бета] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Это публичное обсуждение. Используйте вымышленные данные. Не прикладывайте GEDCOM, базы, документы, имена, локальные пути, ключи или полные логи.
+        This is public. Use synthetic data only. Omit family files, names, local paths, credentials and full logs.
+  - type: input
+    id: version
+    attributes:
+      label: "Версия / Version"
+      placeholder: "v0.1.0-beta.1"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: "Система и версия Python / OS and Python version"
+      placeholder: "macOS, Python 3.13"
+    validations:
+      required: true
+  - type: textarea
+    id: answer0
+    attributes:
+      label: "Что вы проверили? / What did you try?"
+    validations:
+      required: true
+  - type: textarea
+    id: answer1
+    attributes:
+      label: "Что получилось? / What worked?"
+    validations:
+      required: true
+  - type: textarea
+    id: answer2
+    attributes:
+      label: "Что стоит улучшить? / What could improve?"
+    validations:
+      required: false
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: "Конфиденциальность / Privacy"
+      options:
+        - label: "Я проверил(а), что личных данных и секретов нет. / I checked for personal data and secrets."
+          required: true

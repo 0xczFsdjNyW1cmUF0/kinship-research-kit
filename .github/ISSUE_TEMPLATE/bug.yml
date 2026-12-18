@@ -1,0 +1,48 @@
+name: "Ошибка / Bug report"
+description: "Опишите воспроизводимую ошибку на вымышленном примере."
+title: "[Ошибка] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Это публичное обсуждение. Используйте вымышленные данные. Не прикладывайте GEDCOM, базы, документы, имена, локальные пути, ключи или полные логи.
+        This is public. Use synthetic data only. Omit family files, names, local paths, credentials and full logs.
+  - type: input
+    id: version
+    attributes:
+      label: "Версия / Version"
+      placeholder: "v0.1.0-beta.1"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: "Система и версия Python / OS and Python version"
+      placeholder: "macOS, Python 3.13"
+    validations:
+      required: true
+  - type: textarea
+    id: answer0
+    attributes:
+      label: "Как повторить ошибку? / Steps to reproduce"
+    validations:
+      required: true
+  - type: textarea
+    id: answer1
+    attributes:
+      label: "Что вы ожидали? / Expected result"
+    validations:
+      required: true
+  - type: textarea
+    id: answer2
+    attributes:
+      label: "Что произошло? / Actual result"
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: "Конфиденциальность / Privacy"
+      options:
+        - label: "Я проверил(а), что личных данных и секретов нет. / I checked for personal data and secrets."
+          required: true

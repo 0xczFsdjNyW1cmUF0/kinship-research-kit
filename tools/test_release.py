@@ -40,6 +40,16 @@ class Release(unittest.TestCase):
         index=subprocess.check_output(['git','ls-files','-z'],cwd=self.root,env=env)
         self.assertNotIn(b'private.sqlite',index)
 
+    def test_feedback_allowlist(self):
+        folder = self.root / ".github/ISSUE_TEMPLATE"
+        self.assertEqual({p.name for p in folder.iterdir()},
+                         {"bug.yml", "feedback.yml", "feature.yml"})
+        for path in (folder / "private.yml", self.root / ".github/notes.md"):
+            path.write_text("demo")
+            with self.assertRaises(ValueError):
+                self.collect(self.root)
+            path.unlink()
+
     def test_license_required(self):
         path = self.root / "LICENSE"
         self.assertIn("LICENSE", self.collect(self.root))

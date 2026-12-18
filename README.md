@@ -1,5 +1,9 @@
 # Kinship Research Kit
 
+**[Скачать бета-версию v0.1.0-beta.1](https://github.com/0xczFsdjNyW1cmUF0/kinship-research-kit/releases/tag/v0.1.0-beta.1)** · [Оставить отзыв](https://github.com/0xczFsdjNyW1cmUF0/kinship-research-kit/issues/new/choose) · [English](README.en.md)
+
+Для первого теста пройдите пробный запуск ниже. Проверьте, находит ли поиск карточку `sample-1`, проходит ли проверка GEDCOM и создаётся ли снимок. В публичном отзыве используйте только вымышленные примеры. Удалите личные данные, пути и секреты.
+
 Локальная картотека для генеалогических исследований с ИИ. Kinship Research Kit дополняет скилл [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research) и может работать самостоятельно.
 
 Репозиторий и каталог исходного кода — `kinship-research-kit`. Выполняйте команды из этого каталога. Храните материалы исследования отдельно.

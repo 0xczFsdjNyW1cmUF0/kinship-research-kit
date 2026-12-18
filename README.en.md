@@ -1,10 +1,14 @@
 # Kinship Research Kit
 
+**[Download v0.1.0-beta.1](https://github.com/0xczFsdjNyW1cmUF0/kinship-research-kit/releases/tag/v0.1.0-beta.1)** · [Share feedback](https://github.com/0xczFsdjNyW1cmUF0/kinship-research-kit/issues/new/choose) · [Русский](README.md)
+
+Try the example below. Check whether search finds `sample-1`, GEDCOM validation succeeds and the backup is created. Use fictional examples in public reports. Omit personal data, local paths and secrets.
+
 A local-first toolkit for AI-assisted genealogy research. Kinship Research Kit works alongside the [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research) skill or on its own.
 
 Run the commands below from the `kinship-research-kit` source directory. Keep research files outside the repository.
 
-Local research ledger and CLI for one owner and cooperating agents. Pre-release candidate. See [Russian quick start](README.md), [security policy](SECURITY.md) and [agent contract](AGENTS.md). No account or network required.
+Local research ledger and CLI for one owner and cooperating agents. See [Russian quick start](README.md), [security policy](SECURITY.md) and [agent contract](AGENTS.md). No account or network required.
 
 ## Try it with fictional records
 
