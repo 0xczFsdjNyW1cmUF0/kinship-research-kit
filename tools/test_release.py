@@ -20,6 +20,24 @@ class Release(unittest.TestCase):
         self.collect=release["collect"]
         self.assertEqual(len(self.collect(self.root)),len(release["FILES"]))
 
+    def test_zip_host_metadata(self):
+        import zipfile
+        from unittest.mock import patch
+
+        class WindowsEntry(zipfile.ZipInfo):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.create_system = 0
+
+        payload = {"sample.txt": b"synthetic"}
+        archive = self.root/"test.zip"
+        with patch.object(zipfile, "ZipInfo", WindowsEntry):
+            release["build"](archive, payload)
+        with zipfile.ZipFile(archive) as built:
+            entry, = built.infolist()
+            self.assertEqual(entry.create_system, 3)
+            self.assertEqual(entry.external_attr >> 16, 0o100600)
+
     def test_fix7_clean_index(self):
         import subprocess,shutil
         if not shutil.which("git"):self.skipTest("Git unavailable")

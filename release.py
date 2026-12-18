@@ -110,6 +110,7 @@ def build(dest, payload):
     with dest.open("xb") as stream, zipfile.ZipFile(stream, "w") as archive:
         for name in sorted(payload):
             entry = zipfile.ZipInfo(ARCHIVE_ROOT + name)
+            entry.create_system = 3  # Fixed Unix metadata for the stored mode on every host.
             entry.external_attr = 0o100600 << 16
             archive.writestr(entry, payload[name], compress_type=zipfile.ZIP_DEFLATED)
     with zipfile.ZipFile(dest) as archive:
