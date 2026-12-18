@@ -53,10 +53,17 @@ def collect(root):
             raise ValueError("unexpected file, directory or link")
         flags = os.O_BINARY if os.name == "nt" else os.O_NOFOLLOW | os.O_NONBLOCK
         with os.fdopen(os.open(path, os.O_RDONLY | flags), "rb") as stream:
-            if not os.path.samestat(info, os.fstat(stream.fileno())):
+            opened = os.fstat(stream.fileno())
+            if not os.path.samestat(info, opened):
                 raise ValueError("source changed")
             data = stream.read()
-            if os.fstat(stream.fileno()).st_ctime_ns != info.st_ctime_ns:
+            # Compare timestamps within each API. Windows path and handle
+            # metadata can expose different meanings for ctime.
+            def signature(st):
+                return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_nlink
+            if (signature(os.fstat(stream.fileno())) != signature(opened)
+                    or signature(path.lstat()) != signature(info)
+                    or len(data) != info.st_size):
                 raise ValueError("source edited")
         if not data or b"\x00" in data or SENSITIVE.search(data.decode("utf-8")):
             raise ValueError("review sensitive or binary content in " + key)
