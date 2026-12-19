@@ -549,7 +549,18 @@ def drift(db, scan):
         check_inert_paths(files, retired, archived)
     pending = set(files) - retired
     entries = []
+    # Classify file/directory conflicts before reading either the replacement
+    # or any newly visible documents below it.
+    for key in pending:
+        path = Path(key)
+        if ROOT/path in scan["directories"]:
+            issues[key] = "unsafe"
+        for parent in path.parents:
+            if parent.as_posix() in scan["files"]:
+                issues[parent.as_posix()] = "unsafe"
     for key in sorted(scan["files"]):
+        if issues and (key in issues or any(p.as_posix() in issues for p in Path(key).parents)):
+            continue
         if key in retired or not eligible(key):
             continue
         pending.discard(key)
@@ -574,11 +585,6 @@ def drift(db, scan):
     # Never infer absence underneath a directory we could not inspect.
     for key in sorted(pending):
         path = Path(key)
-        if ROOT/path in scan["directories"]:
-            issues[key] = "unsafe"
-        for parent in path.parents:
-            if parent.as_posix() in scan["files"]:
-                issues[parent.as_posix()] = "unsafe"
         if not any(p.as_posix() in issues for p in (path, *path.parents)):
             entries.append(dict(path=key, state="missing"))
     entries.extend(dict(path=k, state=v) for k,v in sorted(issues.items()))
@@ -617,7 +623,8 @@ def report_live(db, scan, args):
 
 def import_manifest(db, author, path, digest):
     path = Path(path)
-    if not path.is_absolute() or path.parent.resolve(strict=True) != path.parent or ROOT in path.parents:
+    if (not path.is_absolute() or path.parent.resolve(strict=True) != path.parent
+            or any(parent.samefile(ROOT) for parent in path.parents)):
         raise ValueError("use an absolute manifest path outside the workspace")
     boundary["location"](path.parent)
     if boundary["windows"]:

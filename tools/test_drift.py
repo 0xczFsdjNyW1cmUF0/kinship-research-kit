@@ -182,15 +182,23 @@ class Drift(unittest.TestCase):
         self.assertIsNone(report["manifest"])
 
     def test_obstructed_paths(self):
+        nested = self.work/"notes.md"
+        nested.mkdir(mode=0o700)
+        (nested/"child.md").write_bytes(b"nested")
+        self.cli(*self.manifest(self.report()))
+        nested.rename(self.home/"old notes")
+        nested.write_bytes(b"obstruction")
         (self.work/"registers").rename(self.home/"saved")
         (self.work/"registers").write_bytes(b"obstruction")
         doc = self.work/"WORKLOG.md"
         doc.rename(self.home/"previous")
         doc.mkdir(mode=0o700)
+        (doc/"child.md").write_bytes(b"obstructed")
         report = self.report(rc=2)
         self.assertEqual(report["counts"]["missing"],0)
-        self.assertEqual({e["path"] for e in report["entries"]},{"WORKLOG.md","registers"})
-        self.assertEqual(report["counts"]["unsafe"],2)
+        self.assertEqual(report["entries"],[dict(path=k,state="unsafe")
+                         for k in ("WORKLOG.md","notes.md","registers")])
+        self.assertEqual(report["counts"]["unsafe"],3)
 
     @unittest.skipIf(os.name=="nt","POSIX links")
     def test_broken_symlink(self):
@@ -243,6 +251,13 @@ class Drift(unittest.TestCase):
     def test_private_manifest(self):
         (self.work/"one.md").write_bytes(b"draft")
         args = self.manifest(self.report())
+        local = self.work/"review.json"
+        local.write_bytes(args[-2].read_bytes())
+        alias = self.work.with_name(self.work.name.swapcase())/local.name
+        for path in (local, alias):
+            if path.exists():
+                self.cli(*args[:-2],path,args[-1],rc=1)
+                self.assertIn("outside",self.stderr)
         self.expose(args[-2])
         self.cli(*args,rc=1)
         self.assertIn("private",self.stderr)
