@@ -16,9 +16,9 @@ FILES = {
 }
 
 POLICY = {
-    'AGENTS.md': 'd9275d59c81a80fa49ad2b1c13bac5081346276b26e21228271e6bd941dfbb30',
+    'AGENTS.md': '4133deedfbb79d95938cbb928a1552d8403119555aec372c95ce3189823708a1',
     'SECURITY.md': 'c75fccd4302823beb5f56cbef258d512c99449291d0494bb78cf989ea6c1ac2f',
-    'AGENT-SETUP.md': '4afdc91f8a5db73a98890d8201ce6dc9cfaadd3ea0f20e4bfed1b7fbd4633653',
+    'AGENT-SETUP.md': 'bdaf9a9d0f6ef0c18ebdbd61bca88070c4cd64198b36f29a428cedc7defd4116',
 }
 
 

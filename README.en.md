@@ -2,7 +2,7 @@
 
 [Connect an AI agent](AGENT-SETUP.md) · [Русский](README.md) · [Agent contract](AGENTS.md) · [Security](SECURITY.md)
 
-Use [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research) for research methodology. Use this kit for local revisions, register validation and agent handoff. These commands target the beta.4 development tree.
+Use [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research) for research methodology. Use this kit for local revisions, register validation and agent handoff.
 
 ## Agent startup
 
@@ -45,7 +45,7 @@ Treat `ocr.status=probe-on-use` as preliminary. Read JSON lines. Exit 2, `ocr_un
 - Windows — `%ProgramFiles%\Tesseract-OCR\tesseract.exe`, `tessdata`
 - Linux — `/usr/bin/tesseract`, `/usr/share/tesseract-ocr/5/tessdata`, `/usr/share/tesseract-ocr/4.00/tessdata` or `/usr/share/tessdata`
 
-Starting with beta.3, native Linux and Windows integration tests check a synthetic page, cache behavior and model loss on temporary copies. These tests are absent from beta.2. They require trusted Tesseract with both models, Pillow and DejaVu Sans (Linux) or Arial (Windows). Run from the kit root as shown below to fail on missing dependencies. Verify both `NativeTesseract` tests passed without skips.
+Native Linux and Windows integration tests check a synthetic page, cache behavior and model loss on temporary copies. They require trusted Tesseract with both models, Pillow and DejaVu Sans (Linux) or Arial (Windows). Run from the kit root as shown below to fail on missing dependencies. Verify both `NativeTesseract` tests passed without skips.
 
 ```sh
 KRK_TEST_TESSERACT=1 python3 -IB -X utf8 -m unittest discover -s tools -p test_print_ocr.py -v
@@ -58,7 +58,7 @@ $env:KRK_TEST_TESSERACT = '1'
 
 ## Exchange with ex-ussr-kinship-research v1.80.0
 
-These commands are available since beta.2. The beta.1 download predates them. A KRK snapshot covers managed data only. Keep separate backups of scans, GEDCOM, photos, attachments and every excluded item.
+A KRK snapshot covers managed data only. Keep separate backups of scans, GEDCOM, photos, attachments and every excluded item.
 
 Use an owner-only copy outside Git and cloud folders (directories 0700, files 0600, no symlinks). Set `source_dir` to the input directory and `workspace` and `output_dir` to two new sibling paths. Use absolute paths with existing parents. Do not initialize the destination first.
 
@@ -84,7 +84,7 @@ Exchange also covers `case-intake.yaml`, `research-state.md`, `final-report.md`,
 
 `case audit` checks IDs, structure and references. It cannot establish kinship or source independence. Submit related edits in one `store import` with repeated `--file` options. Failure leaves the database unchanged. Correct or revert edited files before verifying again. For an older workspace restore a snapshot to a new location first and reconcile reviewed data before importing. Plain `init` retains the minimal KRK layout.
 
-## Check a stored revision in beta.4
+## Check a stored revision
 
 After selecting a workspace, run `store status --live`. Plain `store status` leaves disk freshness `unchecked`. For managed documents and registers, expect exit 0 for `clean`, 1 with `changes`, or 2 with `incomplete`. Stop on errors or partial output. Require successful `store verify --live` before claiming complete coverage and again at handoff.
 
@@ -100,7 +100,7 @@ Check a pointer with `store reference document KEY [--version N]`, `store refere
 
 [Legacy cards](examples/card.json) remain supported. For [event cards](examples/search-card.json), use `init --cards-v2` in a fresh workspace. For an existing case, run `store verify --live` and `store backup`. Retain the original case, snapshot and separately verified SHA-256. Select a **new** destination, run `restore SNAPSHOT SHA256 --cards-v2` and verify again. There is no in-place upgrade. Beta.3 rejects the new schema even before the first write. For rollback, restore the original snapshot separately. Retain the upgraded copy and reconcile later work using `store delta REV`. The old snapshot omits those changes.
 
-- Optional event field `timestamp` records the actual local search time with a UTC offset, for example `"2026-01-02T00:01:02.321+05:45"`. The local calendar day must match `date`, here `2026-01-02`. Include seconds and `Z` or an offset from −14:00 through +14:00, with up to six fractional digits for seconds. Unknown offset `-00:00` is rejected. Omit the field for date-only events. Never infer it from the card write time. Old records remain intact. Use a compatible build after recording a timestamp, as earlier beta.4 candidates may reject the new field.
+- Optional event field `timestamp` records the actual local search time with a UTC offset, for example `"2026-01-02T00:01:02.321+05:45"`. The local calendar day must match `date`, here `2026-01-02`. Include seconds and `Z` or an offset from −14:00 through +14:00, with up to six fractional digits for seconds. Unknown offset `-00:00` is rejected. Omit the field for date-only events. Never infer it from the card write time. Old records remain intact. Before rolling back, check that the target version supports `timestamp`.
 - With `schema=2`, card participants come from the stored person register. Each event selects its own subset of `people`. Use `link=unconfirmed` for uncertain matches and an empty list if no candidates are known. A `confirmed` link requires a participant. Each event ID belongs to one card. Submit a complete replacement with its latest `base`, retaining relevant events. That card cannot revert to eight fields.
 - Results are `found`, `not_found`, `partial`, `blocked` and `unread`. Coverage is `complete`, `partial`, `unknown` or `none`. Supply the reviewed portion in `reviewed` for the first two, otherwise null. Only complete coverage permits `not_found`. A block never authorizes a retry. Each `evidence` entry such as `{"key":"WORKLOG.md","version":1}` must identify a matching version already stored before the batch. A reference cannot prove kinship.
 - Define every used resource once per card. When stored `sources/index.csv` includes `key,name,aliases,collection,locator_format`, a known key must match its row (semicolon-separated aliases). Update descriptions through a reviewed index revision. The collection bound to a key stays fixed. The index is optional and never edited automatically. Distinct keys do not establish independence.
@@ -150,7 +150,9 @@ Keep only this source tree. Put private settings in an owner-only JSON file (060
 
 For compatible snapshots containing a retired-path registry, add archived_paths_sha256 to the external profile with the original independently trusted registry digest. This is separate from the snapshot digest. Use restore into a new path only. Incompatible historical path layouts and schema variants may be rejected. This is not an in-place migration tool. Do not copy unreviewed archive files to a live case.
 
-Each change goes into the shared core with synthetic regression tests. Run tests both from source and from a clean unpacked ZIP. Distribute only the verified output of release.py build. Never use an existing private Git history for distribution. Use python3 -IB release.py staged for a standalone repository. History and authorship require separate review. Check the exact public commit, its history and metadata separately before publishing.
+Before each release, check both READMEs against the tested build. Remove outdated commands and version comparisons. Keep current compatibility, migration and rollback guidance.
+
+Each change goes into the shared core with synthetic regression tests. Run tests both from source and from a clean unpacked ZIP. Distribute only the verified output of release.py build. Never use an existing private Git history for distribution. Run `python3 -IB release.py staged` before committing. Check the exact public commit, its history and metadata separately before publishing.
 
 ### Legacy search migration
 
