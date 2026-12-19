@@ -238,6 +238,8 @@ class Versions(unittest.TestCase):
     def test_ambiguous_metadata(self):
         parse = runpy.run_path(str(CODE/"tools/preflight.py"))["declared_version"]
         for value in ("version:1.80.0", "version: 1.80.0\nmetadata:\n    version: 1.99.0",
+                      'version: 1.80.0\nmetadata: {version: 1.81.0}',
+                      'version: 1.80.0\nmetadata:\n  "version": 1.99.0',
                       'version: "1.80.0"\nversion: "1.79.0"', "metadata:\n  version: 1.80.0-beta"):
             self.assertIsNone(parse(("---\n"+value+"\n---\n").encode()))
 

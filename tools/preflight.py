@@ -118,17 +118,28 @@ def declared_version(raw):
     lines = raw.decode("utf-8-sig").splitlines()
     if not lines or lines[0] != "---" or "---" not in lines[1:]:
         return None
-    values = []
+    value = None
     metadata = False
+    seen = set()
     for line in lines[1:lines.index("---",1)]:
-        if line and not line[0].isspace():
-            metadata = line.rstrip() == "metadata:"
-        if line.lstrip().startswith("version:"):
-            if not (line.startswith("version: ") or (metadata and line.startswith("  version: "))):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        # Only flat fields and one simple metadata mapping are understood.
+        # Do not guess through flow mappings, quoted keys, aliases or duplicates.
+        field = re.fullmatch(r"(  )?([A-Za-z_][\w-]*):(?: +(.*))?",line)
+        if not field or (field[1] and not metadata) or (field[1],field[2]) in seen:
+            return None
+        seen.add((field[1],field[2]))
+        if not field[1]:
+            metadata = field[2] == "metadata"
+            if metadata and field[3]:
                 return None
-            values.append(line.split(":",1)[1].strip())
-    if len(values) == 1:
-        match = re.fullmatch(r"""(["']?)([0-9]{1,8}\.[0-9]{1,8}\.[0-9]{1,8})\1""",values[0])
+        if field[2] == "version":
+            if value is not None:
+                return None
+            value = (field[3] or "").strip()
+    if value:
+        match = re.fullmatch(r"""(["']?)([0-9]{1,8}\.[0-9]{1,8}\.[0-9]{1,8})\1""",value)
         if match:
             return match[2]
     return None
