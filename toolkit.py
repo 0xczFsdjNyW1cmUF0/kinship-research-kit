@@ -258,7 +258,12 @@ def main():
     if not (a.workspace or a.profile):
         parser.error("--workspace or --profile required")
     root,pin=profile(a.profile) if a.profile else (a.workspace,None)
-    boundary["workspace"](root)
+    scan = None
+    if a.command == "store" and (a.args[:1] == ["drift"] or
+                                 (a.args[:1] in (["status"], ["verify"]) and "--live" in a.args)):
+        check_folder(root)
+        scan = {"files": set(), "issues": {}, "directories": {}}
+    boundary["workspace"](root, scan)
     r = load("research", root)
     if pin:
         if a.command=="init":
@@ -337,7 +342,7 @@ def main():
         return load("validate_gedcom", root).validate(data)
     sys.argv = [a.command, *a.args]
     if a.command == "store":
-        r.main()
+        return r.main(scan)
     else:
         return load("local_index", root).main()
 

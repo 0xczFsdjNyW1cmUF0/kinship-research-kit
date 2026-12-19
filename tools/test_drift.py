@@ -1,0 +1,273 @@
+"""Private synthetic workspaces only. Exercise both supported selectors."""
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+CODE = Path(__file__).resolve().parents[1]
+
+
+class Drift(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(os.umask, os.umask(0o077))
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.work = self.home/"Test case"
+        self.profile = self.home/"profile.json"
+        self.profile.write_text(json.dumps({"workspace": str(self.work)}))
+        self.cli("init")
+
+    def cli(self, *args, profile=False, data="", rc=0):
+        loc = ["--profile", self.profile] if profile else ["--workspace", self.work]
+        p = subprocess.run([sys.executable, "-IB", "-X", "utf8", CODE/"toolkit.py", *loc, *args],
+                           cwd=self.home, input=data.encode(), capture_output=True)
+        self.assertNotIn(b"Traceback", p.stderr)
+        self.assertEqual(p.returncode, rc, (p.stdout, p.stderr))
+        self.stderr = p.stderr.decode()
+        return p.stdout.decode()
+
+    def report(self, rc=0):
+        return json.loads(self.cli("store", "drift", "--json", profile=True, rc=rc))
+
+    def manifest(self, report):
+        path = self.home/"reviewed plan.json"
+        path.write_bytes(json.dumps(report["manifest"], ensure_ascii=False).encode())
+        return ("store", "import", "--author", "tester", "--manifest", path,
+                sha256(path.read_bytes()).hexdigest())
+
+    def test_inventory_and_import(self):
+        self.assertEqual(self.report()["state"], "clean")
+        self.assertIn("unchecked", self.cli("store", "status"))
+        for i in range(14):
+            (self.work/f"file {i}.md").write_bytes(b"test")
+        (self.work/"RESEARCH-PLAN.md").write_bytes("План\r\n".encode("utf-8-sig"))
+        report = self.report()
+        self.assertEqual(report["counts"]["new"], 14)
+        self.assertEqual(report["counts"]["changed"], 1)
+        self.assertEqual(len(report["manifest"]["files"]), 15)
+        self.cli("store", "verify", "--live", rc=1)
+        self.assertIn("total=15", self.stderr)
+        self.assertIn("store drift", self.stderr)
+        self.assertIn("changes", self.cli("store", "status", "--live", rc=1))
+        args = self.manifest(report)
+        self.cli(*args)
+        self.cli(*args, rc=1)
+        self.assertIn("clean", self.cli("store", "status", "--live", profile=True))
+        self.cli("store", "verify", "--live")
+
+    def test_manifest_rejections(self):
+        for name in ("a.md", "b.md"):
+            (self.work/name).write_bytes(b"candidate")
+        report = self.report()
+        args = self.manifest(report)
+        args[-2].write_bytes(args[-2].read_bytes()+b" ")
+        self.cli(*args, rc=1)
+        args = self.manifest(report)
+        (self.work/"b.md").write_bytes(b"replacement")
+        self.cli(*args, rc=1)
+        self.assertEqual(self.report()["revision"], report["revision"])
+        (self.work/"b.md").write_bytes(b"candidate")
+        original = self.work
+        self.work = self.home/"second"
+        self.cli("init")
+        for name in ("a.md", "b.md"):
+            (self.work/name).write_bytes(b"candidate")
+        self.cli(*args, rc=1)
+        self.assertIn("workspace", self.stderr)
+        self.work = original
+        rows = report["manifest"]["files"]
+        rows.append(rows[0])
+        self.cli(*self.manifest(report), rc=1)
+        rows.pop()
+        rows[0]["path"] = "../outside.md"
+        self.cli(*self.manifest(report), rc=1)
+        self.assertEqual(self.report()["revision"], report["revision"])
+
+    def test_stale_and_raw(self):
+        self.cli("store","record","--author","agent",data=(CODE/"examples/card.json").read_text())
+        key = "CHECKPOINT-DETAILS.md"
+        (self.work/key).write_bytes(b"## sample\nUNTRUSTED")
+        self.cli("store", "context", "sample", rc=1)
+        self.assertIn(key, self.stderr)
+        self.assertIn("store drift", self.stderr)
+        text = self.cli("store", "context", "sample", "--no-handoff")
+        self.assertIn("INCOMPLETE", text)
+        self.assertIn("sample-1", text)
+        self.assertNotIn("UNTRUSTED", text)
+        for cmd, term in (("read",key), ("search","UNTRUSTED"), ("locate",key)):
+            output = self.cli("store",cmd,term)
+            self.assertIn("stored",output+self.stderr)
+            self.assertIn("changed" if cmd != "search" else "unchecked",output+self.stderr)
+        self.assertEqual(self.cli("store","read",key,"--raw"), "")
+        (self.work/key).unlink()
+        partial = self.cli("store","context","sample","--no-handoff")
+        self.assertIn("INCOMPLETE",partial)
+        self.assertIn("sample-1",partial)
+        self.cli("store","context","sample",rc=1)
+        self.assertIn("store drift",self.stderr)
+        report = self.report()
+        self.assertEqual(report["counts"]["missing"],1)
+        self.assertIsNone(report["manifest"])
+
+    def test_reference_and_redaction(self):
+        card = json.loads((CODE/"examples/card.json").read_text())
+        card["source"] = "https://example.invalid/hidden"
+        self.cli("store","record","--author","agent",data=json.dumps(card),rc=1)
+        self.assertIn("source",self.stderr)
+        self.assertIn("unsafe_content",self.stderr)
+        self.assertNotIn("hidden",self.stderr)
+        card["source"] = "legacy free text"
+        self.cli("store","record","--author","agent",data=json.dumps(card))
+        def ref(kind, key, *opts, rc=0):
+            return json.loads(self.cli("store","reference",kind,key,*opts,rc=rc))["state"]
+        self.assertEqual(ref("card","@sample-1"),"card")
+        self.assertEqual(ref("archive","Collection 1"),"unverified")
+        self.assertEqual(ref("document","missing.md",rc=1),"missing")
+        key="RESEARCH-PLAN.md"
+        version=self.cli("store","read",key).split()[1]
+        (self.work/key).write_bytes(b"revision")
+        self.cli(*self.manifest(self.report()))
+        self.assertEqual(ref("document",key),"current")
+        self.assertEqual(ref("document",key,"--version",version),"historical")
+
+    def test_unsafe(self):
+        directory = self.work/"private"
+        directory.mkdir(mode=0o700)
+        (directory/"hidden.md").write_bytes(b"hidden")
+        file = self.work/"unsafe.md"
+        file.write_bytes(b"unsafe")
+        self.expose(directory)
+        self.expose(file)
+        report = self.report(rc=2)
+        self.assertEqual(report["state"],"incomplete")
+        self.assertEqual(report["counts"]["unsafe"],2)
+        self.assertNotIn("hidden",json.dumps(report))
+        self.assertIsNone(report["manifest"])
+        self.assertFalse(any("sha256" in row for row in report["entries"]))
+
+    def test_strict_status(self):
+        (self.work/"new.md").write_bytes(b"test")
+        self.cli("store","status","--live","--live",rc=1)
+        self.cli("store","status","--liv",rc=2)
+
+    def test_only_approved_files(self):
+        for name in ("А Б.md","second.md"):
+            (self.work/name).write_bytes(b"test")
+        report = self.report()
+        plan = report["manifest"]
+        plan["files"] = [row for row in plan["files"] if row["path"] != "second.md"]
+        args = self.manifest(report)
+        self.cli(*args,profile=True)
+        self.assertEqual(self.report()["counts"]["new"],1)
+        self.assertEqual(self.cli("store","read",plan["files"][0]["path"],"--raw"),"test")
+        self.cli("store","read","second.md",rc=1)
+        self.assertIn("store locate",self.stderr)
+        self.cli(*args,rc=1)
+        self.assertIn("revision conflict",self.stderr)
+
+    def test_links_and_replacements(self):
+        file = self.work/"a.md"
+        file.write_bytes(b"test")
+        plan = self.manifest(self.report())
+        file.rename(self.home/"outside.md")
+        file.hardlink_to(self.home/"outside.md")
+        self.cli(*plan,rc=1)
+        report = self.report(rc=2)
+        self.assertEqual(report["counts"]["unsafe"],1)
+        self.assertIsNone(report["manifest"])
+
+    def test_obstructed_paths(self):
+        (self.work/"registers").rename(self.home/"saved")
+        (self.work/"registers").write_bytes(b"obstruction")
+        doc = self.work/"WORKLOG.md"
+        doc.rename(self.home/"previous")
+        doc.mkdir(mode=0o700)
+        report = self.report(rc=2)
+        self.assertEqual(report["counts"]["missing"],0)
+        self.assertEqual({e["path"] for e in report["entries"]},{"WORKLOG.md","registers"})
+        self.assertEqual(report["counts"]["unsafe"],2)
+
+    @unittest.skipIf(os.name=="nt","POSIX links")
+    def test_broken_symlink(self):
+        (self.work/"registers").rename(self.home/"saved")
+        (self.work/"registers").symlink_to(self.home/"absent")
+        report = self.report(rc=2)
+        self.assertEqual(report["entries"],[dict(path="registers",state="unsafe")])
+
+    def test_unreadable(self):
+        from unittest.mock import patch
+        import runpy
+        store = runpy.run_path(str(CODE/"tools/research.py"), init_globals={"WORKSPACE":self.work})
+        (self.work/"new.md").write_bytes(b"demo")
+        scan = {"files":set(),"issues":{},"directories":{}}
+        store["boundary"]["workspace"](self.work,scan)
+        read = store["read"]
+        def deny(key, exact=False):
+            if key=="new.md":
+                raise PermissionError
+            return read(key,exact)
+        db = store["connect"](store["DB"])
+        self.addCleanup(db.close)
+        with patch.dict(store["drift"].__globals__,read=deny):
+            report=store["drift"](db,scan)
+        self.assertEqual(report["entries"],[dict(path="new.md",state="unreadable")])
+        self.assertIsNone(report["manifest"])
+
+    def test_numeric_version_bounds_and_card_id(self):
+        for args in (("read","WORKLOG.md"),("reference","document","WORKLOG.md")):
+            self.cli("store",*args,"--version",str(2**63),rc=2)
+        card = json.loads((CODE/"examples/card.json").read_text())
+        card["id"]="sample."
+        self.cli("store","record","--author","agent",data=json.dumps(card))
+        self.assertIn("sample.",self.cli("store","read","@sample."))
+        self.assertIn("sample.",self.cli("store","locate","sample"))
+
+    @staticmethod
+    def expose(item):
+        if os.name == "nt":
+            import win32security as sec
+            flags = sec.DACL_SECURITY_INFORMATION
+            sd = sec.GetFileSecurity(str(item),flags)
+            acl = sd.GetSecurityDescriptorDacl()
+            acl.AddAccessAllowedAce(sec.ACL_REVISION,0x80,sec.ConvertStringSidToSid("S-1-1-0"))
+            sd.SetSecurityDescriptorDacl(1,acl,0)
+            sec.SetFileSecurity(str(item),flags,sd)
+        else:
+            item.chmod(0o755 if item.is_dir() else 0o644)
+
+    def test_private_manifest(self):
+        (self.work/"one.md").write_bytes(b"draft")
+        args = self.manifest(self.report())
+        self.expose(args[-2])
+        self.cli(*args,rc=1)
+        self.assertIn("private",self.stderr)
+        self.assertEqual(self.report()["counts"]["new"],1)
+
+    def test_linked_directory(self):
+        target = self.home/"external"
+        target.mkdir(mode=0o700)
+        (target/"hidden.md").write_bytes(b"hidden")
+        link = self.work/"link"
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(target),str(link))
+        else:
+            link.symlink_to(target,target_is_directory=True)
+        report = self.report(rc=2)
+        self.assertEqual(report["entries"],[dict(path="link",state="unsafe")])
+
+    def test_scan_detects_late_addition(self):
+        import runpy
+        store = runpy.run_path(str(CODE/"tools/research.py"), init_globals={"WORKSPACE":self.work})
+        scan = {"files":set(),"issues":{},"directories":{}}
+        store["boundary"]["workspace"](self.work,scan)
+        (self.work/"late.md").write_bytes(b"late")
+        db = store["connect"](store["DB"])
+        self.addCleanup(db.close)
+        with self.assertRaisesRegex(ValueError,"directory changed"):
+            store["drift"](db,scan)

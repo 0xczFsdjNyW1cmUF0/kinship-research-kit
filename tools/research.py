@@ -4,6 +4,7 @@ def offline(event,args):
     if event.startswith("socket."):
         raise PermissionError("offline")
 sys.addaudithook(offline)
+import contextlib
 import io, itertools, tempfile, unicodedata
 import argparse, datetime, hashlib, json, os, re, sqlite3, stat, zipfile
 from pathlib import Path
@@ -61,11 +62,13 @@ def validate_case(db):
 
 
 def eligible(key):
+    if key.startswith("@"):
+        return False
     if boundary["windows"]:
         boundary["windows"]["check_key"](key)
     p=Path(key)
     return (bool(p.parts) and not p.is_absolute() and '..' not in p.parts
-            and p.as_posix()==key and not key.startswith('@')
+            and p.as_posix()==key
             and not any(x.casefold() in ('work-tmp','discard','originals','gedcom-working','__pycache__')
                         or (x.startswith('.')) for x in p.parts)
             and (p.suffix.lower() in ('.md','.markdown') or key in REGISTERS or key in case_format["EXTRA"]))
@@ -123,6 +126,8 @@ def read(key,exact=False):
                     (last and (not stat.S_ISREG(before.st_mode) or before.st_nlink!=1)) or
                     (not last and not stat.S_ISDIR(before.st_mode))):
                 raise ValueError('unsafe path component')
+            if last:
+                boundary["restricted"](before)
             child=os.open(part,flags|(os.O_NONBLOCK if last else os.O_DIRECTORY),dir_fd=fd)
             stack.callback(os.close,child)
             info=os.fstat(child)
@@ -404,8 +409,10 @@ def verify_snapshot(db,live):
                     or sha(read(k,exact=True))!=files.pop(k,None)):
                 drift.append(k)
         missing=set(files)-retired
-        if drift or missing: raise ValueError('drift '+str((drift+sorted(missing))[:10]))
+        if drift or missing:
+            raise ValueError(f"drift total={len(drift)+len(missing)} paths omitted; use store drift --json")
     print('verified archive',len(archive),'versions',count,'live',live,flush=True)
+    return files,retired
 def init():
     """Create the immutable baseline of a fresh workspace."""
     if DB.exists() or ZIP.exists(): raise ValueError('already initialized')
@@ -462,7 +469,7 @@ def revision(db):
 def check_branch(key):
     if not re.fullmatch(r'[\w-]+',key): raise ValueError('branch key')
 
-# A rejection must never echo the suspect field or its value.
+# Only trusted schema field names and fixed diagnostics may appear in rejections.
 UNSAFE_CARD=re.compile(
     r'://|//(?!(?:фонд|опись|дело)\s+(?:No)?\s*\d)[^\s/]|(?:\bwww\.|\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}[:/])|password|bearer\s+|\b(?:basic|digest)\s+[A-Za-z0-9+/]{8,}={0,2}'
     r'|(?:api[\s_-]*key|token|secret|passwd|pwd|authorization|cookie|private[\s_-]*key)\s*["\']?\s*[:=]'
@@ -479,7 +486,7 @@ def validate_payload(payload):
     for field in fields-{'base'}:
         text=unicodedata.normalize('NFKC',payload[field])
         if UNSAFE_CARD.search(text):
-            raise ValueError('use local references only, without credentials')
+            raise ValueError('unsafe_content field='+field+' rule=no_urls_or_credentials')
     if not re.fullmatch(r'[\w.-]+',payload['id']) or payload['kind'] not in ('check','hypothesis','finding','handoff','blocker'):
         raise ValueError('invalid id or kind')
     check_branch(payload['branch'])
@@ -521,14 +528,174 @@ def backup(db):
         os.link(pending,path)
     print(path,sha(path.read_bytes()))
 
+def workspace_id():
+    # A restored copy has the same baseline but must not accept another copy's plan.
+    info = ROOT.stat()
+    return sha(json.dumps([str(ROOT), info.st_dev, info.st_ino,
+                           sha(boundary["read_private"](ROOT/".toolkit-v1"))]).encode())
+
+
+def drift(db, scan):
+    if scan is None:
+        raise ValueError("checked workspace scan required")
+    db.execute("begin")
+    with contextlib.redirect_stdout(io.StringIO()):
+        files, retired = verify_snapshot(db, False)
+    issues = scan["issues"]
+    if not issues:
+        archived = ({row[0] for row in db.execute("select path from archived_paths")}
+                    if db.execute("select 1 from sqlite_master where name='archived_paths'").fetchone()
+                    else set())
+        check_inert_paths(files, retired, archived)
+    pending = set(files) - retired
+    entries = []
+    for key in sorted(scan["files"]):
+        if key in retired or not eligible(key):
+            continue
+        pending.discard(key)
+        try:
+            digest = sha(read(key, exact=True))
+        except (ValueError, OSError) as exc:
+            issues[key] = "unsafe" if isinstance(exc, ValueError) else "unreadable"
+            continue
+        if files.get(key) != digest:
+            entries.append(dict(path=key, state="changed" if key in files else "new", sha256=digest))
+    for directory, before in scan["directories"].items():
+        after = directory.lstat()
+        if not os.path.samestat(before, after):
+            raise ValueError("directory replaced during scan")
+        if directory in scan.get("names", {}):
+            if boundary["windows"]:
+                boundary["windows"]["private"](directory, directory=True)
+            elif after.st_uid != os.getuid() or after.st_mode & 0o077:
+                raise ValueError("unsafe directory during scan")
+            if set(os.listdir(directory)) != scan["names"][directory]:
+                raise ValueError("directory changed during scan")
+    # Never infer absence underneath a directory we could not inspect.
+    for key in sorted(pending):
+        path = Path(key)
+        if ROOT/path in scan["directories"]:
+            issues[key] = "unsafe"
+        for parent in path.parents:
+            if parent.as_posix() in scan["files"]:
+                issues[parent.as_posix()] = "unsafe"
+        if not any(p.as_posix() in issues for p in (path, *path.parents)):
+            entries.append(dict(path=key, state="missing"))
+    entries.extend(dict(path=k, state=v) for k,v in sorted(issues.items()))
+    counts = {kind: sum(row["state"] == kind for row in entries)
+              for kind in ("changed","new","missing","unsafe","unreadable")}
+    state = "incomplete" if issues else "changes" if entries else "clean"
+    rev = revision(db)
+    manifest = None
+    if state == "changes" and not counts["missing"]:
+        manifest = dict(schema=1, workspace=workspace_id(), base=rev,
+                        files=[dict(path=e["path"], sha256=e["sha256"]) for e in entries])
+    return dict(schema=1, revision=rev, checked_at=now(), scope="managed documents and registers",
+                state=state, counts=counts, entries=entries, manifest=manifest)
+
+
+def report_live(db, scan, args):
+    report = drift(db, scan)
+    state = report["state"]
+    total = len(report["entries"])
+    summary = " ".join(f"{key}={value}" for key,value in report["counts"].items())
+    if args.cmd == "verify":
+        if state != "clean":
+            raise ValueError(f"drift {state} total={total} {summary} paths omitted; use store drift --json")
+        print("verified revision", report["revision"], "live True")
+    elif args.cmd == "drift" and args.json:
+        print(json.dumps(report, sort_keys=True))
+    else:
+        print("revision", report["revision"], report["checked_at"], report["scope"],
+              state, "total="+str(total), summary)
+        if total:
+            print("Details: store drift --json (private output only)")
+    if state == "incomplete":
+        return 2
+    return int(args.cmd == "status" and state != "clean")
+
+
+def import_manifest(db, author, path, digest):
+    path = Path(path)
+    if not path.is_absolute() or path.parent.resolve(strict=True) != path.parent or ROOT in path.parents:
+        raise ValueError("use an absolute manifest path outside the workspace")
+    boundary["location"](path.parent)
+    if boundary["windows"]:
+        boundary["windows"]["private"](path.parent, directory=True)
+    else:
+        parent = path.parent.lstat()
+        if parent.st_uid != os.getuid() or parent.st_mode & 0o077:
+            raise ValueError("private manifest directory required")
+    raw = boundary["read_private"](path)
+    if sha(raw) != digest:
+        raise ValueError("unapproved manifest digest")
+    plan = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
+    if (not isinstance(plan, dict) or set(plan) != {"schema","workspace","base","files"}
+            or type(plan["schema"]) is not int or plan["schema"] != 1
+            or type(plan["base"]) is not int or not isinstance(plan["files"], list)):
+        raise ValueError("invalid manifest")
+    if plan["workspace"] != workspace_id():
+        raise ValueError("manifest belongs to another workspace")
+    approved = []
+    for row in plan["files"]:
+        if (not isinstance(row, dict) or set(row) != {"path","sha256"}
+                or not isinstance(row["path"], str) or not eligible(row["path"])
+                or not isinstance(row["sha256"], str) or not re.fullmatch("[a-f0-9]{64}",row["sha256"])):
+            raise ValueError("invalid manifest entry")
+        approved.append((row["path"], row["sha256"]))
+    ingest(db, author, plan["base"], approved)
+
+
+def reference(db, a):
+    db.execute("begin")
+    retired = validate_state(db)
+    result = dict(schema=1, revision=revision(db), kind=a.kind, state="missing")
+    if a.kind == "archive":
+        if a.version or not a.key.strip() or UNSAFE_CARD.search(unicodedata.normalize("NFKC",a.key)):
+            raise ValueError("invalid archive reference")
+        result["state"] = "unverified"
+    else:
+        if a.kind == "card" and not re.fullmatch(r"@[\w.-]+", a.key):
+            raise ValueError("expected @card-id")
+        if a.kind == "document" and not (eligible(a.key) or historical(a.key)):
+            raise ValueError("expected a managed document key")
+        current = head(db, a.key)
+        if current:
+            version = a.version or current[0]
+            row = db.execute("select body,digest from versions where path=? and id=?",
+                             (a.key,version)).fetchone()
+            if row:
+                if sha(row[0]) != row[1]:
+                    raise ValueError("damaged reference")
+                state = "card" if a.kind == "card" else "current"
+                if a.key in retired or version != current[0]:
+                    state = "historical"
+                result.update(state=state, version=version, sha256=row[1])
+    print(json.dumps(result, sort_keys=True))
+    return int(result["state"] == "missing")
+
+
+def freshness(key, digest, retired):
+    if key in retired or not eligible(key):
+        return "stored only"
+    try:
+        return "matches" if sha(read(key, exact=True)) == digest else "changed"
+    except (ValueError, OSError):
+        return "unavailable"
+
+
 def output(db,a):
     db.execute('begin')
-    validate_state(db)
+    retired = validate_state(db)
     rev=revision(db)
     if a.cmd=='read':
         version=a.version if a.version is not None else (head(db,a.key) or [None])[0]
         row=db.execute('select body,digest from versions where id=? and path=?',(version,a.key)).fetchone()
-        if not row or sha(row[0])!=row[1]: raise ValueError('unknown or damaged version')
+        if not row:
+            raise ValueError("unknown version; try store locate TEXT or store history KEY")
+        if sha(row[0])!=row[1]:
+            raise ValueError("damaged version")
+        print("stored revision",rev,"live",freshness(a.key,row[1],retired),file=sys.stderr)
         if a.raw:
             if sys.stdout.isatty():
                 raise ValueError('redirect raw output to a private file')
@@ -544,24 +711,41 @@ def output(db,a):
         print(a.key,version,row[1],len(lines),'lines')
         for n in range(start,end+1): print(str(n),lines[n-1])
         return
-    if a.cmd!='search':print('revision',rev,'offline leads only')
+    if a.cmd!='search':print('revision',rev,'offline leads only; stored snapshot, live unchecked')
     if a.cmd=='status': return
     if a.cmd=='context':
         check_branch(a.branch)
         key='CHECKPOINT-DETAILS.md'
-        v,h=head(db,key)
-        if sha(read(key))!=h: raise ValueError('stale handoff, reconcile first')
+        saved = head(db,key)
+        if not saved:
+            raise ValueError("missing stored handoff")
+        v,h=saved
         body=db.execute('select body from versions where id=?',(v,)).fetchone()[0]
         if sha(body)!=h: raise ValueError('damaged handoff')
-        lines=body.decode().splitlines()
-        marker='## '+a.branch
-        if marker in lines:
-            start=lines.index(marker)
-            print(key,v,'line',start+1)
-            for line in lines[start:]:
-                if line.startswith('## ') and line!=marker: break
-                print(line)
-        else: print('no section, check live queue and registers')
+        omit = getattr(a,"no_handoff",False)
+        if key in retired:
+            raise ValueError("retired handoff")
+        try:
+            (ROOT/key).lstat()
+        except FileNotFoundError:
+            matches = False
+        else:
+            matches = sha(read(key,exact=True)) == h
+        if omit:
+            check_fts(db)
+            print("INCOMPLETE: handoff omitted; stored cards only")
+        elif not matches:
+            raise ValueError("stale handoff CHECKPOINT-DETAILS.md; use store drift --json and review before import")
+        else:
+            lines=body.decode().splitlines()
+            marker='## '+a.branch
+            if marker in lines:
+                start=lines.index(marker)
+                print(key,v,'line',start+1)
+                for line in lines[start:]:
+                    if line.startswith('## ') and line!=marker: break
+                    print(line)
+            else: print('no section, check live queue and registers')
         for path,vid,body in db.execute('select v.path,v.id,v.body from versions v join current c on c.id=v.id where v.branch=? order by v.id desc',(a.branch,)):
             obj=json.loads(body)
             print(path,vid,obj['status'],obj['summary'],obj['source'],obj['next'])
@@ -573,15 +757,15 @@ def output(db,a):
         check_fts(db)
         # Keep the entire batch private until every page has been verified.
         with io.StringIO() as pending:
-            print('revision',rev,'offline leads only',file=pending)
+            print('revision',rev,'offline leads only; stored snapshot, live unchecked',file=pending)
             for number,term in enumerate(terms,1):
                 if len(terms)>1:print('query',number,file=pending)
-                _page(db,argparse.Namespace(**{**vars(a),'term':term}),rev,pending)
+                _page(db,argparse.Namespace(**{**vars(a),'term':term}),rev,pending,retired)
             sys.stdout.write(pending.getvalue())
         return
-    _page(db,a,rev,sys.stdout)
+    _page(db,a,rev,sys.stdout,retired)
 
-def _page(db,a,rev,stream):
+def _page(db,a,rev,stream,retired):
     params=[]
     if a.cmd=='locate':
         db.create_function('fold',1,fold)
@@ -627,6 +811,12 @@ def _page(db,a,rev,stream):
                 checked=vid
             if type(num)!=int or not 1<=num<=len(lines) or lines[num-1]!=text or not text.strip():
                 raise ValueError('damaged search hit')
+    if a.cmd in ("search","locate"):
+        for key in dict.fromkeys(row[0] for row in rows[:a.limit]):
+            if eligible(key):
+                state = freshness(key, head(db,key)[1], retired)
+                if state != "matches":
+                    print("WARNING stored document live",state,"use store drift --json",file=stream)
     last=None
     for row in rows[:a.limit]:
         vals=list(map(str,row))
@@ -645,21 +835,28 @@ def fold(s):
     return s.casefold().replace('ё','е')
 def positive(value):
     n=int(value)
-    if n<1: raise argparse.ArgumentTypeError('positive number required')
+    if not 1 <= n < 2**63: raise argparse.ArgumentTypeError('positive signed 64-bit number required')
     return n
 
-def main():
+def main(scan=None):
     boundary['location'](ROOT)
     os.umask(0o077)
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest='cmd',required=True)
-    for cmd in ('status','verify','backup','record','import','search','read','delta','history','cards','locate','context'):
-        p=sub.add_parser(cmd)
+    for cmd in ('drift','reference','status','verify','backup','record','import','search','read','delta','history','cards','locate','context'):
+        p=sub.add_parser(cmd,allow_abbrev=False)
         if cmd in ('record','import'):p.add_argument('--author',required=True)
         if cmd=='import':
-            p.add_argument('--base',required=True,type=int)
-            p.add_argument('--file',required=True,nargs=2,action='append',metavar=('PATH','SHA256'))
-        if cmd=='verify':p.add_argument('--live',action='store_true')
+            p.add_argument('--base',type=int)
+            group=p.add_mutually_exclusive_group(required=True)
+            group.add_argument('--file',nargs=2,action='append',metavar=('PATH','SHA256'))
+            group.add_argument('--manifest',nargs=2,metavar=('PATH','SHA256'))
+        if cmd=='drift':p.add_argument('--json',action='store_true')
+        if cmd=='reference':
+            p.add_argument('kind',choices=['document','card','archive'])
+            p.add_argument('key')
+            p.add_argument('--version',type=positive)
+        if cmd in ('status','verify'):p.add_argument('--live',action='store_true')
         if cmd in ('read','history'):p.add_argument('key')
         if cmd=='read':
             p.add_argument('--version',type=positive)
@@ -674,7 +871,9 @@ def main():
             p.add_argument('--literal',action='store_true')
             p.add_argument('--path')
             p.add_argument('--full',action='store_true')
-        if cmd=='context':p.add_argument('branch')
+        if cmd=='context':
+            p.add_argument('branch')
+            p.add_argument('--no-handoff',action='store_true')
         if cmd=='cards':p.add_argument('branch',nargs='?')
         if cmd=='delta':p.add_argument('since',type=int)
         if cmd in ('search','history','delta','cards','locate'):
@@ -685,7 +884,15 @@ def main():
     private(HOME)
     if a.cmd in ('backup','verify'):private(ARCH)
     with closing(connect(DB,a.cmd in ('import','record'))) as db:
-        if a.cmd=='import':ingest(db,a.author,a.base,a.file)
+        if a.cmd=='drift' or (a.cmd in ('status','verify') and a.live):
+            return report_live(db,scan,a)
+        if a.cmd=='reference':return reference(db,a)
+        if a.cmd=='import':
+            if a.manifest:
+                if a.base is not None:parser.error("--manifest includes its own base")
+                return import_manifest(db,a.author,*a.manifest)
+            if a.base is None:parser.error("--file requires --base")
+            ingest(db,a.author,a.base,a.file)
         elif a.cmd=='record':record(db,a.author,json.load(sys.stdin,object_pairs_hook=unique_object))
         elif a.cmd=='verify':verify(db,a.live)
         elif a.cmd=='backup':backup(db)

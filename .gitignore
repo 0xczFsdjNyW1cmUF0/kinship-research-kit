@@ -53,6 +53,7 @@
 !/.github/workflows/check.yml
 !/tools/windows_fs.py
 !/tools/test_platforms.py
+!/tools/test_drift.py
 !/tools/print_ocr.py
 !/tools/test_print_ocr.py
 !/.gitattributes

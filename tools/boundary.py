@@ -128,7 +128,7 @@ def protect_output():
     sys.stderr=Terminal(sys.stderr)
 
 
-def workspace(root):
+def workspace(root, scan=None):
     """Refuse nested repositories as well as a workspace inside a repository."""
     location(root)
     if not root.exists():
@@ -143,13 +143,33 @@ def workspace(root):
                      for s in ("-wal","-shm","-journal"))
     device=root.stat().st_dev
     def fail(err):
-        raise err
+        if scan is None or not err.filename or not Path(err.filename).is_relative_to(root):
+            raise err
+        scan["issues"][Path(err.filename).relative_to(root).as_posix()] = "unreadable"
+
     for parent,dirs,files in os.walk(root,onerror=fail,followlinks=False):
         base=Path(parent)
+        if scan is not None:
+            current = base.lstat()
+            previous = scan["directories"].setdefault(base, current)
+            if not os.path.samestat(previous, current) or not stat.S_ISDIR(current.st_mode):
+                raise ValueError("directory replaced during scan")
+            scan["files"].update((base/name).relative_to(root).as_posix() for name in files)
+            if base != root/".research-store":
+                scan.setdefault("names", {})[base] = set(dirs + files)
         for name in (*dirs,*files):
             if windows:
-                windows["reject_reparse"]((base/name).lstat())
                 windows["check_key"](name)
+                try:
+                    windows["reject_reparse"]((base/name).lstat())
+                except ValueError:
+                    if scan is None or base/name in managed or base in managed:
+                        raise
+                    key = (base/name).relative_to(root).as_posix()
+                    scan["issues"][key] = "unsafe"
+                    scan["files"].discard(key)
+                    if name in dirs:
+                        dirs.remove(name)
             key=name.casefold()
             if key==".git":
                 raise ValueError("nested repository in private workspace")
@@ -157,8 +177,24 @@ def workspace(root):
                 raise ValueError("noncanonical managed filename")
             if base==root and key in expected and name!=expected[key]:
                 raise ValueError("noncanonical workspace directory")
-        for name in dirs:
+        for name in tuple(dirs):
             child=base/name
+            if scan is not None:
+                key = child.relative_to(root).as_posix()
+                try:
+                    info = child.lstat()
+                    if windows:
+                        windows["private"](child, directory=True)
+                    elif (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                          or info.st_mode & 0o077):
+                        raise ValueError("unsafe directory")
+                    scan["directories"][child] = info
+                except (ValueError, OSError) as exc:
+                    if child in managed:
+                        raise
+                    dirs.remove(name)
+                    scan["issues"][key] = "unsafe" if isinstance(exc, ValueError) else "unreadable"
+                    continue
             if not child.is_symlink() and child.stat().st_dev!=device:
                 raise ValueError("nested mount in private workspace")
 

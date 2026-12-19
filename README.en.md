@@ -2,7 +2,7 @@
 
 [Connect an AI agent](AGENT-SETUP.md) · [Русский](README.md) · [Agent contract](AGENTS.md) · [Security](SECURITY.md)
 
-Use [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research) for research methodology. Use this kit for local revisions, register validation and agent handoff. These commands target the beta.3 source tree.
+Use [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research) for research methodology. Use this kit for local revisions, register validation and agent handoff. These commands target the beta.4 development tree.
 
 ## Agent startup
 
@@ -75,6 +75,18 @@ Place `person-register.csv`, `relationship-register.csv`, `artifact-register.csv
 Exchange also covers `case-intake.yaml`, `research-state.md`, `final-report.md`, `photos/README.md`, `sources/index.csv`, `interview-note.md`, dated drafts such as `previous-draft-2026-01-01.md` and Markdown directly under `sources/` with letters, digits, underscores or hyphens in the stem. YAML is inert text. No external link is opened. Export omits database history, private KRK cards, arbitrary reports and originals. Retain the source and snapshot.
 
 `case audit` checks IDs, structure and references. It cannot establish kinship or source independence. Submit related edits in one `store import` with repeated `--file` options. Failure leaves the database unchanged. Correct or revert edited files before verifying again. For an older workspace restore a snapshot to a new location first and reconcile reviewed data before importing. Plain `init` retains the minimal KRK layout.
+
+## Check a stored revision in beta.4
+
+After selecting a workspace, run `store status --live`. Plain `store status` leaves disk freshness `unchecked`. For managed documents and registers, expect exit 0 for `clean`, 1 with `changes`, or 2 with `incomplete`. Stop on errors or partial output. Require successful `store verify --live` before claiming complete coverage and again at handoff.
+
+1. Capture `store drift --json` privately. It contains paths, check time, revision and scope. Exit 0 allows `changed`, `new` and `missing`. Exit 2 with `unsafe` or `unreadable` indicates incomplete coverage. Never change permissions to override a refusal.
+2. When a `manifest` object is available, review each change and SHA-256 with the author. Save just that object, removing unapproved entries from `files`. Create a new private UTF-8 file outside the workspace, repositories and sync folders (POSIX 0600 in 0700, private DACL on Windows). Pin the final bytes separately by SHA-256. Missing files and incomplete checks suppress the draft.
+3. The designated writer runs `store import --author editor --manifest ABS_PATH SHA256` in place of `--base` and `--file`. Reconcile conflicts manually and repeat verification. Never accept changes automatically.
+
+`read`, `search` and `locate` show stored revisions. Per-file warnings provide limited coverage. `read --raw` sends diagnostics to stderr. For a stale handoff, `store context BRANCH --no-handoff` returns only cards marked as incomplete context. This grants no authority to proceed.
+
+Check a pointer with `store reference document KEY [--version N]`, `store reference card @ID` or `store reference archive CODE`. JSON distinguishes the stored head (`current`), a past version (`historical`) and a `card`. Archive codes remain `unverified`. For `missing` (exit 1), try `store locate TEXT`. A resolved pointer cannot establish kinship.
 
 ## Work cycle
 
