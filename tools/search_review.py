@@ -105,6 +105,7 @@ def matches(db, plan, correcting=None):
         if result:
             state,reason,gaps = result
             rows.append(dict(key=key,version=vid,event=old["id"],decision=state,reason=reason,
+                             date=old["date"],timestamp=old.get("timestamp"),
                              result=old["result"],range=old["range"],reviewed=old["reviewed"],uncovered=gaps))
     return rows
 
@@ -217,7 +218,7 @@ def person(db,reg,term,brief):
             confirmed = event["link"] == "confirmed"
             linked |= confirmed
             target = report["searches"] if confirmed else report["unconfirmed"]
-            fields = ("id","resource","locator","period","range","reviewed","result","coverage","link",*SCOPE)
+            fields = ("id","date","timestamp","resource","locator","period","range","reviewed","result","coverage","link",*SCOPE)
             item = {k:event[k] for k in fields if k in event} if brief else event
             resource = next(r for r in card["resources"] if r["key"]==event["resource"])
             target.append(dict(key=key,version=v,collection=resource["collection"],**item))

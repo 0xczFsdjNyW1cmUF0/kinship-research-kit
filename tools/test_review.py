@@ -165,3 +165,32 @@ class Review(unittest.TestCase):
         self.assertFalse(any(b"Traceback" in p.stderr for p in completed))
         self.assertEqual(len(self.get("person","P1")["searches"]),1)
         self.assertEqual(self.check(10)["decision"],"repeat_not_found")
+
+    def test_timestamp(self):
+        old = int(self.write(self.card).split()[1])
+        self.assertNotIn("timestamp",self.get("person","P1","--brief")["searches"][0])
+        self.card["base"] = old
+        self.event["timestamp"] = "2026-01-02T00:01:02.321+05:45"
+        self.batch([self.card])
+        item = self.get("person","P1","--brief")["searches"][0]
+        self.assertEqual(item["timestamp"],self.event["timestamp"])
+        match = self.check(10)["matches"][0]
+        self.assertEqual(match["timestamp"],self.event["timestamp"])
+        self.copy(False)
+        self.assertEqual(self.get("person","P1")["searches"][0]["timestamp"],self.event["timestamp"])
+        previous = json.loads(self.cli("store","read","@sample-search","--version",str(old),"--raw"))
+        self.assertNotIn("timestamp",previous["searches"][0])
+        self.cli("store","verify","--live")
+
+    def test_invalid_timestamp(self):
+        rev = self.report()["revision"]
+        for value in (None,False,"2026-01-02T10:00:00","2026-01-02T10:00:00-00:00",
+                      "2026-01-02T10:00:00+01:60","2026-01-02T25:00:00Z",
+                      "2026-01-02T10:00:00+15:00","2026-01-01T22:00:00Z","sensitive-example"):
+            self.event["timestamp"] = value
+            self.batch([dict(self.card,id="first",searches=[],resources=[]),self.card],1,rev)
+            self.assertIn("line=2 code=invalid_timestamp",self.stderr)
+            self.assertNotIn("sensitive-example",self.stderr)
+        self.assertEqual(self.report()["revision"],rev)
+        self.event["timestamp"] = "2026-01-02T22:00:00Z"
+        self.write(self.card)

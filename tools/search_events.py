@@ -44,6 +44,19 @@ def identifier(value, unsafe):
     return value
 
 
+def validate_timestamp(value, date):
+    # Explicit local date and numeric offset. RFC 3339 -00:00 means unknown.
+    if (not isinstance(value,str) or not re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?"
+            r"(?:Z|[+-](?:(?:0[0-9]|1[0-3]):[0-5][0-9]|14:00))",value)
+            or value.endswith("-00:00") or value[:10] != date):
+        raise Invalid("invalid_timestamp")
+    try:
+        datetime.datetime.fromisoformat(value)
+    except ValueError:
+        raise Invalid("invalid_timestamp") from None
+
+
 def index_rows(data, check_quotes):
     """Only a recognized, unambiguous CSV contract can constrain a resource."""
     if not data:
@@ -122,7 +135,7 @@ class History:
             scope = set(event) & {"filters","resource_version","fonds","inventory"}
             for k in scope:
                 text(event[k],unsafe)
-            fields({k:v for k,v in event.items() if k not in scope}, "id people link resource locator query variants period range reviewed "
+            fields({k:v for k,v in event.items() if k not in scope and k != "timestamp"}, "id people link resource locator query variants period range reviewed "
                           "coverage date operator shift result evidence repeat_reason")
             eid = identifier(event["id"], unsafe)
             require(eid not in seen and self.events.setdefault(eid,owner) == owner, "event_conflict")
@@ -143,6 +156,8 @@ class History:
                 require(datetime.date.fromisoformat(date).isoformat() == date, "invalid_date")
             except ValueError:
                 raise Invalid("invalid_date") from None
+            if "timestamp" in event:
+                validate_timestamp(event["timestamp"], date)
             if event["repeat_reason"] is not None:
                 text(event["repeat_reason"], unsafe)
             coverage, result = event["coverage"], event["result"]

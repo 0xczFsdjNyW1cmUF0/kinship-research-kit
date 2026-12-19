@@ -16,7 +16,7 @@ FILES = {
 }
 
 POLICY = {
-    'AGENTS.md': '5f354040b2ecb2bd7e779da502ce7e33c821f7e3be1a0a276cfef618df37ffaa',
+    'AGENTS.md': 'd9275d59c81a80fa49ad2b1c13bac5081346276b26e21228271e6bd941dfbb30',
     'SECURITY.md': 'c75fccd4302823beb5f56cbef258d512c99449291d0494bb78cf989ea6c1ac2f',
     'AGENT-SETUP.md': '4afdc91f8a5db73a98890d8201ce6dc9cfaadd3ea0f20e4bfed1b7fbd4633653',
 }
@@ -106,19 +106,55 @@ def check(args):
         parser.error("this optional local policy format requires POSIX; stop if required")
     if opt.agent_policy:
         check_agent_policy(opt.agent_policy.absolute(), opt.restrictions, opt.restrictions_sha256)
+    total,_ = inspect_skills(opt.roots)
+    print("Skill set SHA-256",total)
+    if total!=opt.expected:
+        raise ValueError("review the four files and pin the trusted digest")
+    print("Local files match. No permission to start research or use the network.")
+
+
+def declared_version(raw):
+    """Report only a simple numeric version in the SKILL.md front matter."""
+    lines = raw.decode("utf-8-sig").splitlines()
+    if not lines or lines[0] != "---" or "---" not in lines[1:]:
+        return None
+    values = []
+    metadata = False
+    for line in lines[1:lines.index("---",1)]:
+        if line and not line[0].isspace():
+            metadata = line.rstrip() == "metadata:"
+        if line.lstrip().startswith("version:"):
+            if not (line.startswith("version: ") or (metadata and line.startswith("  version: "))):
+                return None
+            values.append(line.split(":",1)[1].strip())
+    if len(values) == 1:
+        match = re.fullmatch(r"""(["']?)([0-9]{1,8}\.[0-9]{1,8}\.[0-9]{1,8})\1""",values[0])
+        if match:
+            return match[2]
+    return None
+
+
+def inspect_skills(locations):
     for name,pin in POLICY.items():
         local=Path(__file__).resolve().parents[1]/name
         if local.is_symlink() or hashlib.sha256(local.read_bytes()).hexdigest()!=pin:
             raise ValueError("review changed toolkit policy")
     reference={}
-    roots={p.absolute() for p in opt.roots}
+    versions={}
+    roots={p.absolute() for p in locations}
+    if os.name == "nt":
+        local_path = runpy.run_path(str(Path(__file__).with_name("windows_fs.py")))["local_path"]
+        for root in roots:
+            local_path(root)
     if any(p!=p.resolve(strict=True) for p in roots):
         raise ValueError("use canonical installation roots")
-    for root in opt.roots:
+    for root in locations:
         if root.absolute()!=root.resolve(strict=True):
             raise ValueError("canonical skill root required")
         for key,markers in FILES.items():
             path=root.absolute()/key
+            if os.name == "nt":
+                local_path(path)
             # A package alias is allowed only to an explicitly supplied canonical installation.
             package=root.absolute()/Path(key).parts[0]
             target=package.resolve(strict=True)
@@ -147,10 +183,9 @@ def check(args):
             if any(m not in raw.decode() for m in markers):
                 raise ValueError("review skill policy: "+key)
             digest=hashlib.sha256(raw).hexdigest()
+            if path.name == "SKILL.md":
+                versions[package.name] = dict(version=declared_version(raw), sha256=digest)
             if reference.setdefault(key,digest)!=digest:
                 raise ValueError("different skill copies: "+key)
     total=hashlib.sha256("".join(k+" "+reference[k]+"\n" for k in sorted(reference)).encode()).hexdigest()
-    print("Skill set SHA-256",total)
-    if total!=opt.expected:
-        raise ValueError("review the four files and pin the trusted digest")
-    print("Local files match. No permission to start research or use the network.")
+    return total,versions

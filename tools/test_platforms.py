@@ -175,3 +175,77 @@ class Recovery(unittest.TestCase):
             self.assertIn(denied.exception.winerror, (5, 32))
             self.assertEqual(sha256(stream.read()).hexdigest(), digest)
         self.assertEqual(sha256(source.read_bytes()).hexdigest(), digest)
+
+
+class Versions(unittest.TestCase):
+    def versions(self,*args,ok=True):
+        proc = subprocess.run([sys.executable,"-IB","-X","utf8",CODE/"toolkit.py",
+                               "versions","--offline","--json",*args],
+                              capture_output=True,encoding="utf-8")
+        self.assertEqual(proc.returncode==0,ok,proc.stderr)
+        self.assertNotIn(str(Path.home()),proc.stdout+proc.stderr)
+        self.assertNotIn("sensitive-example",proc.stdout+proc.stderr)
+        return json.loads(proc.stdout)
+
+    def test_kit_only(self):
+        info = self.versions()
+        self.assertEqual(info["kit_version"],"0.1.0-beta.4")
+        self.assertEqual(info["remote_freshness"],"unknown")
+        self.assertEqual(info["trust"],"unchecked")
+        self.assertEqual(info["skills"],{})
+        self.assertFalse(info["network_authorized"])
+        self.assertRegex(info["payload_sha256"],"^[a-f0-9]{64}$")
+        self.assertIn("1.80.0",info["tested_case_formats"])
+        isolated = subprocess.run([sys.executable,"-IBS","-X","utf8",CODE/"toolkit.py",
+                                   "versions","--offline"],capture_output=True,check=True)
+        self.assertEqual(json.loads(isolated.stdout),info)
+
+    def test_skill_versions(self):
+        files = runpy.run_path(str(CODE/"tools/preflight.py"))["FILES"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            self.assertEqual(self.versions(root,ok=False)["trust"],"unavailable")
+            for key,markers in files.items():
+                dest = root/key
+                dest.parent.mkdir(parents=True,exist_ok=True)
+                version = 'metadata:\n  version: "1.80.0"\n' if key.startswith("ex-") else ""
+                dest.write_text("---\n"+markers[0]+"\n"+version+"---\n"+"\n".join(markers)+"\nversion: 9.9.9")
+            name = "ex-ussr-kinship-research"
+            result = self.versions(root)
+            self.assertEqual(result["skills"][name]["version"],"1.80.0")
+            self.assertIsNone(result["skills"]["genealogy-analyzer"]["version"])
+            pin = result["skill_set_sha256"]
+            self.assertEqual(self.versions(root,"--expected",pin)["trust"],"matched")
+            doc = root/name/"SKILL.md"
+            doc.write_text(doc.read_text().replace("1.80.0","1.81.0"))
+            changed = self.versions(root,"--expected",pin,ok=False)
+            self.assertEqual(changed["trust"],"mismatch")
+            self.assertFalse(changed["skills"][name]["tested_case_format"])
+            doc.write_text(doc.read_text().replace("1.81.0","sensitive-example"))
+            self.assertIsNone(self.versions(root)["skills"][name]["version"])
+            self.assertEqual(self.versions(root,"--expected",pin,root,ok=False)["trust"],"mismatch")
+            self.assertEqual(self.versions("--sensitive-example",ok=False)["problems"],["invalid_arguments"])
+            directory = root/name/"references"
+            target = root/"outside"
+            directory.rename(target)
+            if os.name == "nt":
+                import _winapi
+                _winapi.CreateJunction(str(target),str(directory))
+            else:
+                directory.symlink_to(target,target_is_directory=True)
+            self.assertEqual(self.versions(root,ok=False)["trust"],"unavailable")
+
+    def test_ambiguous_metadata(self):
+        parse = runpy.run_path(str(CODE/"tools/preflight.py"))["declared_version"]
+        for value in ("version:1.80.0", "version: 1.80.0\nmetadata:\n    version: 1.99.0",
+                      'version: "1.80.0"\nversion: "1.79.0"', "metadata:\n  version: 1.80.0-beta"):
+            self.assertIsNone(parse(("---\n"+value+"\n---\n").encode()))
+
+    def test_main_only(self):
+        workflow = (CODE/".github/workflows/check.yml").read_text()
+        self.assertIn("on:\n  push:\n    branches: [main]\nconcurrency:",workflow)
+        self.assertNotIn("pull_request:",workflow)
+        self.assertNotIn("verify-promotion",workflow)
+        self.assertNotIn("github.ref !=",workflow)
+        for os_name in ("macos-latest","ubuntu-latest","windows-latest"):
+            self.assertIn(os_name,workflow)

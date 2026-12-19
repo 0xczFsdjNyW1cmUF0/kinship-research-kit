@@ -27,7 +27,10 @@ sys.addaudithook(offline)
 os.umask(0o077)
 CODE = Path(__file__).resolve().parent
 TOOLS = CODE / "tools"
-boundary = {} if sys.argv[1:2] == ["doctor"] else runpy.run_path(str(TOOLS / "boundary.py"))
+KIT_VERSION = "0.1.0-beta.4"
+CASE_FORMATS = ("1.79.0", "1.80.0")
+RESEARCH_SKILL = "ex-ussr-kinship-research"
+boundary = {} if sys.argv[1:2] in (["doctor"], ["versions"]) else runpy.run_path(str(TOOLS / "boundary.py"))
 MARK = ".toolkit-v1"
 GUARD = ".research-ui-guard"
 
@@ -189,6 +192,60 @@ def pace(args):
     runpy.run_path(str(TOOLS / "sector_pace.py"), init_globals={"WORKSPACE": home}, run_name="__main__")
 
 
+class VersionParser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError("invalid_arguments")
+
+
+def versions(args):
+    """Local supply information only. No package discovery, updates or Git calls."""
+    parser = VersionParser(prog="versions",allow_abbrev=False)
+    parser.add_argument("--offline",action="store_true",help="offline is the only mode")
+    parser.add_argument("--json",action="store_true",help="JSON is the default output")
+    parser.add_argument("--expected")
+    parser.add_argument("roots",nargs="*",type=Path)
+    result = dict(schema=1,kit_version=KIT_VERSION,tested_case_formats=CASE_FORMATS,
+                  remote_freshness="unknown",network_authorized=False,skills={},
+                  trust="unchecked",problems=[])
+    try:
+        opt = parser.parse_intermixed_args(args)
+    except ValueError:
+        result["problems"].append("invalid_arguments")
+        print(json.dumps(result,sort_keys=True))
+        return 2
+    try:
+        payload = runpy.run_path(str(CODE/"release.py"))["collect"](CODE)
+        manifest = {key:hashlib.sha256(data).hexdigest() for key,data in payload.items()}
+        result["payload_sha256"] = hashlib.sha256(json.dumps(
+            manifest,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+    except (ValueError,OSError):
+        result["problems"].append("invalid_distribution")
+    if opt.roots:
+        try:
+            for root in opt.roots:
+                if not root.is_absolute():
+                    raise ValueError("absolute root required")
+            digest,skills = load("preflight",CODE).inspect_skills(opt.roots)
+        except SystemExit:
+            result.update(trust="unavailable")
+            result["problems"].append("missing_platform_controls")
+        except (ValueError,OSError,RuntimeError):
+            result.update(trust="unavailable")
+            result["problems"].append("skill_check_failed")
+        else:
+            declared = skills[RESEARCH_SKILL]["version"]
+            skills[RESEARCH_SKILL]["tested_case_format"] = None if declared is None else declared in CASE_FORMATS
+            result.update(skills=skills,skill_set_sha256=digest)
+            if opt.expected is not None:
+                result["trust"] = "matched" if digest == opt.expected else "mismatch"
+                if digest != opt.expected:
+                    result["problems"].append("skill_digest_mismatch")
+    elif opt.expected is not None:
+        result["problems"].append("missing_skill_root")
+    print(json.dumps(result,sort_keys=True))
+    return int(bool(result["problems"]))
+
+
 def doctor(args):
     """Report runtime capabilities without reading a private workspace."""
     parser = argparse.ArgumentParser(prog="doctor")
@@ -210,12 +267,12 @@ def doctor(args):
             db.execute("CREATE VIRTUAL TABLE probe USING fts5(body)")
     except sqlite3.Error:
         problems.append("fts5")
-    available = ["case", "init", "restore", "store", "index", "gedcom", "normalize-search", "preflight"]
+    available = ["case", "init", "restore", "store", "index", "gedcom", "normalize-search", "preflight", "versions"]
     if not windows:
         available += ["pace", "library", "transfer", "disk"]
     report = dict(schema=1, platform=sys.platform, python=sys.version.split()[0],
                   sqlite=sqlite3.sqlite_version, fts5="fts5" not in problems,
-                  case_format="ex-ussr-kinship-research@1.80.0", experimental=windows,
+                  kit_version=KIT_VERSION,case_format=RESEARCH_SKILL+"@"+CASE_FORMATS[-1], experimental=windows,
                   network_authorized=False, skill_reviewed=False, problems=problems,
                   self_test="not-run", ocr=load("print_ocr",CODE).probe())
     if options.self_test and not problems:
@@ -238,13 +295,13 @@ def main():
     location=parser.add_mutually_exclusive_group()
     location.add_argument("--workspace", type=checked_path)
     location.add_argument("--profile", type=checked_path)
-    parser.add_argument("command", choices=["doctor", "case", "init", "restore", "store", "index", "pace", "gedcom", "preflight", "transfer", "disk", "library", "normalize-search"])
+    parser.add_argument("command", choices=["doctor", "versions", "case", "init", "restore", "store", "index", "pace", "gedcom", "preflight", "transfer", "disk", "library", "normalize-search"])
     parser.add_argument("args", nargs=argparse.REMAINDER)
     a = parser.parse_args()
-    if a.command == "doctor":
+    if a.command in ("doctor","versions"):
         if a.workspace or a.profile:
-            parser.error("doctor does not use a workspace")
-        return doctor(a.args)
+            parser.error(a.command+" does not use a workspace")
+        return doctor(a.args) if a.command=="doctor" else versions(a.args)
     if os.name == "nt" and a.command in {"pace", "library", "transfer", "disk"}:
         print(json.dumps(dict(error="platform_unavailable",command=a.command,network_authorized=False)))
         return 2
