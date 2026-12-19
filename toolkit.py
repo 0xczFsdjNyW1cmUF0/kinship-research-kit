@@ -166,7 +166,6 @@ def restore(r, source, digest):
         r.verify(db, True)
     if retired:
         print("Database-only documents:",len(retired))
-    print("Restored database and tracked Markdown and registers. Restore external materials separately.")
 
 
 def manifest(r):
@@ -276,13 +275,22 @@ def main():
     if a.command in ("init", "restore"):
         if shutil.disk_usage(root.parent).free <= 3 * 1024**3:
             raise ValueError("insufficient free disk")
+        cards_v2 = a.args[-1:] == ["--cards-v2"]
+        if cards_v2:
+            a.args.pop()
         if a.command == "init" and not a.args:
             initialize(r)
         elif a.command == "restore" and len(a.args) == 2:
             restore(r, checked_path(a.args[0]), a.args[1])
         else:
-            parser.error("init takes no arguments, restore takes SNAPSHOT SHA256")
+            parser.error("init [--cards-v2] or restore SNAPSHOT SHA256 [--cards-v2]")
+        if cards_v2:
+            r.enable_search_cards()
         write_new(root / MARK, manifest(r))
+        if a.command == "restore":
+            print("Restored database and tracked Markdown and registers. Restore external materials separately.")
+        if cards_v2:
+            print("Card format 2 enabled. Requires a compatible writer.")
         return
     check_folder(root)
     if r.read(MARK, exact=True) != manifest(r):

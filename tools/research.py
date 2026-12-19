@@ -195,10 +195,31 @@ def verify(db,live=False):
     finally:
         db.rollback()
 
+events = runpy.run_path(str(Path(__file__).with_name("search_events.py")))
+FORMAT_VIEW = "CREATE VIEW card_format_v2 AS SELECT 2 AS version"
+
+
+def extended_format(db):
+    return db.execute("select type,sql from sqlite_master where name='card_format_v2'").fetchone() == ("view", FORMAT_VIEW)
+
+
+def enable_search_cards():
+    # Only called before installing the marker in a freshly created copy.
+    with closing(connect(DB, True)) as db, db:
+        db.execute("begin immediate")
+        validate_state(db, writing=True)
+        if not extended_format(db):
+            db.execute(FORMAT_VIEW)
+        schema_contract(db)
+        check_fts(db, writing=True)
+
+
 def schema_contract(db):
     query="select type,name,sql from sqlite_master where sql is not null and name!='archived_paths'"
     with closing(sqlite3.connect(':memory:')) as reference:
         reference.executescript(SCHEMA)
+        if extended_format(db):
+            reference.execute(FORMAT_VIEW)
         if set(reference.execute(query))!=set(db.execute(query)):
             raise ValueError('unexpected database schema or missing guards')
     extra=db.execute("select type,sql from sqlite_master where name='archived_paths'").fetchone()
@@ -224,7 +245,7 @@ def check_document_paths(db, additions=()):
             raise ValueError('document is also a directory '+known[key])
 
 
-def validate_state(db, *, writing=False):
+def validate_state(db, *, writing=False, history=None):
     schema_contract(db)
     if writing:
         for digest,body in db.execute("select digest,body from versions where kind='markdown'"):
@@ -266,10 +287,13 @@ def validate_state(db, *, writing=False):
         raise ValueError('incomplete archive register')
     validate_case(db)
     previous={}
+    history = history or events["History"]()
+    extended = extended_format(db)
     for vid,key,h,body,kind,branch in db.execute("select id,path,digest,body,kind,branch from versions where kind!='markdown' order by id"):
         if sha(body)!=h: raise ValueError('card digest mismatch')
         obj=json.loads(body,object_pairs_hook=unique_object)
-        validate_payload(obj)
+        validate_payload(obj, extended)
+        history.validate(db, obj, vid, UNSAFE_CARD, boundary)
         if (key,branch,kind,previous.get(key,0))!=('@'+obj['id'],obj['branch'],obj['kind'],obj['base']):
             raise ValueError('card metadata or ancestry mismatch')
         previous[key]=vid
@@ -478,32 +502,95 @@ UNSAFE_CARD=re.compile(
     r'|\b(?:aws_secret_access_key|aws_access_key_id|aws_session_token|authorization|client[\s_-]*secret|(?:(?:api|access|refresh)[\s_-]*)?token)(?:["\x27]?\s*[:=]|\s+\S+)'
     r'|-{5}BEGIN [^\n]*PRIVATE KEY-----',re.IGNORECASE)
 
-def validate_payload(payload):
+def validate_payload(payload, extended=False):
     if not isinstance(payload,dict): raise ValueError('invalid record')
     fields={'id','branch','kind','status','summary','source','next','base'}
-    if set(payload)!=fields or type(payload['base'])!=int or not all(isinstance(payload[k],str) and payload[k].strip() for k in fields-{'base'}):
+    extra = set()
+    if "schema" in payload:
+        if not extended:
+            raise ValueError("use init or restore with --cards-v2 on a new copy")
+        if type(payload["schema"]) is not int or payload["schema"] != 2:
+            raise ValueError("invalid card schema")
+        extra = {"schema","people","resources","searches"}
+    if set(payload)!=fields | extra or type(payload['base'])!=int or not all(isinstance(payload[k],str) and payload[k].strip() for k in fields-{'base'}):
         raise ValueError('required '+str(sorted(fields)))
     for field in fields-{'base'}:
         text=unicodedata.normalize('NFKC',payload[field])
-        if UNSAFE_CARD.search(text):
+        if extra:
+            try:
+                events["text"](payload[field], UNSAFE_CARD)
+            except events["Invalid"]:
+                raise ValueError('unsafe_content field='+field+' rule=no_urls_or_credentials') from None
+        elif UNSAFE_CARD.search(text):
             raise ValueError('unsafe_content field='+field+' rule=no_urls_or_credentials')
     if not re.fullmatch(r'[\w.-]+',payload['id']) or payload['kind'] not in ('check','hypothesis','finding','handoff','blocker'):
         raise ValueError('invalid id or kind')
     check_branch(payload['branch'])
 
 def record(db,author,payload):
+    write_cards(db, author, [payload])
+
+
+def write_cards(db, author, cards, expected=None, recheck=None):
     check_author(author)
-    validate_payload(payload)
-    key='@'+payload['id']
-    data=json.dumps(payload,ensure_ascii=False,indent=1,sort_keys=True).encode()
+    batch = expected is not None
+    history = events["History"]()
+    seen, records = set(), []
     with db:
-        db.execute('begin immediate')
-        validate_state(db,writing=True)
-        prior=head(db,key)
-        if (prior[0] if prior else 0)!=payload['base']: raise ValueError('record conflict')
-        vid=add(db,key,data,author,payload['kind'],payload['branch'])
+        db.execute("begin immediate")
+        validate_state(db, writing=True, history=history)
+        base = revision(db)
+        if batch and base != expected:
+            raise ValueError("revision_conflict")
+        extended = extended_format(db)
+        for line, payload in enumerate(cards, 1):
+            try:
+                validate_payload(payload, extended)
+                key = "@" + payload["id"]
+                if key in seen:
+                    raise events["Invalid"]("duplicate_card")
+                seen.add(key)
+                prior = head(db,key)
+                if (prior[0] if prior else 0) != payload["base"]:
+                    raise events["Invalid"]("record conflict")
+                history.validate(db, payload, base+1, UNSAFE_CARD, boundary)
+                data = json.dumps(payload,ensure_ascii=False,indent=1,sort_keys=True).encode()
+            except ValueError as exc:
+                if not batch:
+                    raise
+                code = str(exc).replace(" ", "_") if isinstance(exc, events["Invalid"]) else "invalid_card"
+                raise ValueError(f"line={line} code={code}") from None
+            vid = add(db,key,data,author,payload["kind"],payload["branch"])
+            records.append(dict(line=line,key=key,version=vid))
         check_fts(db,writing=True)
-    print(key,vid)
+        if recheck is not None:
+            recheck()
+            db.check_paths()
+    if batch:
+        print(json.dumps(dict(schema=1,base=base,revision=vid,records=records)))
+    else:
+        print(key,vid)
+
+
+def record_batch(db, author, expected, path, digest):
+    def checked():
+        return reviewed_input(path, digest, "batch")
+
+    raw = checked()
+    lines = raw.removeprefix(b"\xef\xbb\xbf").split(b"\n")
+    if not lines[-1]:
+        lines.pop()
+    if not lines:
+        raise ValueError("empty_batch")
+    cards = []
+    for line, data in enumerate(lines, 1):
+        try:
+            cards.append(json.loads(data.decode("utf-8"), object_pairs_hook=unique_object))
+        except (ValueError, RecursionError):
+            raise ValueError(f"line={line} code=invalid_json") from None
+    write_cards(db, author, cards, expected, checked)
+
+
 def backup(db):
     path=ARCH/('snapshot-'+now().replace(':','-')+'.sqlite')
     if db.in_transaction: raise ValueError('backup requires a committed snapshot')
@@ -621,21 +708,26 @@ def report_live(db, scan, args):
     return int(args.cmd == "status" and state != "clean")
 
 
-def import_manifest(db, author, path, digest):
+def reviewed_input(path, digest, label):
     path = Path(path)
     if (not path.is_absolute() or path.parent.resolve(strict=True) != path.parent
             or any(parent.samefile(ROOT) for parent in path.parents)):
-        raise ValueError("use an absolute manifest path outside the workspace")
+        raise ValueError(f"use an absolute {label} path outside the workspace")
     boundary["location"](path.parent)
     if boundary["windows"]:
         boundary["windows"]["private"](path.parent, directory=True)
     else:
         parent = path.parent.lstat()
         if parent.st_uid != os.getuid() or parent.st_mode & 0o077:
-            raise ValueError("private manifest directory required")
+            raise ValueError(f"private {label} directory required")
     raw = boundary["read_private"](path)
     if sha(raw) != digest:
-        raise ValueError("unapproved manifest digest")
+        raise ValueError(f"unapproved {label} digest")
+    return raw
+
+
+def import_manifest(db, author, path, digest):
+    raw = reviewed_input(path, digest, "manifest")
     plan = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
     if (not isinstance(plan, dict) or set(plan) != {"schema","workspace","base","files"}
             or type(plan["schema"]) is not int or plan["schema"] != 1
@@ -853,6 +945,9 @@ def main(scan=None):
     for cmd in ('drift','reference','status','verify','backup','record','import','search','read','delta','history','cards','locate','context'):
         p=sub.add_parser(cmd,allow_abbrev=False)
         if cmd in ('record','import'):p.add_argument('--author',required=True)
+        if cmd=="record":
+            p.add_argument("--jsonl", nargs=2, metavar=("PATH","SHA256"))
+            p.add_argument("--revision", type=int)
         if cmd=='import':
             p.add_argument('--base',type=int)
             group=p.add_mutually_exclusive_group(required=True)
@@ -900,7 +995,13 @@ def main(scan=None):
                 return import_manifest(db,a.author,*a.manifest)
             if a.base is None:parser.error("--file requires --base")
             ingest(db,a.author,a.base,a.file)
-        elif a.cmd=='record':record(db,a.author,json.load(sys.stdin,object_pairs_hook=unique_object))
+        elif a.cmd=="record":
+            if bool(a.jsonl) != (a.revision is not None):
+                parser.error("--jsonl and --revision must be used together")
+            if a.jsonl:
+                record_batch(db, a.author, a.revision, *a.jsonl)
+            else:
+                record(db,a.author,json.load(sys.stdin,object_pairs_hook=unique_object))
         elif a.cmd=='verify':verify(db,a.live)
         elif a.cmd=='backup':backup(db)
         else:output(db,a)

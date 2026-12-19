@@ -57,3 +57,6 @@
 !/tools/print_ocr.py
 !/tools/test_print_ocr.py
 !/.gitattributes
+!/examples/search-card.json
+!/tools/search_events.py
+!/tools/test_cards.py
