@@ -168,3 +168,64 @@ class Isolated(unittest.TestCase):
             card=dict(id='test',kind='check',branch='b',summary='test',source='local',status='open',next='test',base=0)
             with self.assertRaises(ValueError):g['record'](db,'a',card)
             self.assertEqual(before,snapshot())
+
+class BlockReview(unittest.TestCase):
+    setUp = Isolated.setUp
+    data = Isolated.data
+    op = Isolated.op
+
+    def test_block_review(self):
+        self.op("supervise",owner_approved=True)
+        self.op("begin",browser="browser-use",action="open")
+        self.op("block")
+        entry = json.loads(self.op("incidents"))["incidents"][0]
+        self.assertEqual(entry["source_class"],"unknown")
+        self.assertEqual(self.data()["mode"],"STOP")
+        self.op("end")
+        args = dict(incident=1,reason="captcha",source_class="public")
+        with self.assertRaises(ValueError):
+            self.op("review-block",**args)
+        self.op("review-block",owner_approved=True,**args)
+        self.assertTrue(self.data()["blocked"])
+        self.assertEqual(self.data()["incidents"][0]["reason"],"captcha")
+        with self.assertRaises(ValueError):
+            self.op("supervise",owner_approved=True)
+
+    def test_legacy_and_conflict(self):
+        self.state.write_text(json.dumps(dict(self.data(),blocked=True)))
+        self.assertTrue(json.loads(self.op("incidents"))["legacy_unknown"])
+        self.op("block")
+        self.op("block")
+        report = json.loads(self.op("incidents"))
+        self.assertEqual(len(report["incidents"]),2)
+        self.assertTrue(report["legacy_unknown"])
+        with self.assertRaises(ValueError):
+            self.op("review-block",incident=3,reason="captcha",source_class="unknown",owner_approved=True)
+
+    def test_incident_chronology(self):
+        self.op("supervise",owner_approved=True)
+        self.op("begin",browser="browser-use",action="open")
+        self.op("block")
+        self.op("block")
+        args = dict(incident=1,reason="channel_refusal",source_class="unknown",owner_approved=True)
+        with self.assertRaises(ValueError):
+            self.op("review-block",**args)
+        self.op("end")
+        self.op("review-block",**args)
+        previous = self.data()
+        self.assertEqual([x["action_id"] for x in previous["incidents"]],["action-1"]*2)
+        with self.assertRaises(ValueError):
+            self.op("review-block",**args)
+        with self.assertRaises(ValueError):
+            self.update(self.root,"incidents","agent",now=19)
+        self.assertEqual(self.data(),previous)
+        previous["incidents"][0]["review"].update(tool("sector_pace")["stamps"](10))
+        self.state.write_text(json.dumps(previous))
+        with self.assertRaises(ValueError):
+            self.op("incidents")
+
+    def test_incomplete_block(self):
+        self.state.write_text(json.dumps(dict(self.data(),incidents={})))
+        with self.assertRaisesRegex(ValueError,"STOP retained"):
+            self.op("block")
+        self.assertTrue(self.data()["blocked"])

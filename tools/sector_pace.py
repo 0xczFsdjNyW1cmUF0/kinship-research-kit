@@ -1,6 +1,7 @@
 """Offline interlock for supervised UI actions. No browser, URL, DNS or network access."""
 import argparse
 import contextlib
+import datetime
 import fcntl
 import json
 import math
@@ -18,12 +19,66 @@ MIN_GAP, WINDOW, MAX_ACTIONS = 15, 600, 20
 BROWSERS = ('browser-use', 'Safari')
 ACTIONS = ('open', 'search', 'next', 'document', 'download', 'other')
 
+REASONS = ("captcha","access_denied","rate_limit","provider_notice","channel_refusal","other")
+CLASSES = ("unknown","public","regional_archive","federal_archive","library","other")
+
+
+def stamps(clock):
+    utc = datetime.datetime.fromtimestamp(clock, datetime.timezone.utc)
+    return dict(utc=utc.isoformat(), local=utc.astimezone().isoformat())
+
+
+def incident_report(data, clock):
+    entries = data.get("incidents", [])
+    legacy = data.get("legacy_unknown", data["blocked"] and not entries)
+    if (type(legacy) is not bool or not isinstance(entries,list)
+            or bool(entries or legacy) != data["blocked"]):
+        raise ValueError("invalid block history")
+    previous = 0
+    actions = data["events"] + ([] if data["active"] is None else [data["active"]])
+    for number, item in enumerate(entries,1):
+        if (not isinstance(item,dict) or set(item) != {"id","utc","local","action_id","reason","source_class","review"}
+                or type(item["id"]) is not int or item["id"] != number
+                or item["source_class"] not in CLASSES
+                or item["action_id"] not in (None, f"action-{len(actions)}" if actions else None)
+                or item["reason"] not in (None,*REASONS)):
+            raise ValueError("invalid incident")
+        review = item["review"]
+        if review is None:
+            if item["reason"] is not None or item["source_class"] != "unknown":
+                raise ValueError("unreviewed details")
+        elif (not isinstance(review,dict) or set(review) != {"utc","local","decision"}
+              or review["decision"] != "retain_block" or item["reason"] is None):
+            raise ValueError("invalid review")
+        for record in (item,review):
+            if record is None:
+                continue
+            for key in ("utc","local"):
+                if not isinstance(record[key],str) or not re.fullmatch(
+                        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{6})?[+-][0-9]{2}:[0-9]{2}",record[key]):
+                    raise ValueError("invalid incident time")
+            if (not record["utc"].endswith("+00:00") or
+                    datetime.datetime.fromisoformat(record["utc"]) != datetime.datetime.fromisoformat(record["local"])):
+                raise ValueError("inconsistent incident time")
+        stamp = datetime.datetime.fromisoformat(item["utc"]).timestamp()
+        reviewed = datetime.datetime.fromisoformat(review["utc"]).timestamp() if review else stamp
+        if not previous <= stamp <= reviewed <= clock+0.000001:
+            raise ValueError("invalid incident chronology")
+        if item["action_id"]:
+            action = actions[-1]
+            if not action["start"]-0.000001 <= stamp <= action.get("end",clock)+0.000001:
+                raise ValueError("invalid incident action")
+        previous = stamp
+    return dict(schema=1, blocked=data["blocked"], incidents=entries, legacy_unknown=legacy)
+
+
 def validate_timeline(data, clock):
     def valid(t):
         return type(t) in (float, int) and 0 <= t <= clock and math.isfinite(t)
     if type(clock) not in (float, int) or not 0 <= clock < float("inf"):
         raise ValueError("Invalid clock")
-    if set(data)-{'session'}!={'mode','events','active','blocked'}:
+    incident_report(data, clock)
+    if set(data)-{'session','incidents','legacy_unknown'}!={'mode','events','active','blocked'}:
         raise ValueError('unexpected journal fields')
     if data['mode'] not in ('STOP','SUPERVISED'):
         raise ValueError('Invalid mode')
@@ -82,7 +137,7 @@ def check_regular(path,expected=None):
         raise ValueError('unsafe shared state')
     return info
 
-def update(folder, operation, actor, browser=None, action=None, now=None, *, owner_approved=False):
+def update(folder, operation, actor, browser=None, action=None, now=None, *, owner_approved=False, incident=None, reason=None, source_class=None):
     if not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', actor):
         raise ValueError('Use an anonymous actor ID')
     directory=folder.lstat()
@@ -92,11 +147,11 @@ def update(folder, operation, actor, browser=None, action=None, now=None, *, own
     try:
         if not os.path.samestat(directory,os.fstat(dir_fd)):
             raise ValueError('state directory changed')
-        return _locked_update(folder,operation,actor,browser,action,now,directory,dir_fd,owner_approved)
+        return _locked_update(folder,operation,actor,browser,action,now,directory,dir_fd,owner_approved,incident,reason,source_class)
     finally:
         os.close(dir_fd)
 
-def _locked_update(folder,operation,actor,browser,action,now,directory,dir_fd,owner_approved):
+def _locked_update(folder,operation,actor,browser,action,now,directory,dir_fd,owner_approved,incident,reason,source_class):
     lock_path=folder/'lock'
     with contextlib.suppress(FileNotFoundError):
         check_regular(lock_path)
@@ -135,8 +190,30 @@ def _locked_update(folder,operation,actor,browser,action,now,directory,dir_fd,ow
             validate_timeline(data,clock)
         if operation == 'status':
             return 'Mode %s blocked %s active %s' % (data['mode'], data['blocked'], bool(active))
+        if operation == "incidents":
+            return json.dumps(incident_report(data, clock),sort_keys=True)
         if operation == 'block':
-            data['blocked'] = True
+            data["mode"] = "STOP"
+            data.pop("session",None)
+            entries = data.setdefault("incidents",[])
+            data.setdefault("legacy_unknown",data["blocked"] and not entries)
+            data["blocked"] = True
+            if isinstance(entries,list):
+                number = len(entries)+1
+                entries.append(dict(id=number,action_id=f"action-{len(history)+1}" if active else None,reason=None,
+                                    source_class="unknown",review=None,**stamps(clock)))
+        elif operation == "review-block":
+            entries = data.get("incidents",[])
+            if (owner_approved is not True or not data["blocked"] or active is not None
+                    or data["mode"] != "STOP" or type(incident) is not int or not 1 <= incident <= len(entries)
+                    or reason not in REASONS or source_class not in CLASSES):
+                raise ValueError("idle STOP, owner decision and valid incident details required")
+            item = entries[incident-1]
+            if item["review"] is not None:
+                raise ValueError("incident already reviewed or clock changed")
+            item.update(reason=reason,source_class=source_class,
+                        review=dict(decision="retain_block",**stamps(clock)))
+            incident_report(data, clock)
         elif operation == 'stop':
             data['mode']='STOP'
             data.pop('session',None)
@@ -213,23 +290,40 @@ def _locked_update(folder,operation,actor,browser,action,now,directory,dir_fd,ow
                         if os.path.samestat(os.stat(candidate,dir_fd=dir_fd,follow_symlinks=False),os.fstat(tmp.fileno())):
                             os.unlink(candidate,dir_fd=dir_fd)
         publish(data,original)
+        os.fsync(dir_fd)
+        if operation == "block":
+            try:
+                validate_timeline(data,clock)
+            except (TypeError,KeyError,ValueError,OverflowError):
+                raise ValueError("STOP retained, incomplete incident history") from None
         return {'stop':'STOP. History and blocks retained.',
                 'supervise':'SUPERVISED. Owner presence required.',
                 'begin':'Reserved for one supervised action.',
                 'end':'Ended. No automatic continuation.',
+                'review-block':'Reviewed. STOP and block retained.',
                 'block':'Blocked pending manual review.'}[operation]
 
+class PrivateParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, "STOP. Invalid journal arguments.\n")
+
+
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=['status','begin','end','block','stop','supervise'])
+    parser = PrivateParser(description=__doc__,allow_abbrev=False)
+    parser.add_argument('operation', choices=['status','begin','end','block','stop','supervise','incidents','review-block'])
     parser.add_argument('actor', nargs='?', default='-')
     parser.add_argument('browser', nargs='?', choices=BROWSERS)
     parser.add_argument('action', nargs='?', choices=ACTIONS)
     parser.add_argument('--owner-approved',action='store_true')
+    parser.add_argument("--incident",type=int)
+    parser.add_argument("--reason",choices=REASONS)
+    parser.add_argument("--source-class",choices=CLASSES)
     args = parser.parse_args()
+    if args.operation != "review-block" and any(v is not None for v in (args.incident,args.reason,args.source_class)):
+        parser.error("details are only valid for review-block")
     if args.operation=='supervise' and (not args.owner_approved or args.actor=='-'):
         parser.error('Owner approval and ID required')
-    if args.owner_approved and args.operation!='supervise':
+    if args.owner_approved and args.operation not in ('supervise','review-block'):
         parser.error('Invalid option')
     if args.operation in ('begin','end') and args.actor == '-':
         parser.error('Unique session ID required')

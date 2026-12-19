@@ -215,7 +215,7 @@ def doctor(args):
         available += ["pace", "library", "transfer", "disk"]
     report = dict(schema=1, platform=sys.platform, python=sys.version.split()[0],
                   sqlite=sqlite3.sqlite_version, fts5="fts5" not in problems,
-                  case_format="ex-ussr-kinship-research@1.79.0", experimental=windows,
+                  case_format="ex-ussr-kinship-research@1.80.0", experimental=windows,
                   network_authorized=False, skill_reviewed=False, problems=problems,
                   self_test="not-run", ocr=load("print_ocr",CODE).probe())
     if options.self_test and not problems:

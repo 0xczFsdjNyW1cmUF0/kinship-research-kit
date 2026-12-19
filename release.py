@@ -24,7 +24,7 @@ tools/test_release.py tools/boundary.py tools/test_migration.py
 tools/test_transactions.py tools/test_storage.py tools/test_catalog.py tools/test_integrity.py
 tools/print_ocr.py tools/test_print_ocr.py
 tools/windows_fs.py tools/test_platforms.py
-tools/test_drift.py tools/test_cards.py tools/search_events.py examples/search-card.json
+tools/test_drift.py tools/test_cards.py tools/search_events.py tools/search_review.py tools/test_review.py examples/search-card.json
 tools/case_format.py tools/test_case.py tools/transfer.py tools/disk.py tools/library.py tools/test_features.py
 """.split()
 SENSITIVE = re.compile(

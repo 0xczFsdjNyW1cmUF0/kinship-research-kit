@@ -60,3 +60,5 @@
 !/examples/search-card.json
 !/tools/search_events.py
 !/tools/test_cards.py
+!/tools/search_review.py
+!/tools/test_review.py

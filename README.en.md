@@ -48,7 +48,7 @@ $env:KRK_TEST_TESSERACT = '1'
 & "$venv\Scripts\python.exe" -IB -X utf8 -m unittest discover -s tools -p test_print_ocr.py -v
 ```
 
-## Exchange with ex-ussr-kinship-research v1.79.0
+## Exchange with ex-ussr-kinship-research v1.80.0
 
 These commands are available since beta.2. The beta.1 download predates them. A KRK snapshot covers managed data only. Keep separate backups of scans, GEDCOM, photos, attachments and every excluded item.
 
@@ -97,6 +97,24 @@ Check a pointer with `store reference document KEY [--version N]`, `store refere
 - Define every used resource once per card. When stored `sources/index.csv` includes `key,name,aliases,collection,locator_format`, a known key must match its row (semicolon-separated aliases). Update descriptions through a reviewed index revision. The collection bound to a key stays fixed. The index is optional and never edited automatically. Distinct keys do not establish independence.
 
 One writer can submit either format with `store record --author writer --revision REV --jsonl ABS_PATH SHA256`. Prepare a new private file outside the workspace and Git under the manifest rules. Supply one UTF-8 JSON object per line, with unique object keys and card IDs. BOM and CRLF are accepted. Review the selected workspace, revision, each card's `base` and the SHA-256 of exact file bytes. Keep URLs and secrets out. A row error reports `line` and `code` and cancels the entire batch. After commit, JSON reports the final revision and acknowledgements in `records`. If interrupted, inspect revision and history before proceeding. Never replay a batch automatically.
+
+## Before a search
+
+With 1.80.0, record the fonds, inventory and reviewed range separately. Limit negative findings to the descriptions examined. Verify both years using dated pages in the same section. Separate birth from residence, arrival from continuous residence, and each witness's observation period. Compare both sides of census cards. Related sheets from one census can share one source. Preserve competing links and contradictions.
+
+1. After `store status --live`, run `store person ID --brief --json` or supply a quoted name. Omit `--brief` for details. Resolve ambiguous names by ID. Cards provide context. Only events with a confirmed participant appear under `searches`. Check `unconfirmed`, coverage gaps, references and the separate access journal.
+2. Before assigning work and again before access, run `store check-search --json` with one UTF-8 object on stdin. The example uses a fictional register. Include optional `fonds`, `inventory`, `filters` and `resource_version` in the plan and the recorded event when known.
+
+```json
+{"people":["P1"],"resource":"demo","locator":"Volume 1","query":"Иван","variants":["Ivan"],"period":"1900","range":"1-20","fonds":"1","inventory":"2","filters":"birth","resource_version":"v1"}
+```
+
+3. Exit 0 means no matching event, 10 an exact repeat with or without a find, 11 a candidate, overlap, unknown person or access limitation. Exit 2 indicates an invalid plan. Stop on errors. This check grants no authority and opens no sources. For simple numeric intervals, `uncovered` is relative to each prior event. Review complex ranges manually.
+4. For an exact repeat provide `repeat_reason` and a current prior card reference in `evidence`. Writes recheck inside the transaction. Preserve the event ID for a correction. Review reordered terms manually, including dates, numbers, negation and exact filters.
+5. Resume with `store delta REV --limit 50`, `store summary --since REV --json` and `store person ID`. The summary counts current research cards changed after REV. `store search "Иван Петров" --unordered --person P1 --json` matches all words on a confirmed event line. The default remains phrase search. `--literal` matches substrings folding е/ё. Pass `next_offset` to `--offset` on the same revision.
+6. `store person-backfill --dry-run --json` previews card history, register references and two separate logs. Names and internal references produce candidates. No automatic application, GEDCOM access or WORKLOG parsing. Cards marked `cancelled`, `withdrawn`, `superseded` or `retracted` remain in history.
+
+On a block, immediately run `pace block`. On POSIX, `pace incidents` shows history and unknown legacy details. End the active action following SECURITY.md. Only after a separate owner decision in STOP, use `pace review-block --incident 1 --source-class unknown --reason captcha --owner-approved` with verified values. The block stays in force. These operations remain unavailable on Windows.
 
 ## Work cycle
 

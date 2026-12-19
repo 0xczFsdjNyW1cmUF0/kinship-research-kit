@@ -118,7 +118,11 @@ class History:
                 resources.add(key)
         used, seen = set(), set()
         for event in sequence(card["searches"]):
-            fields(event, "id people link resource locator query variants period range reviewed "
+            require(isinstance(event,dict))
+            scope = set(event) & {"filters","resource_version","fonds","inventory"}
+            for k in scope:
+                text(event[k],unsafe)
+            fields({k:v for k,v in event.items() if k not in scope}, "id people link resource locator query variants period range reviewed "
                           "coverage date operator shift result evidence repeat_reason")
             eid = identifier(event["id"], unsafe)
             require(eid not in seen and self.events.setdefault(eid,owner) == owner, "event_conflict")

@@ -196,6 +196,7 @@ def verify(db,live=False):
         db.rollback()
 
 events = runpy.run_path(str(Path(__file__).with_name("search_events.py")))
+review = runpy.run_path(str(Path(__file__).with_name("search_review.py")))
 FORMAT_VIEW = "CREATE VIEW card_format_v2 AS SELECT 2 AS version"
 
 
@@ -554,11 +555,14 @@ def write_cards(db, author, cards, expected=None, recheck=None):
                 if (prior[0] if prior else 0) != payload["base"]:
                     raise events["Invalid"]("record conflict")
                 history.validate(db, payload, base+1, UNSAFE_CARD, boundary)
+                review["guard"](db, key, payload, events["Invalid"])
                 data = json.dumps(payload,ensure_ascii=False,indent=1,sort_keys=True).encode()
             except ValueError as exc:
                 if not batch:
                     raise
                 code = str(exc).replace(" ", "_") if isinstance(exc, events["Invalid"]) else "invalid_card"
+                if code.startswith("repeat_requires_reference_"):
+                    code = "repeat_requires_reference"
                 raise ValueError(f"line={line} code={code}") from None
             vid = add(db,key,data,author,payload["kind"],payload["branch"])
             records.append(dict(line=line,key=key,version=vid))
@@ -783,6 +787,92 @@ def freshness(key, digest, retired):
         return "unavailable"
 
 
+def projection(db,a):
+    db.execute("begin")
+    with contextlib.redirect_stdout(io.StringIO()):
+        verify_snapshot(db,False)
+    rev = revision(db)
+    reg = review["registers"](db,boundary,REGISTERS)
+    code = 0
+    if a.cmd == "check-search":
+        try:
+            plan = json.load(sys.stdin,object_pairs_hook=unique_object)
+            ids,result = review["check"](db,plan,events,UNSAFE_CARD,reg)
+        except (ValueError,RecursionError):
+            print(json.dumps(dict(schema=1,revision=rev,authorized=False,decision="invalid")))
+            return 2
+        if not result["restrictions"] and (not ids or not ids.issubset(review["persons"](reg))):
+            result["decision"] = "unknown_person"
+        decision = result["decision"]
+        code = 0 if decision=="new" else 10 if decision.startswith("repeat_") else 11
+    elif a.cmd == "person":
+        result = review["person"](db,reg,a.term,a.brief)
+    elif a.cmd == "summary":
+        if not 0 <= a.since <= rev:
+            raise ValueError("unknown revision")
+        result = review["summary"](db,a.since)
+    else:
+        result = review["backfill"](db,reg)
+    result.update(schema=1,revision=rev,scope="stored case only",live="unchecked",authorized=False)
+    if a.json:
+        print(json.dumps(result,sort_keys=True))
+    else:
+        print("revision",rev,"stored case only, live unchecked, no authorization")
+        for key,value in result.items():
+            if key not in ("schema","scope","revision","live","authorized"):
+                for item in (value if isinstance(value,list) else [value]):
+                    print(key,json.dumps(item,ensure_ascii=False))
+    return code
+
+
+def structured_search(db,a,rev,retired):
+    if a.limit >= 2**63-1 or a.offset >= 2**63:
+        raise ValueError("invalid range")
+    params = []
+    if a.unordered:
+        tokens = review["words"](a.term)
+        if not tokens:
+            raise ValueError("empty tokens")
+        db.create_function("contains_words",1,lambda s: int(tokens <= review["words"](s)))
+        condition = "contains_words(lines.body)"
+    elif a.literal:
+        db.create_function("fold",1,fold)
+        condition = "instr(fold(lines.body),?)"
+        params.append(fold(a.term))
+    else:
+        condition = "lines match ?"
+        params.append('"'+a.term.replace('"','""')+'"')
+    if a.path:
+        condition += " and v.path=?"
+        params.append(a.path)
+    if a.person is not None:
+        allowed = review["participant_lines"](db,a.person)
+        db.create_function("allowed_event",2,lambda vid,num: int((vid,num) in allowed))
+        condition += " and allowed_event(v.id,lines.num)"
+    rows = db.execute("""select v.path,v.id,lines.num,lines.body from lines
+        join current c on c.id=lines.vid join versions v on v.id=c.id where """+condition+
+        " order by v.id desc,lines.num limit ? offset ?",[*params,a.limit+1,a.offset]).fetchall()
+    results = []
+    checked = {}
+    for key,vid,num,text in rows[:a.limit]:
+        if vid not in checked:
+            body,digest = db.execute("select body,digest from versions where id=?",(vid,)).fetchone()
+            if sha(body)!=digest:
+                raise ValueError("damaged search source")
+            checked[vid] = freshness(key,digest,retired) if eligible(key) else "stored only"
+        results.append(dict(key=key,version=vid,line=num,text=text,live=checked[vid]))
+    more = a.offset+a.limit if len(rows)>a.limit else None
+    if a.json:
+        print(json.dumps(dict(schema=1,revision=rev,scope="current stored lines",rows=results,
+                              offset=a.offset,limit=a.limit,next_offset=more)))
+    else:
+        print("revision",rev,"stored snapshot, live unchecked")
+        for row in results:
+            print(row["key"],row["version"],row["line"],row["live"],row["text"])
+        if more:
+            print("INCOMPLETE next --offset",more)
+
+
 def output(db,a):
     db.execute('begin')
     retired = validate_state(db)
@@ -854,6 +944,10 @@ def output(db,a):
         terms=(a.term,*getattr(a,'also',()))
         if any(not t.strip() for t in terms):raise ValueError('empty term')
         check_fts(db)
+        if getattr(a,"person",None) is not None or any(getattr(a,k,False) for k in ("json","unordered")):
+            if len(terms)!=1:
+                raise ValueError("use a single query with structured search")
+            return structured_search(db,a,rev,retired)
         # Keep the entire batch private until every page has been verified.
         with io.StringIO() as pending:
             print('revision',rev,'offline leads only; stored snapshot, live unchecked',file=pending)
@@ -942,7 +1036,7 @@ def main(scan=None):
     os.umask(0o077)
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest='cmd',required=True)
-    for cmd in ('drift','reference','status','verify','backup','record','import','search','read','delta','history','cards','locate','context'):
+    for cmd in ('person','person-backfill','summary','check-search','drift','reference','status','verify','backup','record','import','search','read','delta','history','cards','locate','context'):
         p=sub.add_parser(cmd,allow_abbrev=False)
         if cmd in ('record','import'):p.add_argument('--author',required=True)
         if cmd=="record":
@@ -953,7 +1047,15 @@ def main(scan=None):
             group=p.add_mutually_exclusive_group(required=True)
             group.add_argument('--file',nargs=2,action='append',metavar=('PATH','SHA256'))
             group.add_argument('--manifest',nargs=2,metavar=('PATH','SHA256'))
-        if cmd=='drift':p.add_argument('--json',action='store_true')
+        if cmd in ("drift","person","person-backfill","summary","check-search","search"):
+            p.add_argument("--json",action="store_true")
+        if cmd=="person":
+            p.add_argument("term")
+            p.add_argument("--brief",action="store_true")
+        if cmd=="person-backfill":
+            p.add_argument("--dry-run",required=True,action="store_true")
+        if cmd=="summary":
+            p.add_argument("--since",type=int,default=0)
         if cmd=='reference':
             p.add_argument('kind',choices=['document','card','archive'])
             p.add_argument('key')
@@ -970,7 +1072,10 @@ def main(scan=None):
             p.add_argument('term')
             p.add_argument('--also',action='append',default=[],metavar='TERM',
                            help='repeat search on the same verified snapshot, in order')
-            p.add_argument('--literal',action='store_true')
+            matching = p.add_mutually_exclusive_group()
+            matching.add_argument('--literal',action='store_true')
+            matching.add_argument('--unordered',action='store_true')
+            p.add_argument("--person")
             p.add_argument('--path')
             p.add_argument('--full',action='store_true')
         if cmd=='context':
@@ -988,6 +1093,8 @@ def main(scan=None):
     with closing(connect(DB,a.cmd in ('import','record'))) as db:
         if a.cmd=='drift' or (a.cmd in ('status','verify') and a.live):
             return report_live(db,scan,a)
+        if a.cmd in ("person","person-backfill","summary","check-search"):
+            return projection(db,a)
         if a.cmd=='reference':return reference(db,a)
         if a.cmd=='import':
             if a.manifest:
