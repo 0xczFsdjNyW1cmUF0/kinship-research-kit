@@ -6,6 +6,8 @@ Kinship Research Kit (KRK) is a local-first toolkit for genealogy research with 
 
 [Download ZIP](https://github.com/0xczFsdjNyW1cmUF0/kinship-research-kit/releases) · [Try 1,000 files](#example-with-1000-files) · [Connect an agent](AGENT-SETUP.md) · [Русский](README.md)
 
+Across 50,000 synthetic documents, 14 searches took **18.63 seconds in two sessions versus 66.79 seconds in separate processes**. [When to use a session](#interactive-search).
+
 ## How much text reaches the agent?
 
 > Which transcripts mention Pyotr Testov (Пётр Тестов)? Show the lines and where they came from.
@@ -31,6 +33,31 @@ The [synthetic test](tools/benchmark.py) asks for eight mentions of two people a
 Each column includes the same 371-token response from the skill’s v1.80.0 `coverage_view.py`. The test then compares three ways to return the matching information. The skill allows either file-reading strategy. Plain matching lines cost the fewest tokens. Kit also reports the revision, document version, comparison with the file on disk and whether more results are available.
 
 We counted tool response text with `o200k_base`. Instructions, chat history, reasoning and model answers are excluded. The number of matches stays fixed, so the response size changes little as the collection grows. Index verification takes longer. [Reproduce the measurements](#reproduce-the-comparison).
+
+## Interactive search
+
+For **one question**, use `store search`. If you already know the queries, combine them with `--also`. When each answer suggests the next question, use **`store search-session`**. An agent can look up a surname, spot a spelling variant and check that variant in one transcript.
+
+| Documents | Standalone | First reply | Subsequent reply | 14 separate calls → 2 sessions of 7 |
+|---:|---:|---:|---:|---:|
+| 1,000 | 0.422 | 0.451 | 0.016 | 5.92 → 1.13 s |
+| 10,000 | 1.153 | 1.630 | 0.061 | 16.17 → 4.07 s |
+| 50,000 | 4.753 | 7.540 | 0.266 | 66.79 → 18.63 s |
+
+Medians in seconds on macOS, Python 3.13, SQLite 3.54.1. For each collection size we ran two rounds of seven queries including hits and misses, reversing the order of the two modes. We measured 14 standalone calls, two first responses and 12 follow-up responses. The last column shows total time for both rounds including process startup and shutdown. Matches, versions, references and file freshness flags agreed.
+
+**The first question costs more.** Kit makes an in-memory SQLite copy, verifies the index and record digests, then uses that copy in read-only mode. No disk transaction stays open between questions. Allow enough memory for the copy. Prefer standalone searches for frequently changing cases or limited memory.
+
+Check `doctor.search_session`, launch `ledger store search-session` and send one JSON object per line. These examples use the 1,000-file demo above while its temporary directory still exists.
+
+```jsonl
+{"term":"Пётр Тестов"}
+{"term":"учебной описи","path":"test0750.md","limit":3}
+```
+
+Wait for a reply before sending another question. For more results, pass `next_offset` as `offset` with the same filters. You can filter by `path` and `person` and choose either `literal` or `unordered`. Check `revision` and `scope`. Each `live` flag covers only the matching document. Changes to the database, profile or protected files can end the session with an error. Stop and review the cause. Close stdin and check the exit code when finished. Use `store verify --live` to check the full workspace.
+
+Run `python3 -IB -X utf8 tools/benchmark.py --session --sizes 1000 10000 50000` to reproduce the measurements. Times depend on hardware and document size. The speedup applies to repeated questions within one process.
 
 ## Why pair Kit with the skill?
 
@@ -103,7 +130,7 @@ PY
 
 ## How to limit the response size
 
-This branch supports batched JSON search and byte limits. Check `store search --help` for the options in your installed build.
+Check `store search --help` for the options in your installed build.
 
 - `store search "Пётр Тестов" --also "Мария Тестова" --json` verifies the index once for both queries at the same revision. Each entry in `pages` corresponds to a query in order. Follow each query’s own `next_offset` separately, checking the revision.
 - `store context sample --max-bytes 4096` caps the entire reply at 4 KiB including metadata. The same option works for `store person`, `store summary` and `store search --json`. The minimum is 256 bytes. Kit builds the full command response internally and limits the text sent to the agent.

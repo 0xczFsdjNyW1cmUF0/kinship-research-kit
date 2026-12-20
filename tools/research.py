@@ -897,6 +897,86 @@ def structured_search(db,a,rev,retired,*,batch=False):
             print("INCOMPLETE next --offset",more)
 
 
+def session_stamp(source):
+    # These detect changes, never authorize reading unverified database pages.
+    # data_version is comparable only on this same open, idle connection.
+    if source.in_transaction:
+        raise ValueError("unexpected transaction between queries")
+    version = source.execute("pragma data_version").fetchone()[0]
+    stamp = [version]
+    for path in (DB, Path(str(DB)+"-wal")):
+        try:
+            s = path.lstat()
+        except FileNotFoundError:
+            if path == DB:
+                raise
+            stamp.append(None)
+        else:
+            stamp.append((s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns))
+    source.check_paths()
+    return stamp
+
+
+def session_query(line):
+    try:
+        obj = json.loads(line,object_pairs_hook=unique_object)
+    except (ValueError,RecursionError):
+        raise ValueError("invalid session JSON") from None
+    fields = dict(term=None, path=None, person=None, literal=False, unordered=False, limit=8, offset=0)
+    if not isinstance(obj,dict) or obj.keys()-fields.keys():
+        raise ValueError("expected search fields only")
+    q = argparse.Namespace(**(fields | obj))
+    for field in ("term","path","person"):
+        if field not in obj:
+            continue
+        value = obj[field]
+        if not isinstance(value,str) or not value.strip() or "\0" in value:
+            raise ValueError("invalid search text")
+        value.encode("utf-8")
+    if (q.term is None or type(q.literal) is not bool or type(q.unordered) is not bool
+            or (q.literal and q.unordered) or type(q.limit) is not int or type(q.offset) is not int
+            or not 1 <= q.limit < 2**63-1 or not 0 <= q.offset < 2**63):
+        raise ValueError("invalid session query")
+    return q
+
+
+def search_session(source, recheck, requests):
+    """One verified, process-local copy. Never hold a disk read transaction while waiting."""
+    if recheck is None:
+        raise ValueError("workspace guard required")
+    with closing(sqlite3.connect(":memory:")) as copy:
+        initial = session_stamp(source)
+        source.execute("begin")
+        try:
+            schema_contract(source)
+            source.backup(copy)
+        finally:
+            source.rollback()
+        copy.execute("pragma trusted_schema=off")
+        copy.execute("pragma temp_store=memory")
+        schema_contract(copy)
+        native_fts(copy)
+        copy.rollback()
+        copy.execute("pragma query_only=on")
+        if copy.execute("pragma query_only").fetchone() != (1,):
+            raise ValueError("read-only snapshot unavailable")
+        copy.execute("begin")
+        retired = _validate_contents(copy)
+        check_rows(copy,verify_digests=True)
+        rev = revision(copy)
+        for line in requests:
+            q = session_query(line)
+            recheck()
+            if session_stamp(source) != initial:
+                raise ValueError("source changed; end search session")
+            page = structured_search(copy,q,rev,retired,batch=True)
+            recheck()
+            if session_stamp(source) != initial:
+                raise ValueError("source changed during search")
+            print(json.dumps(dict(schema=1,revision=rev,scope="verified memory snapshot",
+                                  **page)),flush=True)
+
+
 def output(db,a):
     if a.cmd == 'search':
         if not (1 <= a.limit < 2**63-1 and 0 <= a.offset < 2**63):
@@ -1105,11 +1185,12 @@ def context_page(text, rev, budget, cursor, partial):
     return page(lo)
 
 
-def main(scan=None):
+def main(scan=None, *, recheck=None):
     boundary['location'](ROOT)
     os.umask(0o077)
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest='cmd',required=True)
+    sub.add_parser("search-session",help="read JSON search requests, one per line, on one verified snapshot")
     for cmd in ('person','person-backfill','summary','check-search','drift','reference','status','verify','backup','record','import','search','read','delta','history','cards','locate','context'):
         p=sub.add_parser(cmd,allow_abbrev=False)
         if cmd in ("context","person","summary","search"):
@@ -1175,6 +1256,8 @@ def main(scan=None):
     private(HOME)
     if a.cmd in ('backup','verify'):private(ARCH)
     with closing(connect(DB,a.cmd in ('import','record'))) as db:
+        if a.cmd=="search-session":
+            return search_session(db,recheck,sys.stdin)
         if budget is not None:
             with contextlib.redirect_stdout(io.StringIO()) as pending:
                 if a.cmd in ("context","search"):

@@ -27,7 +27,7 @@ sys.addaudithook(offline)
 os.umask(0o077)
 CODE = Path(__file__).resolve().parent
 TOOLS = CODE / "tools"
-KIT_VERSION = "0.1.0-beta.4"
+KIT_VERSION = "0.1.0-beta.5"
 CASE_FORMATS = ("1.79.0", "1.80.0")
 RESEARCH_SKILL = "ex-ussr-kinship-research"
 boundary = {} if sys.argv[1:2] in (["doctor"], ["versions"]) else runpy.run_path(str(TOOLS / "boundary.py"))
@@ -286,6 +286,8 @@ def doctor(args):
                 report["self_test"] = "failed"
                 break
     report["commands"] = [] if problems else available
+    if "store" in report["commands"]:
+        report["search_session"] = "store search-session"
     print(json.dumps(report, sort_keys=True))
     return int(bool(problems))
 
@@ -350,7 +352,8 @@ def main():
             print("Card format 2 enabled. Requires a compatible writer.")
         return
     check_folder(root)
-    if r.read(MARK, exact=True) != manifest(r):
+    baseline = manifest(r)
+    if r.read(MARK, exact=True) != baseline:
         raise ValueError("baseline changed")
     if a.command == "normalize-search":
         data = r.read("legacy-search.csv", exact=True)
@@ -407,7 +410,15 @@ def main():
         return load("validate_gedcom", root).validate(data)
     sys.argv = [a.command, *a.args]
     if a.command == "store":
-        return r.main(scan)
+        def recheck():
+            if a.profile and profile(checked_path(str(a.profile))) != (root,pin):
+                raise ValueError("profile changed")
+            checked_path(str(root))
+            check_folder(root)
+            boundary["workspace"](root)
+            if r.read(MARK, exact=True) != baseline or manifest(r) != baseline:
+                raise ValueError("baseline changed")
+        return r.main(scan, recheck=recheck)
     else:
         return load("local_index", root).main()
 

@@ -46,7 +46,60 @@ def fixture(i, n):
     return key, ("\n".join(rows)+"\n").encode()
 
 
-def run(n, count, profile):
+def session_timing(cli, n):
+    """Compare equal CLI calls with a live pipe. Send the next question only after the reply."""
+    import statistics
+    queries = [*TERMS,"Вымышленный отсутствующий",*TERMS,"Вымышленный отсутствующий",TERMS[0]]
+    def standalone(term):
+        start = time.perf_counter()
+        raw = subprocess.check_output([*cli,"store","search",term,"--json"])
+        return raw, time.perf_counter()-start
+
+    def session():
+        opened = start = time.perf_counter()
+        replies = []
+        with subprocess.Popen([*cli,"store","search-session"],stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE) as proc:
+            try:
+                for term in queries:
+                    proc.stdin.write((json.dumps({"term":term})+"\n").encode())
+                    proc.stdin.flush()
+                    raw = proc.stdout.readline()
+                    if not raw:
+                        raise ValueError("missing session response")
+                    replies.append((raw,time.perf_counter()-start))
+                    start = time.perf_counter()
+            finally:
+                proc.stdin.close()
+            if proc.stdout.read() or proc.wait():
+                raise ValueError("session failed or produced extra output")
+        return replies, time.perf_counter()-opened
+
+    single, cold, warm, totals = [], [], [], []
+    for reverse in (False,True):
+        if reverse:
+            pages, elapsed = session()
+        separate = [standalone(t) for t in queries]
+        if not reverse:
+            pages, elapsed = session()
+        totals.append(elapsed)
+        for term,(plain,_),(response,_) in zip(queries,separate,pages):
+            expected, actual = json.loads(plain), json.loads(response)
+            if (actual.pop("scope") != "verified memory snapshot"
+                    or expected.pop("scope") != "current stored lines" or expected != actual
+                    or actual["next_offset"] is not None
+                    or len(actual["rows"]) != (4 if term in TERMS else 0)
+                    or any(row["live"]!="matches" or term not in row["text"] for row in actual["rows"])):
+                raise ValueError("session result mismatch")
+        single.extend(t for _,t in separate)
+        cold.append(pages[0][1])
+        warm.extend(t for _,t in pages[1:])
+    print(json.dumps(dict(documents=n, single_seconds=statistics.median(single),
+                          first_seconds=statistics.median(cold), next_seconds=statistics.median(warm),
+                          single_total=sum(single), session_total=sum(totals))),flush=True)
+
+
+def run(n, count, profile, session=False):
     cli = [sys.executable, "-IB", "-X", "utf8", KIT]
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp).resolve()
@@ -73,6 +126,8 @@ def run(n, count, profile):
         path.write_bytes(json.dumps(plan).encode())
         call("store","import","--author","benchmark","--manifest",path,digest(path.read_bytes()))
         del plan
+        if session:
+            return session_timing(cli+selector,n)
         # Both baselines inspect the same files locally. Only tool replies enter the token totals.
         full, lines, hits = [], [], [[] for _ in TERMS]
         for key in expected:
@@ -128,7 +183,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sizes", type=int, nargs="+", choices=(1000,10000,50000), default=[1000])
     parser.add_argument("--profile", action="store_true")
-    parser.add_argument("--tokens", action="store_true", help="read fixed synthetic skill output from stdin")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--tokens", action="store_true", help="read fixed synthetic skill output from stdin")
+    mode.add_argument("--session", action="store_true", help="time independent searches and interactive sessions")
     parser.add_argument("--log", action="store_true", help="emit the synthetic CSV only")
     a = parser.parse_args()
     if a.log:
@@ -139,7 +196,7 @@ def main():
         raise ValueError("doctor failed")
     count = token_counter() if a.tokens else None
     for n in a.sizes:
-        run(n,count,a.profile)
+        run(n,count,a.profile,a.session)
 
 
 if __name__ == "__main__":

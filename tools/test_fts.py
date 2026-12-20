@@ -9,6 +9,62 @@ r=fixture['r']
 class FTS(unittest.TestCase):
     setUp=fixture['Test'].setUp
 
+    def test_session_single_check_and_concurrent_commit(self):
+        requests=['{"term":"old"}\n','{"term":"absent"}\n']
+        out=io.StringIO()
+        def lines():
+            yield from requests
+            self.assertFalse(self.db.in_transaction)
+            with contextlib.closing(r.connect(r.DB,True)) as other,other:
+                other.execute("delete from lines")
+            self.assertEqual(r.revision(self.db),1)
+            yield requests[0]
+        original=r.structured_search
+        def inspect(copy,*args,**kw):
+            self.assertIsNot(copy,self.db)
+            self.assertEqual(copy.execute("pragma query_only").fetchone(),(1,))
+            return original(copy,*args,**kw)
+        with patch.object(r,"native_fts",wraps=r.native_fts) as native, \
+                patch.object(r,"check_rows",wraps=r.check_rows) as rows, \
+                patch.object(r,"structured_search",inspect),contextlib.redirect_stdout(out):
+            with self.assertRaisesRegex(ValueError,"source changed"):
+                r.search_session(self.db,lambda:None,lines())
+        native.assert_called_once()
+        rows.assert_called_once()
+        self.assertEqual(len(out.getvalue().splitlines()),2)
+        with self.assertRaisesRegex(ValueError,"FTS"):
+            r.search_session(self.db,lambda:None,requests)
+
+    def test_session_refuses_corrupt_index_or_changed_guard(self):
+        out=io.StringIO()
+        requests=['{"term":"old"}\n']
+        def changed():
+            raise ValueError("baseline changed")
+        with contextlib.redirect_stdout(out):
+            with self.assertRaisesRegex(ValueError,"baseline changed"):
+                r.search_session(self.db,changed,requests)
+            self.db.execute("update lines_docsize set sz=x'00'")
+            self.db.commit()
+            with self.assertRaises(sqlite3.DatabaseError):
+                r.search_session(self.db,lambda:None,requests)
+        self.assertFalse(out.getvalue())
+
+    def test_session_invalid_filters_do_not_broaden_query(self):
+        for field in ("person","path"):
+            for value in ("null",'""','" "',"false","[]"):
+                with self.assertRaises(ValueError):
+                    r.session_query('{"term":"old","'+field+'":'+value+'}')
+
+    def test_session_rechecks_before_output(self):
+        guards = iter([True,False])
+        def recheck():
+            if not next(guards):
+                raise ValueError("profile changed")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out),self.assertRaisesRegex(ValueError,"profile changed"):
+            r.search_session(self.db,recheck,['{"term":"old"}\n'])
+        self.assertFalse(out.getvalue())
+
     @unittest.skipUnless(sqlite3.threadsafety, "requires independent SQLite connections")
     def test_native_check_overlaps_path_validation_after_schema(self):
         import threading

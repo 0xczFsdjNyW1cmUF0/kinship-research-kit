@@ -106,6 +106,7 @@ jobs:
               discover = ("-m", "unittest", "discover", "-s", "tools", "-v", "-p")
               for name in ("test_platforms.py", "test_drift.py", "test_cards.py", "test_review.py", "test_case.py", "test_print_ocr.py"):
                   run(root, *discover, name)
+              run(root, *discover, "test_fts.py", "-k", "test_session")
               run(root, *discover, "test_release.py", "-k", "test_zip_host_metadata")
               run(root, *discover, "test_workspace.py", "-k", "test_agent_connection")
 

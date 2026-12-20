@@ -317,3 +317,22 @@ class Drift(unittest.TestCase):
         other = self.cli("store","context","other","--max-bytes","512",
                          "--cursor",next(iter(seen)),rc=1)
         self.assertEqual(other,"")
+
+    def test_verified_search_session(self):
+        key="file.md"
+        (self.work/key).write_bytes("Пётр\nПётр\nМария\n".encode())
+        self.cli(*self.manifest(self.report()))
+        queries=[dict(term="Пётр",limit=1),dict(term="Пётр",offset=1),dict(term="Мария"),
+                 dict(term="absent"),dict(term="петр",literal=True),dict(term="Мария",unordered=True)]
+        data="".join(json.dumps(q)+"\n" for q in queries)
+        results=self.cli("store","search-session",profile=True,data=data)
+        pages=list(map(json.loads,results.splitlines()))
+        self.assertEqual(len(pages),len(queries))
+        self.assertEqual(len({p["revision"] for p in pages}),1)
+        self.assertEqual([len(p["rows"]) for p in pages],[1,1,1,0,2,1])
+        self.assertEqual(pages[0]["next_offset"],1)
+        self.assertEqual(pages[1]["rows"][0]["line"],2)
+        self.assertTrue(all(p["scope"]=="verified memory snapshot" for p in pages))
+        self.assertEqual(self.cli("store","search-session",data='{"term":"a","term":"b"}\n',rc=1),"")
+        self.assertEqual(self.cli("store","search-session",data='{"term":"x","limit":true}\n',rc=1),"")
+        self.assertEqual(self.cli("store","search-session",data='{"term":"x","action":"record"}\n',rc=1),"")
