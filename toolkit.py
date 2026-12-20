@@ -309,12 +309,19 @@ def doctor(args):
                   kit_version=KIT_VERSION,case_format=RESEARCH_SKILL+"@"+CASE_FORMATS[-1], experimental=windows,
                   network_authorized=False, skill_reviewed=False, problems=problems,
                   self_test="not-run", ocr=load("print_ocr",CODE).probe())
+    skill = load("skill_changes",CODE).inspect(None,load("research",CODE),sys.modules[__name__])
+    report["skill_contract"] = {key:skill[key] for key in ("version","baseline","version_relation",
+        "required_revision","required_tag","mode","full_integration","next_action","update_required","agent_action") if key in skill}
     if options.self_test and not problems:
         report["self_test"] = "passed"
+        import tempfile
         for pattern, test in (("test_platforms.py", "test_core"), ("test_case.py", "test_roundtrip")):
-            proc = subprocess.run([sys.executable, "-IB", "-X", "utf8", "-m", "unittest",
-                                   "discover", "-s", "tools", "-p", pattern, "-k", test],
-                                  cwd=CODE, capture_output=True)
+            with tempfile.TemporaryDirectory() as home:
+                env = dict(os.environ, HOME=home, USERPROFILE=home)
+                env.pop("KRK_SKILL_ROOT",None)
+                proc = subprocess.run([sys.executable, "-IB", "-X", "utf8", "-m", "unittest",
+                                       "discover", "-s", "tools", "-p", pattern, "-k", test],
+                                      cwd=CODE, capture_output=True, env=env)
             if proc.returncode or b"Ran 1 test " not in proc.stderr:
                 problems.append(test)
                 report["self_test"] = "failed"
@@ -329,6 +336,7 @@ def doctor(args):
         report["catalog"] = 1
         report["catalog_capture"] = True
         report["project_open_argv"] = ["project","open","--json"]
+        report["optional_skills_argv"] = ["project","helpers","--json"]
         report["skill_update_check"] = ["project","compat","--json"]
         report["first_run"] = "start --json"
         report["first_run_argv"] = ["start","--json"]
@@ -384,14 +392,14 @@ def main():
         if a.command=="init":
             parser.error("an archive pin requires a matching snapshot")
         r.ARCHIVE_SIGNATURE=pin
-    if (a.command in ("start","sync-registers","skill-db","search-once")
+    if (a.command in ("init","start","sync-registers","skill-db","search-once")
             or a.command=="case" and a.args[:1] in (["import"],["export"])
             or a.command=="onboard" and any(k in a.args for k in ("--migrate","--start","--auto","--collect","--draft"))
             or a.command=="project" and a.args[:1]==["link"] and not any(k in a.args for k in ("--remove","--restore"))):
         compatibility = load("skill_changes",root).inspect(None,r,sys.modules[__name__])
         if compatibility["mode"] in ("review","disabled"):
             print(json.dumps(dict(schema=1,ready=False,network_authorized=False,
-                        developer_alert=compatibility["developer_alert"],next_action=compatibility["next_action"])))
+                        developer_alert=compatibility["developer_alert"],agent_action=compatibility.get("agent_action"),next_action=compatibility["next_action"])))
             return 2
     if a.command in ("project","research","start","onboard","sync-registers"):
         if pin and not os.path.lexists(root/MARK):

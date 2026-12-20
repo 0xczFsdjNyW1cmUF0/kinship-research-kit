@@ -12,6 +12,16 @@ After [environment checks](AGENT-SETUP.md), append these commands to `python3 -I
 4. Use `research prepare --json --claim C1` with the selected ID. Read each `--page N`. Require human review of uncertain scans. Pipe the search-once event into `research record --json --claim C1 --author writer --review HASH`. For multiple pages repeat `--seen PAGE_HASH` for each. Reconcile exported events with the skill log.
 5. Preview `project close --json`, then add `--revision N` for a backup and index refresh. Back up external materials separately. Add `--export NEW` for an export. Check closed and outstanding gaps. local_ready means local work is possible. It does not certify evidence.
 
+## Checks before migration
+
+Read `skill_contract` in `doctor --self-test`. Kit targets the reviewed 1.80.0 release. For older installations obtain consent, check a separate installation with `project compat --candidate PATH --json`, run required skill migrations on a case copy, verify registers and rebuild SQLite. Select it with `KRK_SKILL_ROOT` and recheck. If a newer release is incompatible, keep using the skill alone or consider a separate temporary 1.80.0 installation with explicit consent, a backup and a lossless round trip. `project compat --json --issue-out FILE` prepares a private draft. Publication requires permission.
+
+`project helpers --json` selects optional skills for GEDCOM, PDFs, workbooks and documents in the case. Use `--group` to select a case. The agent checks host availability with `--available`, explains the purpose and permissions of missing skills, verifies the source and installs through the host only with consent. Recheck availability afterwards. Declining does not block migration.
+
+After interruption run `project recover --into DEST --json` from the source. Preserve the previous destination. Resume with an independently saved receipt SHA-256 if a receipt exists. Otherwise review the plan for a new destination.
+
+For unresolved links run `project relink --investigate --brief --json` in the migrated case. Remove `--brief` and page with `--offset` or `--artifact ID --candidate-offset N`. Compare text and GEDCOM citations with originals. Send uncertain scans for human review. The command leaves links unchanged.
+
 ## Lost filenames and folders
 
 For a flat folder, `project open --json --into NEW` detects five CSV registers by headers and relationships. Kit proposes one consistent set when the choice is unambiguous. Review the plan and digest before writing and verify provenance afterwards. Original CSV and GEDCOM bytes are preserved.

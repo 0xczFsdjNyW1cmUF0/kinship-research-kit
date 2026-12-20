@@ -120,13 +120,66 @@ def inspect(root,r,app):
                   next_action={"standalone":"use_local_tools","compatible":"check_case",
                                "review":"review_changed_skill_before_exchange",
                                "disabled":"stop_integration_notify_owner"}[mode])
+    target = known["version"]
+    relation = "absent" if mode=="standalone" else "unknown"
+    if declared:
+        installed = tuple(map(int,declared.split(".")))
+        required = tuple(map(int,target.split(".")))
+        relation = "exact" if declared==target else "older" if installed<required else "newer" if installed>required else "different"
+    report.update(version_relation=relation,required_revision=known["revision"],
+                  required_tag="v"+target,update_required=relation=="older")
+    if relation in {"older","newer","absent"}:
+        report["agent_action"] = dict(
+            action={"older":"update_to_pinned_skill","newer":"review_newer_skill_contract",
+                    "absent":"install_pinned_skill_for_integration"}[relation],
+            version=target,revision=known["revision"],automatic_downgrade=False,
+            owner_consent_required=True,network_authorized=False,
+            before_kit=["preserve_original_installation_and_case","stage_exact_release_outside_workspace",
+                        "check_candidate_contract","review_skill_migrations_on_copy",
+                        "audit_registers_and_rebuild_skill_snapshot_if_used",
+                        "select_verified_installation_for_session","repeat_project_open"])
+        if relation=="older" and "installation" not in affected:
+            report["next_action"] = "update_to_pinned_skill_before_kit"
     if mode in ("disabled","review"):
         report["developer_alert"] = dict(urgent=mode=="disabled",code="KRK_SKILL_"+mode.upper(),
             kit=app.KIT_VERSION,skill=declared,baseline=known["version"],affected=sorted(affected),
             changed=len(changed),missing=len(missing),added=added,sent=False,
             issue_url="https://github.com/0xczFsdjNyW1cmUF0/kinship-research-kit/issues/new?template=compatibility.yml",
             requires_user_authorization=True)
+    if relation=="newer":
+        critical = mode=="disabled"
+        report["integration_paused"] = True
+        report["temporary_downgrade"] = dict(
+            offer="now" if critical else "if_incompatibility_confirmed",
+            choices=["continue_newer_skill_without_kit","use_pinned_skill_temporarily"],
+            target=target,revision=known["revision"],owner_consent_required=True,
+            automatic=False,replace_in_place=False,original_case_writable=False,
+            risks=["newer_fields_may_be_lost","newer_workflows_may_be_unavailable"],
+            checks=["preserve_current_installation","verify_independent_backup_including_materials",
+                    "verify_separate_pinned_installation","migrate_copy_only_if_lossless",
+                    "audit_and_compare_roundtrip","rebuild_skill_sqlite","recheck_kit_compatibility"],
+            return_when="updated_kit_accepts_original_skill_and_reconciled_case")
+        report["next_action"] = "stop_integration_notify_owner" if critical else "review_newer_skill_contract"
+        report["agent_action"] = dict(action="pause_kit_continue_skill",automatic_downgrade=False,
+            preserve_skill=True,network_authorized=False,diagnostics_available=True,
+            issue_required=critical,issue_after_reproduction=True,owner_consent_required=True,
+            next_steps=["preserve_case","review_affected_components","notify_owner",
+                        "prepare_sanitized_issue_if_incompatible","check_access_and_duplicates_before_filing"])
     return report
+
+
+def issue(report):
+    """Fixed fields only. Never interpolate workspace names, free text or logs."""
+    alert = report["developer_alert"]
+    return dict(repository="0xczFsdjNyW1cmUF0/kinship-research-kit",
+                title="[Compatibility] Kit {} and skill {} ({})".format(
+                    alert["kit"],alert["skill"],alert["code"]),
+                body="\n".join(["Expected skill: "+alert["baseline"],
+                    "Changed components: "+", ".join(alert["affected"]),
+                    "Changed / missing / added: {changed} / {missing} / {added}".format(**alert),
+                    "Kit integration paused. The skill installation was left unchanged.",
+                    "Before filing, add a reproducible example without any private data."]),
+                sent=False,requires_user_authorization=True,network_authorized=False)
 
 
 def main(args,r,app,recheck):
@@ -134,10 +187,23 @@ def main(args,r,app,recheck):
     p.add_argument("--json",required=True,action="store_true")
     p.add_argument("--skill-root")
     p.add_argument("--alert-out")
+    p.add_argument("--candidate")
+    p.add_argument("--issue-out")
     p.add_argument("--brief",action="store_true")
     a = p.parse_args(args)
     report = inspect(a.skill_root,r,app)
+    if a.candidate:
+        staged = inspect(a.candidate,r,app)
+        report["candidate"] = dict(version=staged["version"],mode=staged["mode"],
+            contract_matches=staged["full_integration"],active=False,
+            next_action="review_skill_migrations_on_copy" if staged["full_integration"] else "reject_candidate")
     recheck()
+    if a.issue_out:
+        if report["version_relation"]!="newer" or report["mode"] not in ("review","disabled"):
+            raise ValueError("no newer skill compatibility issue")
+        dest,_ = app.load("onboard",r.ROOT).checked_output(a.issue_out,r,app)
+        app.write_new(dest,json.dumps(issue(report),sort_keys=True).encode())
+        report["issue_draft_created"] = True
     if a.alert_out and "developer_alert" in report:
         dest,_ = app.load("onboard",r.ROOT).checked_output(a.alert_out,r,app)
         app.write_new(dest,json.dumps(report["developer_alert"],sort_keys=True).encode())
@@ -145,4 +211,4 @@ def main(args,r,app,recheck):
         for key in ("changed","missing","columns"):
             report[key] = len(report[key])
     print(json.dumps(report,sort_keys=True))
-    return 0 if report["full_integration"] else 2
+    return 0 if report["full_integration"] and (not a.candidate or staged["full_integration"]) else 2

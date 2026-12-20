@@ -194,7 +194,7 @@ def evaluate(row,hashes,index,details):
                       hints=[candidate(k) for k in sorted(reasons.keys()-matches-conflicts)])
 
 
-def inspect(r,app,offset=0,limit=0):
+def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0):
     _,existing,_ = app.load("register_sync",r.ROOT).discover(r,app)
     if not existing:
         raise ValueError("active workspace required")
@@ -227,8 +227,21 @@ def inspect(r,app,offset=0,limit=0):
             counts.update(artifacts=0,documents=len(hashes),redacted=catalog["redacted"],
                           foreign_cases=catalog["foreign_cases"])
             rows = []
+            queue = []
+            holds = set()
+            pending = list(r.review["scan_rows"](db)) if investigate else []
+            held_files = {x["file"] for x in pending if x["status"] in ("pending","unclear","stale")}
+            held_digests = {x["sha256"] for x in pending if x["file"] in held_files}
             for line,row in r.boundary["register_records"]("artifacts",files["artifact-register.csv"]):
-                state,item = evaluate(row,hashes,index,offset<=counts["artifacts"]<offset+limit)
+                state,item = evaluate(row,hashes,index,not investigate and offset<=counts["artifacts"]<offset+limit)
+                if investigate:
+                    aid = row["artifact_id"].strip()
+                    _,locations = resolve(row,index["paths"],hashes)
+                    paths = set(locations) | {row.get("local_path"),row.get("source_url_or_path")}
+                    if (paths & held_files or row.get("sha256","").strip().lower() in held_digests
+                            or any(hashes.get(k) in held_digests for k in paths)):
+                        holds.add(aid)
+                    queue.append((line,row,state))
                 counts[state] += 1
                 counts["artifacts"] += 1
                 if item is not None:
@@ -238,7 +251,15 @@ def inspect(r,app,offset=0,limit=0):
             result = dict(schema=1,revision=r.revision(db),counts=counts,read_only=True,
                           network_authorized=False,kinship_verified=False,coverage_complete=False,
                           next_action="review_candidates")
-            if limit:
+            if investigate:
+                result["review"] = app.load("link_review",r.ROOT).review(
+                    r,app,catalog,files,queue,holds,offset,limit,artifact,cursor)
+                result["next_action"] = "review_local_candidates"
+                with redirect_stdout(io.StringIO()):
+                    r.verify_snapshot(db,True)
+                if app.load("local_first",r.ROOT).inventory_snapshot(r,app)!=catalog:
+                    raise ValueError("inventory changed during review")
+            elif limit:
                 end = offset+limit
                 result.update(rows=rows,next_offset=end if end<counts["artifacts"] else None)
             return result
@@ -252,12 +273,19 @@ def main(args,r,app,recheck):
     parser = argparse.ArgumentParser(prog="project relink",allow_abbrev=False)
     parser.add_argument("--json",required=True,action="store_true")
     parser.add_argument("--brief",action="store_true")
+    parser.add_argument("--investigate",action="store_true")
+    parser.add_argument("--artifact")
+    parser.add_argument("--candidate-offset",type=int,default=0)
     parser.add_argument("--limit",type=int,default=20)
     parser.add_argument("--offset",type=int,default=0)
     a = parser.parse_args(args)
     if not 1<=a.limit<=100 or a.offset<0:
         raise ValueError("invalid relink page")
     recheck()
-    result = inspect(r,app,a.offset,0 if a.brief else a.limit)
+    if a.candidate_offset and (a.candidate_offset<0 or not a.artifact or a.brief):
+        parser.error("use a nonnegative candidate offset with one detailed artifact")
+    if a.artifact is not None and (not a.investigate or not a.artifact.strip() or a.offset):
+        parser.error("select an artifact with --investigate and no offset")
+    result = inspect(r,app,a.offset,0 if a.brief else a.limit,a.investigate,a.artifact,a.candidate_offset)
     recheck()
     print(json.dumps(result,sort_keys=True,separators=(",",":")))

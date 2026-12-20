@@ -21,6 +21,28 @@ Run python3 -IB -X utf8 toolkit.py doctor --self-test from trusted code.
 Require schema 1, passed self_test, no problems and advertised commands.
 Only within approved scope, use one external --workspace or --profile.
 Start with project open --json. Review the installed skill, revision, drift and blockers.
+Check doctor.skill_contract before any Kit initialization. Target the exact required_tag
+and required_revision, never latest. If older, obtain consent, preserve originals,
+stage the pinned skill externally, check project compat --candidate PATH --json,
+complete required skill migrations on a copy, verify registers and rebuild its SQLite.
+Select the checked installation via KRK_SKILL_ROOT and repeat project open.
+For newer releases check project compat --json. Never downgrade in place.
+If incompatible pause Kit. Offer continued use of the current skill alone or,
+with explicit informed consent, a temporary downgrade in a separate installation.
+Explain lost new features and possible field loss. Preserve originals and an
+independent backup. Test migration and round trip on a copy. Refuse lossy changes.
+Return to the original skill after Kit supports it and changes are reconciled.
+Prepare project compat --json --issue-out NEW_PRIVATE_FILE and notify the owner.
+File a confirmed incompatibility only after permission, access and duplicate checks.
+Run project helpers --json --available with the matching skills visible in this host.
+Only offer missing helpers relevant to this case. Explain purpose, trusted source,
+permissions and privacy. After explicit consent use the host skill-installer or
+plugin manager, verify availability and review before use. Never reinstall an
+existing helper or send case data. Respect refusals. Standalone storage is separate.
+For unresolved references use project relink --investigate --brief --json,
+then review all private pages without --brief. Compare the original and GEDCOM citations.
+Never accept a suggested identity or document automatically.
+For interrupted migration use project recover --into DEST --json from the source.
 Stop integration on compatibility alerts. Report critical changes to the owner.
 Keep research data private. For a public incompatibility report follow the
 trusted Kit AGENT-SETUP.md procedure only with the user's publishing authority.

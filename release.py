@@ -25,6 +25,10 @@ tools/project_flow.py
 tools/test_project_flow.py
 tools/agent_link.py
 tools/test_agent_link.py
+tools/migration_recovery.py
+tools/link_sources.py
+tools/link_review.py
+tools/helper_skills.py
 tools/relink.py
 tools/test_relink.py
 tools/skill_contract.json

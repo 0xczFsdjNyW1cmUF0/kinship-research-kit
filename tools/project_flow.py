@@ -11,10 +11,14 @@ from pathlib import Path
 
 def main(command,args,r,app,recheck):
     parser = argparse.ArgumentParser(prog=command,allow_abbrev=False)
-    actions = ("open","close","link","relink","compat","resume") if command=="project" else ("prepare","record")
+    actions = ("open","close","link","relink","compat","resume","recover","helpers") if command=="project" else ("prepare","record")
     parser.add_argument("action",choices=actions)
     parser.add_argument("args",nargs=argparse.REMAINDER)
     a = parser.parse_args(args)
+    if a.action=="helpers":
+        return app.load("helper_skills",r.ROOT).main(a.args,r,app,recheck)
+    if a.action=="recover":
+        return app.load("migration_recovery",r.ROOT).main(a.args,r,app,recheck)
     if a.action in ("link","relink","compat"):
         module = {"link":"agent_link","relink":"relink","compat":"skill_changes"}[a.action]
         return app.load(module,r.ROOT).main(a.args,r,app,recheck)
@@ -169,6 +173,8 @@ def lifecycle(action,args,r,app,recheck):
         return finish(state["next_action"],0 if state["ready"] else 2)
     if info["mode"] in ("disabled","review"):
         return finish(info["next_action"],2)
+    if action=="open":
+        report["optional_skills_argv"] = ["project","helpers","--json"]
     if action=="open" and (a.into or not os.path.lexists(r.ROOT/app.MARK)):
         if not a.into and (a.apply or a.catalog or a.snapshot or a.snapshot_dir):
             return finish("choose_new_destination",2)
@@ -183,6 +189,11 @@ def lifecycle(action,args,r,app,recheck):
                 raise ValueError("skill changed during migration")
         code,result = capture(app.load("intake",r.ROOT).main,options_in,r,app,guard)
         report.update(result)
+        if a.brief:
+            report.pop("optional_skills_argv",None)
+            report["optional_skills_after_full_preview"] = True
+        elif result.get("selected_group") is not None:
+            report["optional_skills_argv"].extend(["--group",result["selected_group"]])
         if result["next_action"]=="review_then_apply":
             report.pop("next_argv",None)
             report["append_argv"] = ["--apply",result["plan_sha256"]]
