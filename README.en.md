@@ -6,9 +6,7 @@
 
 Kinship Research Kit (KRK) is a local-first toolkit for genealogy research with AI agents. It helps you spend fewer tokens rereading transcripts, logs and reports. Searches run on your computer. An agent can follow a match to the surrounding lines, check the source or trace a correction through earlier versions.
 
-[Download ZIP](https://github.com/0xczFsdjNyW1cmUF0/kinship-research-kit/releases) · [Try 1,000 files](#example-with-1000-files) · [Connect an agent](AGENT-SETUP.md) · [Русский](README.md)
-
-On a full copy of a working collection, **the median follow-up took 351 ms instead of 565 ms**. [Choose a search mode](#interactive-search).
+[Try 1,000 files](#example-with-1000-files) · [Connect an agent](AGENT-SETUP.md) · [Русский](README.md) · [Choose a search mode](#interactive-search)
 
 ## How much text reaches the agent?
 

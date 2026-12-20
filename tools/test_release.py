@@ -20,6 +20,19 @@ class Release(unittest.TestCase):
         self.collect=release["collect"]
         self.assertEqual(len(self.collect(self.root)),len(release["FILES"]))
 
+    def test_readme_local_links(self):
+        import re
+        root = Path(__file__).resolve().parents[1]
+        for name in ("README.md", "README.en.md"):
+            doc = (root/name).read_text(encoding="utf-8")
+            links = re.findall(r"\]\(([^)]+)\)", doc)
+            for url in links:
+                if url.startswith("#"):
+                    self.assertIn(url[1:], [re.sub(r"[^\w -]", "", h.lower()).replace(" ", "-")
+                                            for h in re.findall(r"^#+ (.+)$", doc, re.M)])
+                elif not url.startswith("https://"):
+                    self.assertIn(url, release["FILES"])
+
     def test_zip_host_metadata(self):
         import zipfile
         from unittest.mock import patch
