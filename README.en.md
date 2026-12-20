@@ -42,22 +42,10 @@ We counted tool response text with `o200k_base`. Instructions, chat history, rea
 2. **Each answer suggests the next question.** Keep one `store search-session` open. Look up a surname, spot a spelling variant and check that variant in one transcript.
 3. **One lookup.** Use plain `store search`.
 
-### What got faster in beta.7
+### First reply in beta.8
 
-On macOS and Linux, Kit checks directories before each session query and again before returning the reply. Even unindexed files contribute to traversal time. In beta.7, Kit streams directory entries, keeps parent directories open and stops if it detects replacement or changes to directory entries during a check. It walks the tree afresh for every reply. The Windows algorithm is unchanged.
+For several known queries, use one `search --also` call. If each answer determines the next question, open a `search-session`. In beta.8 Kit can check the index and documents concurrently on one SQLite snapshot. First reply time depends on database size, SQLite build and load.
 
-We compared both versions on macOS using the same full copy of a real working folder. Restoring the database alone omits additional materials and changes the workload.
-
-| Mode | beta.6 | beta.7 |
-|---|---:|---:|
-| Seven planned queries in one `--also` batch | 4.03 s | 3.92 s |
-| Seven queries in one `search-session` | 9.99 s | **8.30 s** |
-| First reply in a session | 6.48 s | 6.11 s |
-| Follow-up reply in a session | 565 ms | **351 ms** |
-
-In this example, follow-up time fell by **38%** and total session time fell by **17%**. Batching remained fastest for known queries. The difference in batch times between versions was small.
-
-Medians cover three rounds in varying order, including 18 follow-ups per version. Session time includes startup and shutdown. We compared first pages of up to eight rows. Rows, order, versions, freshness flags and continuation offsets matched. Six queries had additional pages outside the timing.
 Kit verifies the contents of the initial ZIP when opening a session. For ZIPs up to 64 MiB, it keeps the SHA-256 digest of the verified bytes in memory and hashes the entire file before and after each search. This avoids repeated decompression. Larger ZIPs retain full content checks. During verification, Kit temporarily loads compressed ZIPs up to 64 MiB into memory.
 
 ### How document count affects search
@@ -74,7 +62,7 @@ Medians in seconds on macOS, Python 3.13, SQLite 3.54.1. For each collection siz
 
 **The first question costs more.** Kit creates and verifies a SQLite snapshot in memory before returning results. No disk transaction stays open between questions. Allow memory for the snapshot throughout the session.
 
-The development version checks the full-text index, documents, lines and digests on one snapshot. With thread support and SQLite’s `memdb` shared memory backend, checks run in parallel for databases up to 1,024 MiB. Otherwise Kit runs the same checks sequentially. A failed check stops the session.
+Kit beta.8 checks the full-text index, documents, lines and digests on one snapshot. With thread support and SQLite’s `memdb` shared memory backend, checks run in parallel for databases up to 1,024 MiB. Otherwise Kit runs the same checks sequentially. A failed check stops the session.
 
 In a local comparison of two development builds on macOS, peak resident memory fell from 635 to 324 MiB and the first reply took 4.52 s instead of 4.76 s. These are medians of three runs on a full workspace copy with a 251 MiB SQLite database. Earlier parallel checks required a second copy. Each agent keeps its own snapshot, so limit concurrent sessions when memory is tight and close finished sessions.
 

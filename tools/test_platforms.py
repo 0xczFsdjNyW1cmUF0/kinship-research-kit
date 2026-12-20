@@ -222,7 +222,7 @@ class Versions(unittest.TestCase):
 
     def test_kit_only(self):
         info = self.versions()
-        self.assertEqual(info["kit_version"],"0.1.0-beta.7")
+        self.assertEqual(info["kit_version"],"0.1.0-beta.8")
         self.assertEqual(info["remote_freshness"],"unknown")
         self.assertEqual(info["trust"],"unchecked")
         self.assertEqual(info["skills"],{})
