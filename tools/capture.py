@@ -89,12 +89,16 @@ def valid_event(item,allowed):
     return label in allowed
 
 
-def selected(pairs,r,app,gate,index):
+def selected(pairs,r,app,gate,index,*,allowed_trees=None):
     checked = {}
     trees = {}
     items = []
+    if allowed_trees is None:
+        allowed_trees = app.load("intake",r.ROOT).scope(r,app)["trees"]
     for name,key,item in entries(r,app,gate,index):
-        if (item["xref"],item["event"]) not in pairs:
+        if item["tree"] not in allowed_trees:
+            continue
+        if pairs is not None and (item["xref"],item["event"]) not in pairs:
             continue
         if key not in checked:
             data = r.read(key,exact=True)
@@ -132,6 +136,7 @@ def locked_capture(a,r,app,gate,index):
     raw = r.reviewed_input(a.plan,a.digest,"receipt",limit=65536)
     item = json.loads(raw.decode("utf-8-sig"),object_pairs_hook=r.unique_object)
     validate(item,r,gate,index)
+    require(item["tree"] in app.load("intake",r.ROOT).scope(r,app)["trees"])
     tree = r.read(item["tree"],exact=True)
     require(r.sha(tree)==item["tree_sha256"])
     require(valid_event(item,bindings(app,r,tree)))
@@ -169,6 +174,7 @@ def locked_capture(a,r,app,gate,index):
         app.write_new(temp/name,payload)
         if not existing:
             app.write_new(temp/filename,data)
+        require(item["tree"] in app.load("intake",r.ROOT).scope(r,app)["trees"])
         require(r.read(item["tree"],exact=True)==tree and
                 r.reviewed_input(a.plan,a.digest,"receipt",limit=65536)==raw and
                 r.reviewed_input(source,digest,"download",limit=LIMIT)==data)

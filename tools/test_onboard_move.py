@@ -49,7 +49,8 @@ class Move(unittest.TestCase):
             self.assertEqual(dest.read_bytes(),before[self.src/key])
             self.assertEqual(sha256(dest.read_bytes()).hexdigest(),row["sha256"])
         self.assertTrue((self.w/"page.jpg").is_file())
-        self.assertFalse(any(self.w.rglob("AGENTS.md")))
+        self.assertEqual(list(self.w.rglob("AGENTS.md")),[self.w/"AGENTS.md"])
+        self.assertIn("local-first",(self.w/"AGENTS.md").read_text())
         self.cli("store","verify","--live",profile=True)
         self.assertTrue(json.loads(self.cli("case","audit","--json"))["references_valid"])
         self.cli("gedcom","tree.ged")
@@ -252,7 +253,10 @@ class AtomicMove(unittest.TestCase):
             def derived(*args):
                 return {key:b"invalid"},[dict(destination=key,sha256=sha256(b"invalid").hexdigest())]
             def loader(name,root):
-                return SimpleNamespace(derived_notes=derived) if name=="onboard" else load(name,root)
+                module = load(name,root)
+                if name=="onboard":
+                    module.derived_notes = derived
+                return module
             with patch.object(self.app,"load",loader),self.assertRaises(ValueError):
                 self.run_move(lambda:self.report)
             self.assertFalse(self.w.exists())

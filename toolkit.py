@@ -1,6 +1,6 @@
 """Private offline research workspace. Run with python3 -IB toolkit.py."""
 import argparse
-from contextlib import closing
+from contextlib import closing, redirect_stderr
 from types import SimpleNamespace
 import hashlib
 import io
@@ -120,8 +120,11 @@ def templates(root, files):
 
 def initialize(r, files=None):
     fresh(r.ROOT)
+    importing = files is not None
     files = files or {}
     templates(r.ROOT, files)
+    if importing:
+        write_new(r.ROOT/"AGENTS.md", load("intake",r.ROOT).HANDOFF)
     for name, data in files.items():
         target = r.ROOT / ("registers" if name in r.case_format["TABLES"] else "") / name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -298,7 +301,7 @@ def doctor(args):
             db.execute("CREATE VIRTUAL TABLE probe USING fts5(body)")
     except sqlite3.Error:
         problems.append("fts5")
-    available = ["onboard", "sync-registers", "skill-db", "search-once", "case", "init", "restore", "store", "index", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "normalize-search", "preflight", "versions"]
+    available = ["start", "local-first", "onboard", "sync-registers", "skill-db", "search-once", "case", "init", "restore", "store", "index", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "normalize-search", "preflight", "versions"]
     if not windows:
         available += ["pace", "library", "transfer", "disk"]
     report = dict(schema=1, platform=sys.platform, python=sys.version.split()[0],
@@ -325,7 +328,11 @@ def doctor(args):
         report["dispatch"] = 1
         report["catalog"] = 1
         report["catalog_capture"] = True
-        report["first_run"] = "onboard --json"
+        report["first_run"] = "start --json"
+        report["first_run_argv"] = ["start","--json"]
+        report["isolated_migration_argv"] = ["start","--json","--into","NEW_DIRECTORY"]
+        report["private_summary"] = {"start":"--brief","local-first":"--brief"}
+        report["before_external_search"] = ["local-first","--claim","CLAIM_ID","--json"]
         report["case_columns"] = True
         report["import_preview"] = True
         report["evidence_reports"] = ["store claim", "store impact"]
@@ -338,7 +345,7 @@ def main():
     location=parser.add_mutually_exclusive_group()
     location.add_argument("--workspace", type=checked_path)
     location.add_argument("--profile", type=checked_path)
-    parser.add_argument("command", choices=["doctor", "versions", "onboard", "sync-registers", "skill-db", "search-once", "case", "init", "restore", "store", "index", "pace", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "preflight", "transfer", "disk", "library", "normalize-search"])
+    parser.add_argument("command", choices=["doctor", "versions", "start", "local-first", "onboard", "sync-registers", "skill-db", "search-once", "case", "init", "restore", "store", "index", "pace", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "preflight", "transfer", "disk", "library", "normalize-search"])
     parser.add_argument("args", nargs=argparse.REMAINDER)
     a = parser.parse_args()
     if a.command in ("doctor","versions"):
@@ -354,6 +361,13 @@ def main():
         return pace(a.args)
     if a.command == "preflight":
         return load("preflight", CODE).check(a.args)
+    if not (a.workspace or a.profile) and a.args in (["--help"],["-h"]) and a.command in ("start","local-first","case","onboard","sync-registers"):
+        app = sys.modules[__name__]
+        if a.command=="case":
+            return load("case_format",CODE).run(a.args,None,app)
+        if a.command=="local-first":
+            return load("local_first",CODE).main(a.args,None,app)
+        return load({"start":"intake","onboard":"onboard","sync-registers":"register_sync"}[a.command],CODE).main(a.args,None,app,None)
     if not (a.workspace or a.profile):
         parser.error("--workspace or --profile required")
     root,pin=profile(a.profile) if a.profile else (a.workspace,None)
@@ -368,14 +382,14 @@ def main():
         if a.command=="init":
             parser.error("an archive pin requires a matching snapshot")
         r.ARCHIVE_SIGNATURE=pin
-    if a.command in ("onboard","sync-registers"):
+    if a.command in ("start","onboard","sync-registers"):
         if pin and not os.path.lexists(root/MARK):
             parser.error("restore a pinned workspace before use")
         def check_source():
             if a.profile and profile(checked_path(str(a.profile))) != (root,pin):
                 raise ValueError("profile changed")
             check_folder(checked_path(str(root)))
-        return load("onboard" if a.command=="onboard" else "register_sync", root).main(a.args, r, sys.modules[__name__], check_source)
+        return load({"onboard":"onboard","start":"intake","sync-registers":"register_sync"}[a.command], root).main(a.args, r, sys.modules[__name__], check_source)
     if a.command == "case":
         if pin and a.args[:1] == ["import"]:
             parser.error("restore a pinned workspace before use")
@@ -470,8 +484,8 @@ def main():
     app = SimpleNamespace(load=load,version=KIT_VERSION,recheck=recheck,checked_path=checked_path,check_folder=check_folder,write_new=write_new)
     if a.command in ("skill-db","search-once"):
         return load(a.command.replace("-","_"),root).main(a.args,r,app,recheck)
-    extensions = {"scan-review":"scan_review","branch":"branch_plan","mcp":"local_mcp"}
-    if a.command in ("catalog","identity","materials","decisions","branch","scan-review","fact","duplicates","draft","mcp"):
+    extensions = {"local-first":"local_first","scan-review":"scan_review","branch":"branch_plan","mcp":"local_mcp"}
+    if a.command in ("local-first","catalog","identity","materials","decisions","branch","scan-review","fact","duplicates","draft","mcp"):
         return load(extensions.get(a.command,a.command),root).main(a.args,r,app)
     if a.command == "gedcom":
         if len(a.args) != 1 or Path(a.args[0]).suffix.lower() != ".ged":
@@ -495,9 +509,22 @@ if __name__ == "__main__":
             stream.reconfigure(encoding="utf-8")
     if boundary:
         boundary["protect_output"]()
+    private_summary = "--brief" in sys.argv and any(cmd in sys.argv for cmd in ("start","local-first"))
     try:
+        if private_summary:
+            try:
+                with redirect_stderr(io.StringIO()):
+                    result = main()
+            except SystemExit as error:
+                if error.code:
+                    print(json.dumps(dict(schema=1,ready=False,error="check_arguments_or_workspace")))
+                raise SystemExit(error.code if isinstance(error.code,int) else 1) from None
+            sys.exit(result)
         sys.exit(main())
     except MemoryError:
         sys.exit("STOP: insufficient memory")
     except (OSError, sqlite3.Error, ValueError, zipfile.BadZipFile, KeyError, TypeError) as error:
+        if private_summary:
+            print(json.dumps(dict(schema=1,ready=False,error="check_private_inputs_and_permissions")))
+            sys.exit(1)
         sys.exit("STOP: " + str(error))

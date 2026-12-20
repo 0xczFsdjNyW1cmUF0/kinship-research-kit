@@ -133,6 +133,21 @@ class Review(unittest.TestCase):
         self.cli(*verify,rc=1)
         self.assertEqual(json.loads(self.cli(*args,*opts))["space"]["reserved_mib"],0)
 
+    def test_dispatch_foreign_case(self):
+        import shutil
+        plan = self.dispatch_plan()
+        other = self.work/"other"
+        shutil.copytree(self.work/"registers",other/"registers")
+        (other/"I1.jpg").write_bytes(b"other scan")
+        shutil.copyfile(self.work/"tree.ged",other/"tree.ged")
+        report = json.loads(self.cli(*self.dispatch_args(plan),"--page-size","100"))
+        self.assertNotIn("other/I1.jpg",json.dumps(report))
+        plan["media"].append("other/I1.jpg")
+        self.cli(*self.dispatch_args(plan),rc=1)
+        plan["media"].pop()
+        plan["tree"]["path"] = "other/tree.ged"
+        self.cli(*self.dispatch_args(plan),rc=1)
+
     def test_before_assignment(self):
         plan = self.dispatch_plan()
         args = self.dispatch_args(plan)
@@ -144,6 +159,8 @@ class Review(unittest.TestCase):
         self.assertEqual(len(report["media"]["groups"]),1)
         self.assertIn("images/I1-screen.png",json.dumps(report["media"]))
         self.assertIn("C1",report["claim_ids"])
+        self.assertEqual(report["claims"][0]["support"],{"absent":1})
+        self.assertIn("local_inventory_sha256",report["media"])
         self.assertEqual(self.report()["revision"],report["revision"])
         self.cli(*args,"--reserve","one","--review",report["review_sha256"],rc=1)
         (self.work/"images"/"record.png").write_bytes(b"changed")
@@ -475,8 +492,17 @@ class Review(unittest.TestCase):
         item["locator"]="https://example.invalid"
         capture(1)
         item["locator"]="Book 1 p25"
+        import shutil
+        other = self.work/"other"
+        shutil.copytree(self.work/"registers",other/"registers")
+        shutil.copyfile(self.work/"tree.ged",other/"tree.ged")
+        item["tree"]="other/tree.ged"
+        capture(1)
+        item["tree"]=spec["path"]
         first=json.loads(capture())
         self.assertEqual(first["state"],"saved")
+        local = json.loads(self.cli("local-first","--claim","C1","--json"))
+        self.assertEqual(local["inventory_count"],4)
         self.assertEqual(json.loads(capture())["state"],"existing")
         item["artifact"]="A-0002"
         second=json.loads(capture())

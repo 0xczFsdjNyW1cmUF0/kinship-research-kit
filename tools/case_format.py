@@ -216,7 +216,7 @@ def publish(stage, target):
         os.close(fd)
 
 
-def readiness(opt, db, r):
+def readiness(opt, db, r, app):
     """Report separate register groups. Only the verified store is active."""
     scan = dict(files=set(), issues={}, directories={})
     r.boundary["workspace"](r.ROOT, scan)
@@ -271,11 +271,18 @@ def readiness(opt, db, r):
     if ready:
         with redirect_stdout(io.StringIO()):
             r.verify_snapshot(db, True)
+    registers_ready = ready
+    cards = r.extended_format(db)
+    if ready and cards:
+        app.load("search_once",r.ROOT).project(db,r,stored(db))
+    ready = ready and cards
     action = "case_audit" if ready else "backup_then_inspect_one_case"
+    if registers_ready and not cards:
+        action = "backup_then_restore_cards_v2"
     if live["state"] != "clean":
         action = "review_store_drift"
     history = dict(db.execute("select kind,count(*) from versions group by kind"))
-    print(json.dumps(dict(schema=1, revision=r.revision(db), ready=ready, groups=results,
+    print(json.dumps(dict(schema=1, revision=r.revision(db), ready=ready, registers_ready=registers_ready, cards_v2=cards, groups=results,
                           discovery_requested=opt.discover, discovery_issues=len(issues),
                           versions=history, kinship_verified=False,
                           live_state=live["state"], drift=live["counts"], next_action=action,
@@ -284,7 +291,7 @@ def readiness(opt, db, r):
         raise SystemExit(2)
 
 
-def run(args, r, app, *, cards_v2=False):
+def run(args, r, app, *, cards_v2=True):
     parser = argparse.ArgumentParser(prog="case")
     sub = parser.add_subparsers(dest="action", required=True)
     for cmd in ("inspect", "import", "export"):
@@ -312,7 +319,7 @@ def run(args, r, app, *, cards_v2=False):
             raise ValueError("baseline changed")
         with closing(r.connect(r.DB)) as db:
             if opt.action == "readiness":
-                return readiness(opt, db, r)
+                return readiness(opt, db, r, app)
             db.execute("begin")
             with redirect_stdout(io.StringIO()):
                 r.verify_snapshot(db, True)
@@ -337,7 +344,7 @@ def run(args, r, app, *, cards_v2=False):
             if opt.json:
                 print(json.dumps(dict(schema=1, sha256=digest, rows=counts, excluded=excluded,
                                       columns=column_report(files,boundary),importable=True,
-                                      scope="recognized_files_only",review_exclusions=bool(excluded),
+                                      scope="recognized_files_only", first_run_argv=["start","--json","--into","NEW_DIRECTORY"],review_exclusions=bool(excluded),
                                       included={key:r.sha(data) for key,data in files.items()}),
                                  sort_keys=True))
                 return

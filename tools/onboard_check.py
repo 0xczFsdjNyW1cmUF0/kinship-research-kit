@@ -131,7 +131,7 @@ def check(r,app,receipt_path,digest,destination):
     require(target.workspace_id()==receipt["destination_id"],"wrong migration destination")
     options = SimpleNamespace(register_set=receipt.get("selected_set"),group=receipt.get("selected_group"),tree=receipt.get("selected_tree"))
     try:
-        fresh = onboard.inventory(r,app,options)
+        fresh = onboard.inventory(r,app,options,isolate=receipt.get("isolated_case") is True)
     except ValueError as exc:
         if str(exc) not in {"unknown register group or invalid tree","unknown register set"}:
             raise
@@ -203,6 +203,12 @@ def check(r,app,receipt_path,digest,destination):
     generated = {"WORKLOG.md","RESEARCH-PLAN.md","CHECKPOINT-DETAILS.md",
                  "registers/search-register.csv","registers/claims-register.csv",
                  "registers/artifact-register.csv","registers/search-log.csv"}
+    if "handoff_sha256" in receipt:
+        generated.add("AGENTS.md")
+        try:
+            require(target.sha(target.read("AGENTS.md",exact=True))==receipt["handoff_sha256"])
+        except (ValueError,OSError):
+            destination_changes.append(dict(path="AGENTS.md",state="changed" if "AGENTS.md" in scan["files"] else "missing"))
     derived = receipt.get("derived",[])
     text_coverage = "partial" if any(item["status"]!="ok" for item in derived) else (
         "complete" if derived else "not_assessed")

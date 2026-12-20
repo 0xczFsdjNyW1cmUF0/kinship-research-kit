@@ -18,6 +18,12 @@ FILES = """
 examples/benchmark.json examples/research-benchmark.md examples/card.json examples/sample.txt release.py toolkit.py
 tools/skill_db.py
 tools/test_skill_db.py
+tools/case_choice.py
+tools/test_case_choice.py
+tools/intake.py
+tools/test_intake.py
+tools/local_first.py
+tools/test_local_first.py
 tools/register_sync.py
 tools/test_register_sync.py
 tools/search_once.py

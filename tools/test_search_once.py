@@ -31,6 +31,13 @@ class SearchOnce(unittest.TestCase):
         if not rc:
             return json.loads(out)
 
+    def test_no_isolation_with_pending_export(self):
+        self.rev = self.run_once()["revision"]
+        target = self.home/"isolated"
+        self.cli("start","--json","--into",target,rc=1)
+        self.assertIn("export pending search events",self.stderr)
+        self.assertFalse(target.exists())
+
     def test_roundtrip(self):
         raw = self.path.read_bytes()
         base = self.rev

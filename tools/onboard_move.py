@@ -266,11 +266,18 @@ def migrate(r,app,report,destination,review_sha256,rescan,*,review=None):
         unresolved = check_links(app,new,copied,complete,verified)
         result = receipt(report,review_sha256,copied,excluded,complete,revision,index_revision,
                          unindexed,unresolved)
+        if "isolation" in report:
+            result["isolated_case"] = True
+            result["isolation"] = report["isolation"]
+            if any(k!=report["selected_tree"] for k in report["isolation"]["tree_inventory"]):
+                result["pending"] = True
+                result["pending_reasons"].append("review_unassigned_trees")
         if review:
             result["review"] = summary
             if summary["draft_rows"] or summary["human_reading"] or summary["review_rows"]:
                 result["pending"] = True
                 result["pending_reasons"].append("review_extracted_candidates")
+        result["handoff_sha256"] = new.sha(app.load("intake",stage).HANDOFF)
         result["derived"] = details
         stage_info = stage.lstat()
         if "source_id" in report:

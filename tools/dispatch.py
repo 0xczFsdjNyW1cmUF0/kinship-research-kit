@@ -94,7 +94,7 @@ def tree_report(raw, spec, r):
                 parental_families_omitted=len(parental),linked_records=sorted(refs), withheld=omitted, file_references=len(files)), files
 
 
-def media_report(index, paths, references, terms, sha):
+def media_report(index, paths, references, terms, sha, allowed):
     # Inventory metadata only. File contents require an explicit reviewed path.
     candidates = []
     inventory = []
@@ -103,7 +103,7 @@ def media_report(index, paths, references, terms, sha):
         selected_file(path, MEDIA, index)
         groups[sha(index.read(path))].append(path)
     for key, stamp in index.inventory():
-        if Path(key).suffix.casefold() not in MEDIA:
+        if key not in allowed or Path(key).suffix.casefold() not in MEDIA:
             continue
         inventory.append((key,stamp))
         if key in references or key in paths or any(
@@ -139,13 +139,15 @@ def inputs(r, a, db):
     pid = spec["person"]
     require(ids == {pid} and pid in r.review["persons"](reg),"unknown or ambiguous person")
     path = selected_file(spec["path"],{".ged"},index,tree=True)
+    app = r.catalog_app
+    scope = app.load("intake",r.ROOT).scope(r,app)
+    require(path in scope["trees"] and set(plan["media"])<=scope["documents"],"outside active case")
     data = r.read(path,exact=True)
     require(r.sha(data)==spec["sha256"],"changed tree")
     tree,refs = tree_report(data,spec,r)
-    media = media_report(index,plan["media"],refs,[spec["xref"],pid,search["locator"]],r.sha)
+    media = media_report(index,plan["media"],refs,[spec["xref"],pid,search["locator"]],r.sha,scope["documents"])
     for candidate in media["candidates"]:
         r.events["text"](candidate["key"],r.UNSAFE_CARD)
-    app = r.catalog_app
     identity = app.load("identity",r.ROOT)
     journal = identity.history(r,app)
     states = identity.live_states(path,r,app,journal)
@@ -158,10 +160,31 @@ def inputs(r, a, db):
     api = app.load("capture",r.ROOT)
     owners = {spec["xref"]} | {f["owner"] for f in tree["facts"]}
     stored = api.selected({(x,spec["event"]) for x in owners},r,app,
-                          SimpleNamespace(selected_file=selected_file),index)
+                          SimpleNamespace(selected_file=selected_file),index,allowed_trees=scope["trees"])
     media["saved"] = [x for x in stored if x["tree"]==path and x["tree_current"]]
     media["other_or_stale"] = len(stored)-len(media["saved"])
     person = r.review["person"](db,reg,pid,False)
+    # Bind local evidence and objections to the same review as the search plan.
+    if person["claims"]:
+        # Dispatch reads only reviewed media. Full hash discovery belongs to
+        # local-first, not each page of a multi-agent reservation.
+        inventory = {key:digest for digest,paths in media["groups"].items() for key in paths}
+        inventory.update({item["file"]:item["sha256"] for item in media["saved"]})
+        media["hash_scope"] = "reviewed_media_and_saved_captures"
+        media["local_inventory_sha256"] = r.sha(encode(inventory))
+        by_digest = defaultdict(list)
+        for key in sorted(inventory):
+            by_digest[inventory[key]].append(key)
+        local = app.load("local_first",r.ROOT)
+        artifacts = {row["artifact_id"].strip():row for _,_,_,row in reg.get("artifacts",[])}
+        for claim in person["claims"]:
+            claim["next_argv"] = ["local-first","--claim",claim["claim_id"],"--json"]
+            for field,side in (("artifact_ids","support"),("contradicting_artifact_ids","against")):
+                states = {}
+                for aid in r.review["split_ids"](claim,field):
+                    state = local.documents(artifacts[aid],inventory,by_digest)["hash_state"] if aid in artifacts else "missing"
+                    states[state] = states.get(state,0)+1
+                claim[side] = states
     coverage = r.review["numeric_coverage"](db,search) if not check["restrictions"] else None
     r.review["brief_check"](check)
     return plan,dict(tree=tree,media=media,claims=person["claims"],artifacts=person["artifacts"],
@@ -314,7 +337,7 @@ def inspect(db,r,a,recheck):
                 else "review_repeat" if report["history"]["decision"] in ("repeat_found","repeat_not_found","overlap")
                 else "review_local")
     rev = r.revision(db)
-    report.update(schema=1,revision=rev,authorized=False,coverage_complete=False,
+    report.update(schema=1,revision=rev,authorized=False,network_authorized=False,coverage_complete=False,
                   decision=decision,active=active,plan_sha256=a.sha256)
     report["space"] = space(r,reserved,a.scratch_mib)
     report_page(report,a,r,workspace)

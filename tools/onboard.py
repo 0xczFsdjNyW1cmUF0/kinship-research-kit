@@ -73,7 +73,7 @@ def group_report(directory, files, r, ids, paths):
     return dict(directory=directory, missing=missing, invalid=sorted(invalid), references_valid=valid)
 
 
-def inventory(r, app, a):
+def inventory(r, app, a, *, isolate=False):
     root = r.ROOT
     app.check_folder(root)
     source = source_id(r)
@@ -89,12 +89,16 @@ def inventory(r, app, a):
     if existing:
         if r.read(app.MARK, exact=True) != app.manifest(r):
             raise ValueError("baseline changed")
-        with closing(r.connect(r.DB)) as db:
-            drift = r.drift(db, scan)
-            state = {k:drift[k] for k in ("revision","state","counts")}
-            state["cards_v2"] = r.extended_format(db)
+        if not isolate:
+            with closing(r.connect(r.DB)) as db:
+                drift = r.drift(db, scan)
+                state = {k:drift[k] for k in ("revision","state","counts")}
+                state["cards_v2"] = r.extended_format(db)
     elif any(os.path.lexists(p) for p in (r.HOME, r.ARCH, root/".local-index")):
         raise ValueError("partial Kit workspace, verify backup before recovery")
+    if isolate:
+        isolation = app.load("intake", root).restrict(r,app,scan,a.group,existing,tree=a.tree)
+        existing = False
     index = app.load("local_index", root)
     media = app.load("dispatch", root).MEDIA
     skip = index.SKIP - {"gedcom-working", "originals", "before"}
@@ -287,6 +291,8 @@ def inventory(r, app, a):
                   excluded=excluded, excluded_counts=dict(Counter(x["reason"] for x in excluded)),
                   ignored=dict(ignored), unsafe_paths=dict(Counter(scan["issues"].values())), blockers=reasons,
                   ready_to_migrate=not reasons, kinship_verified=False)
+    if isolate:
+        result["isolation"] = isolation
     if not reasons:
         try:
             planned, omitted, complete = app.load("onboard_move",root).routing(r,app,result)
@@ -423,7 +429,7 @@ def finish_start(r,app,result,destination,catalog,recheck):
     return report
 
 
-def main(args, r, app, recheck):
+def main(args, r, app, recheck, *, isolate=False):
     parser = argparse.ArgumentParser(prog="onboard", allow_abbrev=False)
     parser.add_argument("--json", action="store_true", required=True)
     parser.add_argument("--group")
@@ -459,7 +465,7 @@ def main(args, r, app, recheck):
         print(json.dumps(result))
         return 0 if result["ready"] else 2
     def rescan():
-        data = inventory(r,app,a)
+        data = inventory(r,app,a,isolate=isolate)
         recheck()
         return data
     output = checked_output(a.save,r,app) if a.save else None
@@ -494,7 +500,7 @@ def main(args, r, app, recheck):
                 self_test(app)
                 recheck()
                 review = app.load("onboard_graph",r.ROOT).prepare(
-                    r,app,data,supplement=bool(data["selected_tree"] or data["invalid_tree_paths"]))
+                    r,app,data,supplement=bool(data["selected_tree"] or data["invalid_tree_paths"] or data.get("isolation",{}).get("tree_inventory")))
                 if data["selected_tree"] or "draft.ged" in review[1]:
                     a.catalog = str(destination.with_name(destination.name+".catalog.json"))
             elif bool(a.catalog)!=bool(data["selected_tree"]):
@@ -521,6 +527,8 @@ def main(args, r, app, recheck):
     brief = {key:data[key] for key in ("schema","mode","store","counts","groups","selected_group",
              "selected_tree","tree_paths","unresolved_links","exchange_encoding","excluded_counts","ignored","blockers",
              "ready_to_migrate","kinship_verified","sha256")}
+    if "isolation" in data:
+        brief["isolation"] = data["isolation"]
     discovery = data["register_discovery"]
     brief["strategy"] = ("preserve_store" if data["mode"]=="existing" else
                          "resolve_blockers" if data["blockers"] else

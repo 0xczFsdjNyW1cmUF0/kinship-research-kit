@@ -22,6 +22,10 @@ def discover(r, app):
             raise ValueError("baseline changed")
     elif scan["names"][root] & markers:
         raise ValueError("partial workspace")
+    return scan, existing, groups_from_scan(r,scan)
+
+
+def groups_from_scan(r,scan):
     groups = {}
     for key in sorted(scan["files"]):
         path = Path(key)
@@ -32,7 +36,7 @@ def discover(r, app):
             continue
         r.events["text"](key, r.UNSAFE_CARD)
         groups.setdefault(path.parent.as_posix(), []).append(path.name)
-    return scan, existing, groups
+    return groups
 
 
 def main(args, r, app, recheck):
@@ -78,6 +82,9 @@ def main(args, r, app, recheck):
                 if r.extended_format(db):
                     _,pending,_ = app.load("search_once",root).project(db,r,stored)
                     report["pending_search_exports"] = pending
+                report["registers_ready"] = True
+                if not report["cards_v2"]:
+                    return finish("backup_then_restore_cards_v2")
                 report["ready"] = True
                 return finish("case_audit", 0) if opt.apply is None else finish("stale_plan")
             if not drift["manifest"] or any(
@@ -152,5 +159,7 @@ def main(args, r, app, recheck):
     report["written"] = True
     with redirect_stdout(io.StringIO()) as out:
         fmt["run"](["audit", "--json"], r, app)
-    report.update(json.loads(out.getvalue()), ready=True)
+    report.update(json.loads(out.getvalue()), registers_ready=True, ready=report["cards_v2"])
+    if not report["ready"]:
+        return finish("backup_then_restore_cards_v2")
     return finish("store_context", 0)

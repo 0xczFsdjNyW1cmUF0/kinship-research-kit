@@ -29,7 +29,7 @@ def load_tests(loader, tests, pattern):
     # these suites. The doctor -k test_core probe must stay independent.
     if os.name == "nt" and pattern == "test_platforms.py" and not loader.testNamePatterns:
         tests.addTests(loader.loadTestsFromName("test_catalog.RenamedArtifacts"))
-        for module in ("skill_db", "register_sync", "search_once", "catalog_refresh", "branch_plan", "decisions", "draft", "duplicates", "fact",
+        for module in ("intake", "case_choice", "local_first", "skill_db", "register_sync", "search_once", "catalog_refresh", "branch_plan", "decisions", "draft", "duplicates", "fact",
                        "identity", "local_mcp", "materials", "pilot", "scan_review", "onboard", "onboard_move", "onboard_check", "onboard_sets", "onboard_overlap", "onboard_union", "onboard_trees", "onboard_dedup", "onboard_people", "onboard_ged", "onboard_graph", "onboard_text", "mixed_archive"):
             tests.addTests(loader.loadTestsFromName("test_"+module))
     return tests

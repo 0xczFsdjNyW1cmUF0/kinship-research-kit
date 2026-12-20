@@ -8,6 +8,8 @@
 
 ## Point the agent at a folder. Kit chooses how to start
 
+**With multiple cases**, `start --json --into NEW_DIRECTORY` compares registers and copies, proposes one set and shows the scope for review. After migration, `local-first --with-document --json` looks for a claim with a local SHA-256 match and reports objections, earlier searches and outstanding human readings. A file match alone cannot establish kinship.
+
 **With a GEDCOM**, Kit preserves the tree, builds a catalog and collects separate leads from documents. Follow a person ID back to a source line. A supported SHA-256 note in the tree can recover identical files after a rename.
 
 **With loose files only**, Kit extracts what it can from notes and tables. It builds a review database and, when there is enough information, a GEDCOM draft. Expect gaps. Namesakes stay separate, uncertain dates await review and difficult scans need a human reader.
