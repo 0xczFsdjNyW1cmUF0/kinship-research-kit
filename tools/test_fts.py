@@ -9,7 +9,7 @@ r=fixture['r']
 class FTS(unittest.TestCase):
     setUp=fixture['Test'].setUp
 
-    def test_memory_pairs_are_isolated(self):
+    def test_session_memory_pairs_are_isolated(self):
         if not sqlite3.threadsafety or not r.shared_memory_supported():
             self.skipTest("requires shared memory VFS")
         with r.memory_pair() as first, r.memory_pair() as second:
@@ -122,6 +122,19 @@ class FTS(unittest.TestCase):
                 r.search_session(self.db, lambda: None, [], max_scratch_mib=budget)
             self.assertFalse(self.db.in_transaction)
         self.assertEqual(self.db.execute("select count(*) from current").fetchone(), (1,))
+
+    def test_session_backup_failure_releases_source(self):
+        from unittest.mock import Mock
+        for budget in (0, 1024):
+            source = Mock(wraps=self.db)
+            source.backup.side_effect = MemoryError
+            with self.assertRaises(MemoryError):
+                with r.session_snapshot(source, budget):
+                    self.fail("served an incomplete snapshot")
+            source.backup.assert_called_once()
+            self.assertFalse(self.db.in_transaction)
+            with self.assertRaises(sqlite3.ProgrammingError):
+                source.backup.call_args.args[0].execute("select 1")
 
     def test_session_concurrent_commit_before_first_request(self):
         rows = r.check_rows
