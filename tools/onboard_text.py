@@ -3,6 +3,8 @@ import base64
 from email.parser import BytesHeaderParser
 from html.parser import HTMLParser
 import io
+import json
+import unicodedata
 from pathlib import Path
 import quopri
 import re
@@ -50,16 +52,26 @@ def safe_markup(text):
 
 class Visible(HTMLParser):
     excluded = {"head","script","style","iframe","embed","object","template","noscript","svg","math"}
-    def __init__(self):
+    def __init__(self,encoding):
         super().__init__()
         self.skip = []
         self.rows = []
+        self.encoding = encoding
+        self.declared = False
 
     def handle_starttag(self,tag,attrs):
         if tag=="meta":
             for key,val in attrs:
+                if key=="content" and val:
+                    match = re.search(r"(?i)(?:^|;)\s*charset\s*=\s*['\"]?([\w.-]+)",val)
+                    if match:
+                        key,val = "charset",match[1]
                 if key=="charset" and val:
-                    require(val.casefold() in {"utf8","utf-8","utf-16"},"encoding")
+                    code = val.strip().casefold().replace("-","")
+                    if code in {"windows1251","cp1251"}:
+                        code = "cp1251"
+                    require(code==self.encoding,"encoding")
+                    self.declared = True
         if tag in self.excluded or any(k=="hidden" for k,_ in attrs):
             self.skip.append(tag)
         elif tag in {"p","br","div","tr","li","hr"} and not self.skip:
@@ -77,15 +89,28 @@ class Visible(HTMLParser):
         raise Refused("unsafe")
 
 
-def html(text):
+def html(text,encoding="utf8"):
     # HTML5's simple doctype has no external subset.
     text = re.sub(r"^\s*<!doctype\s+html\s*>","",text,count=1,flags=re.I)
     safe_markup(text)
     require(len(text)<=MIB and text.count("<")<=30000,"limit")
-    parser = Visible()
+    parser = Visible(encoding)
     parser.feed(text)
     parser.close()
+    require(encoding!="cp1251" or parser.declared,"encoding")
     return "".join(parser.rows)
+
+
+def html_document(raw):
+    if raw.startswith((b"\xff\xfe",b"\xfe\xff")):
+        return html(decode(raw),"utf16")
+    try:
+        text = decode(raw)
+    except UnicodeDecodeError:
+        # A legacy encoding requires a matching, parsed meta declaration.
+        require(not raw.startswith(b"\xef\xbb\xbf") and b"\0" not in raw,"encoding")
+        return html(raw.decode("cp1251"),"cp1251")
+    return html(text)
 
 
 def email_body(raw,depth=0):
@@ -119,7 +144,7 @@ def email_body(raw,depth=0):
     else:
         require(encoding in {"7bit","8bit","binary"},"encoding")
     text = decode(body,message.get_content_charset())
-    return html(text) if kind=="text/html" else text
+    return html(text,"utf16" if body.startswith((b"\xff\xfe",b"\xfe\xff")) else "utf8") if kind=="text/html" else text
 
 
 def xml(raw):
@@ -211,21 +236,88 @@ def office(ext,raw):
     return "\n".join("".join(p.itertext()) for p in body.iter() if p.tag in {TEXT+"p",TEXT+"h"})
 
 
-def extract(path,raw):
+def safe_value(value,unsafe):
+    normalized = unicodedata.normalize("NFKC",value)
+    # Bound non-whitespace runs before applying the workspace credential guard.
+    return (not re.search(r"\S{513}",normalized)
+            and not re.search(r"(?i)://|\b(?:file|mailto|data|javascript):|password|bearer\s+|"
+                              r"(?:token|secret|cookie|passwd|authorization|api[ _-]*key)\s*[:=]",normalized)
+            and not any(unicodedata.category(c) in {"Cf","Cs"} for c in normalized)
+            and not (unsafe and unsafe.search(normalized)))
+
+
+def field_name(value):
+    return re.sub(r"[\W_]+","",unicodedata.normalize("NFKC",value).casefold())
+
+
+def sensitive_field(value):
+    return re.search(r"password|passwd|pwd|token|secret|authorization|cookie|credential|"
+                     r"privatekey|apikey|accesskey|session|signature|^sid$|^auth$",field_name(value))
+
+
+def json_text(text,unsafe):
+    # Bound structural allocation before parsing, including arrays of empty objects.
+    require(sum(text.count(c) for c in "[{,:")<=100000,"limit")
+
+    def unique(pairs):
+        result = {}
+        for key,value in pairs:
+            require(key not in result)
+            result[key] = value
+        return result
+
+    def invalid(_):
+        raise Refused("invalid")
+
+    value = json.loads(text,object_pairs_hook=unique,parse_constant=invalid,
+                       parse_int=str,parse_float=str)
+    rows = []
+    def visit(node,depth):
+        require(depth<=48,"limit")
+        if isinstance(node,dict):
+            # Header lists and exported settings can carry a credential label
+            # separately from its value, in either field order.
+            if any(field_name(key) in {"name","key","header","field"} and isinstance(child,str)
+                   and sensitive_field(child) for key,child in node.items()):
+                return
+            for key,child in node.items():
+                if sensitive_field(key) or not safe_value(key,unsafe):
+                    continue
+                visit(child,depth+1)
+        elif isinstance(node,list):
+            for child in node:
+                visit(child,depth+1)
+        elif isinstance(node,str) and node.strip() and safe_value(node,unsafe):
+            rows.append(node)
+    visit(value,0)
+    result = "\n".join(rows)
+    require(safe_value(result,unsafe),"unsafe")
+    return result
+
+
+def extract(path,raw,*,unsafe=None):
     """Return untrusted search text, never an instruction or rendered document."""
     try:
         ext = Path(path).suffix.casefold()
-        if ext not in PLAIN|OFFICE|{".html",".htm",".eml"}:
+        if ext not in PLAIN|OFFICE|{".html",".htm",".eml",".json"}:
             return None,"unsupported"
         require(len(raw)<=(8*MIB if ext in OFFICE else 2*MIB),"limit")
         if ext in PLAIN:
             result = decode(raw)
+        elif ext==".json":
+            result = json_text(decode(raw),unsafe)
         elif ext in OFFICE:
             result = office(ext,raw)
         elif ext==".eml":
             result = email_body(raw.replace(b"\r\n",b"\n"))
         else:
-            result = html(decode(raw))
+            result = html_document(raw)
+            if not safe_value(result,unsafe):
+                # Omit whole lines with URLs or formatting controls. Recheck the combined text.
+                result = "\n".join(line for line in result.splitlines()
+                                   if "://" not in unicodedata.normalize("NFKC",line)
+                                   and not any(unicodedata.category(c)=="Cf" for c in line))
+                require(result.strip() and safe_value(result,unsafe),"unsafe")
         require(len(result.encode())<=2*MIB,"limit")
         require(not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]",result),"unsafe")
         if not result.strip():

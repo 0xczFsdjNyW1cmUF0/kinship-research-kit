@@ -12,6 +12,18 @@ After [environment checks](AGENT-SETUP.md), append these commands to `python3 -I
 4. Use `research prepare --json --claim C1` with the selected ID. Read each `--page N`. Require human review of uncertain scans. Pipe the search-once event into `research record --json --claim C1 --author writer --review HASH`. For multiple pages repeat `--seen PAGE_HASH` for each. Reconcile exported events with the skill log.
 5. Preview `project close --json`, then add `--revision N` for a backup and index refresh. Back up external materials separately. Add `--export NEW` for an export. Check closed and outstanding gaps. local_ready means local work is possible. It does not certify evidence.
 
+## Lost filenames and folders
+
+For a flat folder, `project open --json --into NEW` detects five CSV registers by headers and relationships. Kit proposes one consistent set when the choice is unambiguous. Review the plan and digest before writing and verify provenance afterwards. Original CSV and GEDCOM bytes are preserved.
+
+Check `link_summary` and `project relink --json`. Both `verified` and `by_digest` indicate a match to a registered SHA-256. A `path_only` match requires content review. Compound references are checked component by component. Ambiguous descriptions, missing files and conflicts remain open. The receipt records mappings. Kit recomputes live links from the local inventory. Leave original register and tree paths intact.
+
+Search covers safe excerpts of JSON and HTML. Originals stay separate. Check `metadata_only` for files with no searchable text. Text coverage can be partial even with `unindexed=0`.
+
+## Shared project instructions
+
+Keep methodology in the installed `SKILL.md` and project rules in the local `AGENTS.md`. Preview the managed Kit block using `project link --json`. Review the version, backup and plan digest. Never replace the entire file with a distribution copy. For tracked instructions, check `store drift --json` and preview the import. Pause dependent actions if rules conflict until the owner resolves them.
+
 ## Agent quick start
 
 For an aggregate report add `--brief` to `start --json` or `local-first --json`. Successful JSON keeps counters, states and plan and receipt digests. Keep these private. After review, append `append_argv` to the same arguments. Use the full local output for detailed review.

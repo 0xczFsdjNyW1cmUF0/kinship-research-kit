@@ -11,6 +11,21 @@ def handoff(r,app):
     return app.load("agent_link",r.ROOT).block(r,app.KIT_VERSION)
 
 
+def document_filter(r,app,index,move):
+    extensions = move.NOTES | move.DOCUMENTS | app.load("dispatch",r.ROOT).MEDIA
+    skip = (index.SKIP - {"gedcom-working"}) | move.RESERVED | {"unassigned-registers","imported-registers","registers"}
+    controls = move.CONTROL | {"worklog","checkpoint-details","research-plan"}
+    def allowed(key,tree=False):
+        path = Path(key)
+        if (key in r.REGISTERS or path.stem.casefold() in controls or
+                any(p.startswith(".") or p.casefold() in skip for p in path.parts)):
+            return False
+        ext = path.suffix.casefold()
+        return tree or ("gedcom-working" not in path.parts and
+                (ext in extensions or (path.parts[0]=="imported-documents" and ext==".data")))
+    return allowed
+
+
 def scope(r,app):
     """Hash only local regular files from the protected inventory, never locators."""
     index = app.load("local_index",r.ROOT)
@@ -26,9 +41,7 @@ def scope(r,app):
         raise ValueError("ambiguous register layout")
     redacted = 0
     documents,trees = [],[]
-    extensions = move.NOTES | move.DOCUMENTS | app.load("dispatch",r.ROOT).MEDIA
-    skip = (index.SKIP - {"gedcom-working"}) | move.RESERVED | {"unassigned-registers","imported-registers","registers"}
-    controls = move.CONTROL | {"worklog","checkpoint-details","research-plan"}
+    allowed = document_filter(r,app,index,move)
     for key in scan["files"]:
         path = Path(key)
         if any(path.is_relative_to(other) for other in foreign):
@@ -38,13 +51,9 @@ def scope(r,app):
         except ValueError:
             redacted += 1
             continue
-        if (key in r.REGISTERS or path.stem.casefold() in controls or
-                any(p.startswith(".") or p.casefold() in skip for p in path.parts)):
-            continue
-        ext = path.suffix.casefold()
-        if ext==".ged":
+        if path.suffix.casefold()==".ged" and allowed(key,tree=True):
             trees.append(key)
-        elif "gedcom-working" not in path.parts and (ext in extensions or (path.parts[0]=="imported-documents" and ext==".data")):
+        elif allowed(key):
             documents.append(key)
     return dict(documents=set(documents),trees=set(trees),redacted=redacted,foreign_cases=len(foreign))
 
@@ -82,7 +91,9 @@ def restrict(r,app,scan,group,existing,*,ranking=False,tree=None):
     locators = set()
     if existing and not only_csv:
         raw = r.read((Path(group)/"artifact-register.csv").as_posix(),exact=True)
+        links = app.load("relink",r.ROOT)
         for _,row in r.boundary["register_records"]("artifacts",raw):
+            locators.update(k for k in links.references(row.get("source_url_or_path","")) if k)
             locators.update(row.get(k,"") for k in ("local_path","source_url_or_path"))
     trees = {}
     validator = app.load("validate_gedcom",r.ROOT)
@@ -165,6 +176,8 @@ def brief(report,local):
     candidates = report["candidates"]
     selected = next((x for x in candidates if x["directory"]==report["selected_group"]),None)
     result.update(candidates=len(candidates),eligible=sum(x["eligible"] for x in candidates))
+    if report.get("selection_reason")=="unique_flat_set":
+        result.update(candidates=1,eligible=1,rows=report["rows"])
     if selected:
         result.update(rows=sum(selected["rows"].values()),copies=len(selected["copies"]),
                       references_valid=selected["references_valid"])
@@ -177,7 +190,8 @@ def brief(report,local):
         result["append_argv"] = ["--apply",report["plan_sha256"]]
     state = report.get("migration",{})
     if state:
-        result.update(progress=state.get("progress"),migration_status=state.get("status"),
+        result.update(link_summary=state.get("link_summary"),metadata_only=state.get("metadata_only"),
+                      progress=state.get("progress"),migration_status=state.get("status"),
                       receipt_sha256=state.get("receipt_sha256"),
                       store_verified=state.get("store",{}).get("verified",False),
                       index_verified=state.get("index",{}).get("verified",False),
@@ -227,12 +241,18 @@ def main(args,r,app,recheck):
         options += ["--group",group]
     if a.tree:
         options += ["--tree",a.tree]
+    public_options = options[1:]
     onboard = app.load("onboard",r.ROOT)
     def invoke(extra):
         with redirect_stdout(io.StringIO()) as stream:
             code = onboard.main(options+extra,r,app,recheck,isolate=bool(groups))
         return code or 0,json.loads(stream.getvalue())
     code,preview = invoke([])
+    if not groups and preview.get("unique_flat_set") and preview["blockers"]==["review_register_sets"]:
+        proposal, = preview["register_sets"]
+        options.extend(["--register-set",proposal["id"]])
+        code,preview = invoke([])
+        report.update(selection_reason="unique_flat_set",rows=proposal["rows"])
     trees = preview.get("isolation",{}).get("tree_inventory",{})
     if trees and not preview["selected_tree"]:
         preview.update(strategy="review_only",tree_selection_pending=True,
@@ -243,7 +263,7 @@ def main(args,r,app,recheck):
     if not preview["ready_to_migrate"] and "overlap" not in preview:
         return finish(preview["next_action"],["onboard","--json"],code or 2)
     if not a.into:
-        return finish("choose_new_destination",["start","--json","--into","NEW_DIRECTORY"]+options[1:],0)
+        return finish("choose_new_destination",["start","--json","--into","NEW_DIRECTORY"]+public_options,0)
     pin = r.sha(onboard.encode([str(a.into),selection,a.group,a.tree,preview["plan_sha256"]]))
     report["plan_sha256"] = pin
     if a.apply is None:

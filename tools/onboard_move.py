@@ -12,7 +12,7 @@ import tempfile
 RESERVE = 5 * 1024**3
 NOTES = {".md", ".markdown", ".txt"}
 TABULAR = {".csv", ".tsv", ".jsonl"}
-DOCUMENTS = TABULAR | {".doc", ".docx", ".xls", ".xlsx", ".rtf", ".odt", ".html",
+DOCUMENTS = TABULAR | {".yaml",".yml",".doc", ".docx", ".xls", ".xlsx", ".rtf", ".odt", ".html",
                        ".htm", ".eml", ".json", ".log", ".xml", ".zip", ".gz", ".ods",
                        ".pdfa", ".mht", ".msg", ".pages", ".numbers"}
 CONTROL = {"agents", "agents.override", "agent", "claude", "gemini", "skill",
@@ -193,10 +193,25 @@ def predict_links(app,r,routing):
     copied = routing["copy"]
     hashes = dict(catalog_assets(app,r,copied))
     return len(unresolved_links(app,r,copied,routing["complete_registers"],set(hashes),hashes,
-                                lambda row:checked_bytes(r,row)))
+                                lambda row:checked_bytes(r,row))[0])
 
 
 def unresolved_links(app,new,copied,complete,assets,verified,read_row):
+    links = app.load("relink",new.ROOT)
+    allowed = app.load("intake",new.ROOT).document_filter(new,app,app.load("local_index",new.ROOT),
+                                                         app.load("onboard_move",new.ROOT))
+    documents = {}
+    for item in copied:
+        key = item["destination"]
+        if item["kind"] in {"media","note","document"} and item["bytes"] and allowed(key):
+            try:
+                new.events["text"](key,new.UNSAFE_CARD)
+            except ValueError:
+                continue
+            documents[key] = item["sha256"]
+    paths = links.aliases(documents)
+    summary = {}
+    mapped = []
     unresolved = []
     def check(key,line,value,field=None,digest=None):
         if value not in assets:
@@ -214,9 +229,18 @@ def unresolved_links(app,new,copied,complete,assets,verified,read_row):
             for line,item in new.boundary["register_records"]("artifacts",read_row(row)):
                 for field in ("local_path","source_url_or_path"):
                     value = item.get(field,"")
-                    if value and not (field=="source_url_or_path" and re.match(r"[a-zA-Z]+://",value)):
+                    if not value:
+                        continue
+                    if field=="local_path":
                         check(key,line,value,field,item.get("sha256"))
-    return unresolved
+                        continue
+                    state,locations = links.resolve(item,paths,documents)
+                    summary[state] = summary.get(state,0)+1
+                    if state in {"verified","path_only","by_digest"}:
+                        mapped.append(dict(line=line,files=locations,state=state))
+                    elif state!="external":
+                        unresolved.append(dict(path=key,line=line,field=field,reason=state))
+    return unresolved,summary,mapped
 
 
 def migrate(r,app,report,destination,review_sha256,rescan,*,review=None):
@@ -290,9 +314,14 @@ def migrate(r,app,report,destination,review_sha256,rescan,*,review=None):
         expected.update(generated)
         verified = new.verified_digests(expected)
         require(verified==expected,"pending: migration copy mismatch")
-        unresolved = check_links(app,new,copied,complete,verified)
+        unresolved,link_counts,mapped = check_links(app,new,copied,complete,verified)
         result = receipt(report,review_sha256,copied,excluded,complete,revision,index_revision,
                          unindexed,unresolved)
+        result.update(link_summary=link_counts,local_references=mapped,
+                      metadata_only=sum(bool(x.get("metadata_only")) for x in details))
+        if result["metadata_only"]:
+            result["pending"] = True
+            result["pending_reasons"].append("review_metadata_only")
         if "isolation" in report:
             result["isolated_case"] = True
             result["isolation"] = report["isolation"]

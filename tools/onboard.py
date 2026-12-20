@@ -37,7 +37,7 @@ def classification(path, tables, media, skip):
         return "media"
     if ext in {".md", ".markdown", ".txt"}:
         return "note"
-    if path.name=="case-intake.yaml" or ext in {".html",".htm",".eml",".json",".log",".xml",".zip",".gz",".ods",".pdfa",".mht",".msg",".pages",".numbers",".csv", ".tsv", ".docx", ".xls", ".xlsx", ".doc", ".rtf", ".odt", ".jsonl"}:
+    if ext in {".yaml",".yml",".html",".htm",".eml",".json",".log",".xml",".zip",".gz",".ods",".pdfa",".mht",".msg",".pages",".numbers",".csv", ".tsv", ".docx", ".xls", ".xlsx", ".doc", ".rtf", ".odt", ".jsonl"}:
         return "document"
     return "unsupported"
 
@@ -321,9 +321,12 @@ def derived_notes(r,app,copied):
         raw = r.read(key,exact=True)
         if r.sha(raw)!=row["sha256"]:
             raise ValueError("source changed during extraction")
-        text, status = reader.extract(key,raw)
+        text, status = reader.extract(key,raw,unsafe=r.UNSAFE_CARD)
         entry = dict(path=key,status=status,destination=None,sha256=None)
         details.append(entry)
+        if not text and row["destination"].endswith(".data"):
+            entry["metadata_only"] = True
+            text = "Metadata only. No searchable content. Review the original locally."
         if not text or (status=="ok" and r.eligible(row["destination"]) and
                         not raw.startswith((b"\xff\xfe",b"\xfe\xff"))):
             continue
@@ -406,6 +409,7 @@ def finish_start(r,app,result,destination,catalog,recheck):
     report = app.load("onboard_check",r.ROOT).check(
         r,app,str(destination/".krk-migration.json"),pin,str(destination))
     report.pop("modified",None)
+    report.update(link_summary=result["link_summary"],metadata_only=result["metadata_only"])
     report.update(self_test="passed", source_modified=False, destination_created=True, receipt_sha256=pin, catalog_sha256=None,
                   rollback="keep both folders, continue with original until accepted")
     tree = next((row for row in result["copied"] if row["kind"]=="tree"),None)
@@ -534,6 +538,12 @@ def main(args, r, app, recheck, *, isolate=False):
                          "resolve_blockers" if data["blockers"] else
                          "existing_tree" if data["selected_tree"] else
                          "review_only" if data["invalid_tree_paths"] else "extract_candidates")
+    sets = data["register_sets"]
+    brief["unique_flat_set"] = bool(len(sets)==1 and not discovery["truncated"]
+        and not discovery["invalid"] and not discovery["ambiguous"]
+        and not sets[0]["conflicting_ids"] and sets[0]["linked_rows"]
+        and len(discovery["registers"])==len(r.case_format["REQUIRED"])
+        and all("/" not in item["path"] for item in data["files"]))
     brief.update(detected_registers=len(discovery["registers"]), selected_set=data["selected_set"],
                  register_sets=data["register_sets"][:a.limit], register_sets_total=len(data["register_sets"]),
                  sets_truncated=discovery["truncated"] or len(data["register_sets"])>a.limit)

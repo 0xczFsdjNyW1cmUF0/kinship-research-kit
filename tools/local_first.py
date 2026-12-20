@@ -66,8 +66,16 @@ def report(a,r,app,db,hashes):
     for path in sorted(hashes):
         by_digest[hashes[path]].append(path)
 
+    links = app.load("relink",r.ROOT)
+    paths = links.aliases(hashes)
     def lookup(aid):
-        return documents(snapshot.rows["artifacts"][aid]["fields"],hashes,by_digest)
+        row = snapshot.rows["artifacts"][aid]["fields"]
+        info = documents(row,hashes,by_digest)
+        state,files = links.resolve(row,paths,hashes)
+        if state in {"digest_review","partial","ambiguous"} and info["hash_state"]!="invalid":
+            info.update(hash_state="conflict",example_match=None,match_count=0,conflicts=sorted(set(info["conflicts"]+files)))
+        info.update(reference_state=state,local_files=files)
+        return info
 
     key = a.claim if a.claim is not None else select_claim(snapshot,evidence,lookup)
     base = dict(schema=1,revision=revision,claim_id=key,authorized=False,kinship_verified=False,
@@ -90,6 +98,7 @@ def report(a,r,app,db,hashes):
             for scan in scans:
                 if scan["status"] in ("pending","unclear","stale") and (
                         scan["sha256"]==info["registered_sha256"] or
+                        scan["file"] in info["local_files"] or
                         scan["file"] in (fields.get("local_path"),fields.get("source_url_or_path"))):
                     gaps.add("human_scan_review")
                     holds[scan["key"]] = {k:scan[k] for k in ("key","version","status")}

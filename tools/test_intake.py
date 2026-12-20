@@ -135,3 +135,36 @@ class Intake(unittest.TestCase):
         plan = self.start("--brief",ok=False)
         self.assertTrue(plan["tree_selection_pending"])
         self.assertEqual(plan["next_action"],"select_tree")
+
+    def test_flattened_skill_references(self):
+        from hashlib import sha256
+        self.create()
+        self.src = self.w
+        self.w = self.home/"isolated"
+        nested = self.src/"case"
+        shutil.copytree(self.src/"registers",nested)
+        folder = nested/"scans"
+        folder.mkdir()
+        (folder/"page.jpg").write_bytes(b"synthetic")
+        (folder/"page2.jpg").write_bytes(b"other")
+        (folder/"skip.jpg").write_bytes(b"private")
+        (nested/"broken.json").write_bytes(b"malformed")
+        digest = sha256(b"synthetic").hexdigest()
+        raw = ("artifact_id,source_title,archival_reference,record_date,person_ids,status,source_url_or_path,sha256\n"
+               f"A1,Synthetic,Book,1900,P1,ok,../scans/page.jpg (copy),{digest}\n"
+               "A2,Synthetic,Book,1900,P1,ok,../scans/page.jpg + ../scans/page2.jpg,\n"
+               f"A3,Synthetic,Book,1900,P1,ok,../scans/page2.jpg,{digest}\n"
+               "A4,Synthetic,Book,1900,P1,ok,../../scans/skip.jpg,\n").encode()
+        (nested/"artifact-register.csv").write_bytes(raw)
+        plan = self.start("--group","case","--brief")
+        self.assertEqual(plan["plan"]["predicted_unresolved_links"],2)
+        result = self.start("--group","case","--brief",*plan["append_argv"],ok=False)
+        self.assertEqual(result["unresolved_links"],2)
+        self.assertEqual(result["metadata_only"],1)
+        self.assertEqual(result["unindexed"],0)
+        self.assertEqual((self.w/"registers/artifact-register.csv").read_bytes(),raw)
+        self.assertFalse((self.w/"scans/skip.jpg").exists())
+        self.assertEqual(result["link_summary"],dict(verified=1,path_only=1,digest_review=1,missing=1))
+        links = json.loads(self.cli("project","relink","--json"))
+        self.assertEqual(links["rows"][0]["local_files"],["scans/page.jpg"])
+        self.assertEqual(links["rows"][2]["state"],"conflict")

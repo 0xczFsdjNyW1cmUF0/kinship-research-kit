@@ -2,9 +2,11 @@
 import base64
 import io
 from pathlib import Path
+import re
 import runpy
 import unittest
 import zipfile
+import test_onboard_move
 
 api = runpy.run_path(str(Path(__file__).with_name("onboard_text.py")))
 extract = api["extract"]
@@ -76,3 +78,69 @@ class Text(unittest.TestCase):
                                ({key:b"x","Word/Document.xml":"x"},"unsafe"),
                                ({key:b"<x>"*150+b"</x>"*150},"limit")):
             self.assertEqual(extract("a.docx",archive(entries)),(None,status))
+
+
+class Structured(unittest.TestCase):
+    def test_split_credentials(self):
+        guard = re.compile(r"authorization\s+\S+",re.I)
+        raw = (b'[{"name":"Authorization","value":"SYNTHETIC_OMIT"},'
+               b'{"value":["SYNTHETIC_OMIT"],"KEY":"Api-Key"},{"label":"Keep"}]')
+        self.assertEqual(extract("a.json",raw,unsafe=guard),("Keep","partial"))
+        raw = b'["Authorization","SYNTHETIC_OMIT"]'
+        self.assertEqual(extract("a.json",raw,unsafe=guard),(None,"unsafe"))
+
+    def test_html_declaration(self):
+        body = "<p>Кириллица</p>".encode("cp1251")
+        meta = b'<meta http-equiv="Content-Type" content="text/html; charset=windows-1251">'
+        doc = b"<head>"+b" "*3200+meta+b"</head>"+body
+        text,status = extract("a.HTM",doc)
+        self.assertEqual((text.strip(),status),("Кириллица","partial"))
+        for prefix in (b"",b"<!--"+meta+b"-->",b'<meta charset="UTF-8">'+meta,b"\xef\xbb\xbf"+meta):
+            self.assertEqual(extract("a.html",prefix+body),(None,"encoding"))
+        self.assertEqual(extract("a.html",b"<p>token&#61;omit</p>"),(None,"unsafe"))
+
+    def test_json(self):
+        for encoding in ("utf-8-sig","utf-16"):
+            raw = '{"entries":[{"name":"Иван","year":1897,"note":"\\u0410"}]}'.encode(encoding)
+            text,status = extract("a.JSON",raw)
+            self.assertEqual(status,"partial")
+            self.assertIn("Иван",text)
+            self.assertIn("1897",text)
+            self.assertIn("А",text)
+        for raw in (b'{"k":1,"k":2}',b'{"k":NaN}',b'{"k":Infinity}',b'[1,',b'{"k":"\\u0000"}',
+                    b"["*90+b'"test"'+b"]"*90,b" "*2097153):
+            self.assertIsNone(extract("a.json",raw)[0])
+
+    def test_json_exclusions(self):
+        raw = (b'{"name":"Example","api_\\u006bey":"omit","Authorization":["omit"],'
+               b'"cookie":{"nested":"omit"},"url":"https://example.invalid/omit",'
+               b'"value":"password=omit","privateKey":"omit","other":"Bearer omit"}')
+        text,status = extract("a.json",raw)
+        self.assertEqual(status,"partial")
+        self.assertIn("Example",text)
+        self.assertNotIn("omit",text)
+
+
+class Migrated(unittest.TestCase):
+    setUp = test_onboard_move.Move.setUp
+    cli = test_onboard_move.Move.cli
+    scan = test_onboard_move.Move.scan
+    move = test_onboard_move.Move.move
+
+    def test_search_derivatives(self):
+        docs = {"old.html":'<meta charset="windows-1251"><p>Синтетика</p><script>Suppressed</script>'.encode("cp1251"),
+                "records.json":(b'{"label":"DemoRecord","token":"Suppressed","note":"session_id=Suppressed",'
+                                b'"headers":[{"name":"Authorization","value":"Suppressed"}],"link":"file:///Suppressed"}')}
+        for name,raw in docs.items():
+            (self.src/name).write_bytes(raw)
+        result = self.move(self.scan()["sha256"],profile=True)
+        for item in result["derived"]:
+            if item["path"] in docs:
+                self.assertEqual(item["status"],"partial")
+                self.assertNotIn(b"Suppressed",(self.w/item["destination"]).read_bytes())
+        for name,raw in docs.items():
+            key = "imported-documents/"+name+".data"
+            self.assertEqual((self.w/key).read_bytes(),raw)
+            self.assertNotIn(key,result["unindexed"])
+        for word in ("Синтетика","DemoRecord"):
+            self.assertIn("krk-extracts/",self.cli("store","search",word))

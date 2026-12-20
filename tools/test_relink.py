@@ -95,3 +95,23 @@ class Receipt(unittest.TestCase):
         self.assertGreater(report["counts"]["documents"],0)
         (self.work/saved["file"]).write_bytes(b"%PDF-Edited")
         self.cli("project","relink","--json",rc=1)
+
+
+class Compound(unittest.TestCase):
+    def test_components(self):
+        import relink
+        hashes = {key:sha256(key.encode()).hexdigest() for key in ["a.jpg","b.jpg","c.jpg"]}
+        index = relink.indices(hashes,[])
+        def check(value,expected,files):
+            row = dict(artifact_id="A",source_url_or_path=value,sha256=hashes["c.jpg"])
+            state,info = relink.evaluate(row,hashes,index,True)
+            self.assertEqual(state,expected)
+            self.assertEqual(info["local_files"],files)
+        check("../a.jpg + ../b.jpg","conflict",["a.jpg","b.jpg"])
+        check("../a.jpg + ../missing.jpg","ambiguous",["a.jpg","c.jpg"])
+        for separator in (";../",";./",";"," + "):
+            check("lost.jpg"+separator+"gone.jpg","ambiguous",["c.jpg"])
+        check("https://example.invalid/a + ../b.jpg","conflict",["b.jpg"])
+        self.assertNotIn("a.jpg",relink.references("../a.jpg (2).jpg"))
+        self.assertNotIn("a.jpg",relink.references("../a.jpg (front) / ../b.jpg"))
+        self.assertEqual(relink.references("../../secret.jpg"),[None])

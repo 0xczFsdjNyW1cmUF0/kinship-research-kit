@@ -31,8 +31,94 @@ def previous_name(key):
     return "/".join("originals" if p=="working-copies" else p for p in key.split("/"))
 
 
+def references(value):
+    """Parse annotated skill references as inventory keys, never filesystem paths."""
+    value = value.strip()
+    if not value:
+        return []
+    parts = []
+    start = depth = 0
+    for i,c in enumerate(value):
+        if c=="(":
+            depth += 1
+        elif c==")" and depth:
+            depth -= 1
+        elif not depth and c in {";","+"} and i+1<len(value):
+            if c=="+" and not (i and value[i-1].isspace() and value[i+1].isspace()):
+                continue
+            if c==";" and not value[i+1].isspace():
+                if not value.startswith(("../","./"),i+1) or re.match(r"[a-zA-Z]+://",value[start:start+64].lstrip()):
+                    continue
+            parts.append(value[start:i].strip())
+            start = i+1
+    parts.append(value[start:].strip())
+    result = []
+    for part in parts:
+        if re.match(r"[a-zA-Z]+://",part):
+            continue
+        name = part.replace("\\","/")
+        prefix,separator,annotation = name.partition(" (")
+        if separator and re.search(r"[.]\w{1,10}$",prefix) and re.fullmatch(r"[^()]*[)]",annotation):
+            name = prefix
+        # Flattened skill exports keep paths relative to the former registers directory.
+        # Only match a single prefix, within the already isolated case.
+        name = name.removeprefix("../").removeprefix("./")
+        if (not name or ":" in name or any(k in {"",".",".."} for k in name.split("/"))):
+            result.append(None)
+        else:
+            result.append(name)
+    return result
+
+
+def aliases(hashes):
+    result = defaultdict(set)
+    for key in hashes:
+        result[key].add(key)
+        result["digest",hashes[key]].add(key)
+        result[previous_name(key)].add(key)
+    return result
+
+
+def resolve(row,paths,hashes):
+    value = row.get("source_url_or_path","")
+    keys = [value] if value in hashes else references(value)
+    if not keys:
+        return "external",[]
+    digest = row.get("sha256","").strip().lower()
+    files = []
+    incomplete = ambiguous = False
+    for key in keys:
+        choices = paths.get(key,())
+        if len(choices)>1:
+            ambiguous = True
+        if not choices:
+            incomplete = True
+        else:
+            files.extend(sorted(choices))
+    if ambiguous:
+        return "ambiguous",files
+    if incomplete:
+        if len(keys)>1 or (digest and any(c in (keys[0] or value) for c in ";+")):
+            return "partial",sorted(set(files).union(paths.get(("digest",digest),())))
+        if (keys[0] and digest
+                and re.fullmatch("[0-9a-f]{64}",digest)):
+            matches = paths.get(("digest",digest),())
+            if len(matches)==1:
+                return "by_digest",list(matches)
+            if matches:
+                return "ambiguous",sorted(matches)
+        if not digest and not value.startswith(("../","./","/")) and not re.search(
+                r"(?i)[.](?:txt|pdf|jp[e]?g|png|tiff?|html?|jsonl?|md|csv|ged|docx?|zip|xml|xlsx?)\b",value):
+            return "review_locator",[]
+        return "missing",[]
+    if digest and (len(files)!=1 or hashes[files[0]]!=digest):
+        return "digest_review",files
+    return ("verified" if digest else "path_only"),files
+
+
 def indices(hashes,receipts):
     index = defaultdict(set)
+    index["paths"] = aliases(hashes)
     for key,digest in hashes.items():
         index["sha256",digest].add(key)
         old = previous_name(key)
@@ -60,6 +146,9 @@ def evaluate(row,hashes,index,details):
     names = {row.get(k,"") for k in ("local_path","source_url_or_path")}
     local = [name for name in names if name.strip() and "://" not in name]
     named = set(local).intersection(hashes)
+    resolution,locations = resolve(row,index["paths"],hashes)
+    for key in locations:
+        reasons[key].add("migration_path")
     receipts = index.get(("receipt",aid),set())
     for key in named:
         reasons[key].add("registered_path")
@@ -78,11 +167,15 @@ def evaluate(row,hashes,index,details):
             if field!="source_title":
                 for key in index.get(("locator",value),()):
                     reasons[key].add("receipt_locator")
+    if resolution=="digest_review" and len(locations)==1:
+        named.update(locations)
     conflicts = (named | receipts)-matches if valid else set()
     if digest and not valid:
         state = "invalid_digest"
-    elif conflicts:
+    elif resolution=="digest_review" or conflicts:
         state = "conflict"
+    elif resolution in {"partial","ambiguous"}:
+        state = "ambiguous"
     elif len(matches)>1:
         state = "ambiguous"
     elif matches:
@@ -94,7 +187,7 @@ def evaluate(row,hashes,index,details):
     def candidate(key):
         return dict(file=key,sha256=hashes[key],hash_matches=key in matches if valid else None,
                     reasons=sorted(reasons.get(key,())))
-    return state,dict(artifact_id=aid,state=state,registered_sha256=digest if valid else None,
+    return state,dict(artifact_id=aid,reference_state=resolution,local_files=locations,state=state,registered_sha256=digest if valid else None,
                       multiple_hash_matches=len(matches)>1,multiple_hints=len(reasons.keys()-matches-conflicts)>1,
                       matches=[candidate(k) for k in sorted(matches)],
                       conflicts=[candidate(k) for k in sorted(conflicts)],
