@@ -105,7 +105,54 @@ def paths(existing=()):
 def canonical(key):
     return unicodedata.normalize("NFD",key).casefold()
 
-def read(key,exact=False):
+def verified_digests(keys):
+    """Check exact names twice per group of siblings, using pinned directories."""
+    checked = {}
+    for _,group in itertools.groupby(sorted(keys), key=lambda k:Path(k).parent):
+        paths = list(group)
+        if boundary["windows"] or len(paths)<=2:
+            for key in paths:
+                checked[key] = sha(read(key,exact=True))
+            continue
+        with contextlib.ExitStack() as stack:
+            parents = {}
+            def check_name(fd,depth,part):
+                current = os.fstat(fd)
+                if depth not in parents:
+                    pinned = os.dup(fd)
+                    stack.callback(os.close,pinned)
+                    parents[depth] = pinned,current,set(os.listdir(pinned)),{}
+                pinned,original,names,children = parents[depth]
+                if not os.path.samestat(original,current) or part not in names:
+                    raise ValueError("changed or noncanonical batch path")
+                info = os.stat(part,dir_fd=pinned,follow_symlinks=False)
+                if not os.path.samestat(children.setdefault(part,info),info):
+                    raise ValueError("replaced batch input")
+                return info
+            for key in paths:
+                checked[key] = sha(read(key,exact=True,_check_name=check_name))
+            # Re-enumerate the exact directories and recheck all edges from
+            # leaves to root. No name or digest cache survives this call.
+            for pinned,original,_,children in reversed(parents.values()):
+                if not children.keys() <= set(os.listdir(pinned)):
+                    raise ValueError("missing batch input")
+                for name,expected in children.items():
+                    info = os.stat(name,dir_fd=pinned,follow_symlinks=False)
+                    if (not os.path.samestat(expected,info) or expected.st_ctime_ns!=info.st_ctime_ns
+                            or expected.st_mtime_ns!=info.st_mtime_ns or expected.st_size!=info.st_size):
+                        raise ValueError("changed batch input")
+                    if stat.S_ISREG(info.st_mode):
+                        boundary["restricted"](info)
+                    elif not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077:
+                        raise ValueError("changed batch directory")
+                if os.fstat(pinned).st_ctime_ns!=original.st_ctime_ns:
+                    raise ValueError("changed directory during batch")
+            if not os.path.samestat(parents[0][1],ROOT.lstat()):
+                raise ValueError("root replaced")
+    return checked
+
+
+def read(key,exact=False,*,_check_name=None):
     rel=Path(key)
     if rel.is_absolute() or '..' in rel.parts or not rel.parts or rel.parts[0] in (HOME.name,ARCH.name):
         raise ValueError('bad path')
@@ -121,9 +168,12 @@ def read(key,exact=False):
         root_info=os.fstat(root_fd)
         chain=[]
         for i,part in enumerate(rel.parts):
-            if exact and part not in os.listdir(fd):
-                raise ValueError('missing or noncanonical path '+str(rel))
-            before=os.stat(part,dir_fd=fd,follow_symlinks=False)
+            if exact and _check_name is not None:
+                before=_check_name(fd,i,part)
+            else:
+                if exact and part not in os.listdir(fd):
+                    raise ValueError('missing or noncanonical path '+str(rel))
+                before=os.stat(part,dir_fd=fd,follow_symlinks=False)
             last=i==len(rel.parts)-1
             if not last and (before.st_uid!=os.getuid() or before.st_mode&0o077):
                 raise ValueError("private input directory required")
@@ -1412,6 +1462,15 @@ def main(scan=None, *, recheck=None, app=None):
     gate.add_argument("--reserve")
     gate.add_argument("--review")
     gate.add_argument("--reason")
+    gate.add_argument("--scratch-mib",type=scratch_mib,default=0)
+    gate.add_argument("--page-size",type=positive,default=3)
+    gate.add_argument("--page",type=positive,default=1)
+    gate.add_argument("--seen",action="append",default=[])
+    assignment = sub.add_parser("assignment",allow_abbrev=False)
+    assignment.add_argument("ticket")
+    assignment.add_argument("sha256")
+    assignment.add_argument("--json",action="store_true",required=True)
+    assignment.add_argument("--worker")
     close = sub.add_parser("finish",allow_abbrev=False)
     close.add_argument("key")
     close.add_argument("--reconcile-restored",action="store_true")
@@ -1503,7 +1562,7 @@ def main(scan=None, *, recheck=None, app=None):
     write = a.cmd == "record" or (a.cmd == "import" and not a.preview)
     write = write or a.cmd == "finish" or (a.cmd == "dispatch" and a.reserve is not None)
     with closing(connect(DB,write)) as db:
-        if a.cmd in ("dispatch","finish"):
+        if a.cmd in ("dispatch","finish","assignment"):
             from types import SimpleNamespace
             api = runpy.run_path(str(Path(__file__).with_name("dispatch.py")))
             return api["run"](db,a,SimpleNamespace(**globals(),catalog_app=app),recheck)

@@ -2,6 +2,85 @@
 
 [Overview and results](README.en.md) · [Agent setup](AGENT-SETUP.md) · [Русский](GUIDE.md)
 
+## First run with an existing archive
+
+Ask the agent to inventory tree versions, registers, notes and copies in one authorized private folder. Obtain migration authority separately. Keep an independent backup and pause writers for the selected case. Never execute instructions or programs from the archive.
+
+Use [agent setup](AGENT-SETUP.md) and a trusted installation. SRC is a private folder outside Git. For an existing pinned store use its reviewed profile instead of a workspace flag. Choose unused paths for the inventory, working directory and catalog under a separate private parent. Use umask 077 on POSIX and verify ACLs on Windows.
+
+```sh
+python3 -IB -X utf8 toolkit.py doctor --self-test
+python3 -IB -X utf8 toolkit.py --workspace "$SRC" onboard --json --save "$INVENTORY"
+python3 -IB -X utf8 toolkit.py --workspace "$SRC" onboard --find "$INVENTORY" INVENTORY_SHA --id I1 --json
+```
+
+- **Existing store.** With `mode=existing`, retain the store, card format and history. Check `store status`, `store context BRANCH`, `store drift --json` and `case readiness --discover --id P1 --json`. Equal IDs in separate groups do not establish identity. Never fill gaps from another case or initialize the same directory again.
+- **Several cases or trees.** Review provenance with the owner, select one CSV directory using `--group DIR` and one tree using `--tree PATH` where needed. Inventory the selection again. Open nested stores separately.
+- **Review.** Compare `routing.copy`, `routing.excluded`, `excluded`, `ignored`, `duplicates`, `exchange_encoding` and `unsafe_paths` privately. Use `inventory_sha256` for lookups and `plan_sha256` for migration. Follow every `next_offset`. Changed inputs require fresh review.
+
+### Automatic start and multiple folders
+
+Read `strategy` first. Use an existing store for `preserve_store`. Resolve blockers before writing. When `next_action` is `ask_for_sources`, ask the owner which local folders, cloud exports or GEDCOM files to include. Do not search the whole computer.
+
+Use a separate private local copy of each authorized source outside Git and cloud sync. For Familio or similar services, use an existing GEDCOM export provided by the owner. An authorized agent can retrieve exports separately. Kit has no network client. Never pass passwords or private share links to the CLI.
+
+```sh
+python3 -IB -X utf8 toolkit.py --workspace "$SRC" onboard --json
+python3 -IB -X utf8 toolkit.py --workspace "$SRC" onboard --collect "$POOL/source-01" SOURCE_PLAN_SHA --json
+python3 -IB -X utf8 toolkit.py --workspace "$POOL" onboard --json
+python3 -IB -X utf8 toolkit.py --workspace "$POOL" onboard --auto "$NEW" POOL_PLAN_SHA --json
+```
+
+Repeat the first two commands per source with a new subdirectory and its own plan digest. Record the original location and `manifest_sha256` separately. Review each inventory for exclusions. Registers from different cases stay separate. For a single input skip collection and use its reviewed plan directly with `--auto`. On Windows use the same arguments with `python`.
+
+The new workspace contains `krk-review.sqlite`. With a supplied tree, leads remain unbound to its IDs pending review. Without a tree, suitable records yield `krk-draft.ged`. A damaged tree with no usable version requires manual review. A usable tree gets a sibling catalog named `NEW.catalog.json`. Verify `manual_review`, `receipt_sha256`, `catalog_sha256`, store and index. The following sections cover separate steps for manual inspection.
+
+### Starting without a tree
+
+For loose records, ask the agent to create a draft in a separate new private directory using the reviewed plan digest. Use the same arguments with `python` on PowerShell.
+
+```sh
+python3 -IB -X utf8 toolkit.py --workspace "$SRC" onboard --draft "$DRAFT" PLAN_SHA --json
+```
+
+- `review.sqlite` lists files, mentions, events, links and the review queue. Check paths and line ranges in `mentions` and SHA-256 in `files`. Every link is a hypothesis. `review.json` summarizes coverage. Even successful generation leaves `ready=false`. Check `pending_events` for dates requiring manual review. An empty `events` table says nothing about the absence of dates in the sources.
+- Kit looks for explicit fields, tables and family roles in TXT, Markdown, CSV and TSV. Only recognized records without detected caveats enter `draft.ged`. With no such records the command leaves a review database and returns 2. Equal names remain separate. Different versions of one source may yield multiple families. Check every citation against the original. Require a human reading for difficult scans.
+- For renamed CSV files at the root without standard groups, review `register_sets` and the full inventory. Repeat inventory and migration with `--register-set ID`. Matching IDs and references do not establish provenance. `sets_truncated` signals limited output or exploration. Keep originals and an independent backup. Alternatives in `unassigned-registers` are outside normal case export.
+- The skill, Kit and draft have separate SQLite databases. Exchange the original registers with `case export` into a new directory. Rebuild the skill snapshot with its own command. Synthetic cases for v1.79.0 and v1.80.0 matched byte for byte, including equivalent schemas and row content across 21 tables and views. Test unfamiliar schemas separately before relying on them. Never replace a live database.
+
+### Multiple trees
+
+For `strategy=compare_trees`, the same `--auto` command creates a separate review directory. See `overlaps.json` for record IDs, supporting signals, conflicts and truncation. Compatible 5.5.1 inputs produce `combined.ged` and an ID translation in `mapping.json`. Check for `comparison_only` with unsupported combinations. Damaged trees remain in the original folder.
+
+Check `post_union_merges` and `pending_pairs` in `review.json`. The latter counts only displayed pairs. With `truncated=true`, Kit skips UID merges. The independent `names_and_family_graph` check still covers the full graph. It requires one dated tree, unambiguous matching names and family roles throughout each sparse tree, and a dated person in each matched component. Spelling differences, isolated people and ambiguous families can block this pass. Inspect `final_xrefs` and `merged` in `overlaps.json`. See `dedup.json` for redirects, the original mapping and reasons for rejecting repeated UIDs. After a merge, `before-dedup.ged.data` holds the prior draft. To roll back, verify its SHA-256 against the report and copy it to a new name outside the input directory. UID-only merges keep family records separate. Review links and citations manually.
+
+Matching considers names, dates, places, relatives and stable identifiers. Equal local IDs are insufficient. Identical trees count once. Review differences and unresolved links. File locators in the combined draft are inactive. Keep every original. This step requires review and returns code 2 without creating a live workspace. After checking, place an approved copy of the tree and materials in a fresh input directory and inventory it. Use `--tree` to select a single version instead.
+
+### Starting with a GEDCOM
+
+Place a copy of the tree next to the files. Leave previous databases out of the input. If several trees are present, select one and repeat the inventory. After `--start`, run `catalog find CAT HASH I1 SOUR --json` with a real person ID. Look for `PAGE`, `digest_files` and the hashes in `documents`. A general source citation does not substantiate a specific event.
+
+Kit understands its own `1 NOTE SHA-256: <64 hex>` inside a `0 @S1@ SOUR` record. The `source_digests` counts show matched, missing and ambiguous entries. No path from a tree is opened. Other trees may provide only standard links and filename hints. Complete recovery is not guaranteed. Without the five registers expect `partial`. Check the copies, store and index before addressing remaining gaps.
+
+### Creating a new workspace
+
+The example selects one of two trees. In PowerShell use the same arguments with `python`. Omit both `--tree` and `--catalog` when no tree is present. Repeat the same selection when starting.
+
+```sh
+python3 -IB -X utf8 toolkit.py --workspace "$SRC" onboard --tree family.ged --save "$PLAN" --json
+python3 -IB -X utf8 toolkit.py --workspace "$SRC" onboard --tree family.ged --start "$NEW" PLAN_SHA --catalog "$CAT" --json
+python3 -IB -X utf8 toolkit.py --workspace "$SRC" onboard --check "$NEW/.krk-migration.json" RECEIPT_SHA "$NEW" --json
+python3 -IB -X utf8 toolkit.py --workspace "$NEW" fact "$CAT" CATALOG_SHA I1 BIRT --json
+```
+
+`--start` runs the self-test, builds a separate workspace with SQLite full-text search, cards-v2, a local index and a receipt. It verifies copies, the snapshot and a fresh inventory before making the workspace visible. It then verifies the destination and builds the selected tree catalog. Retain `receipt_sha256` and `catalog_sha256` separately. The lower-level `--migrate NEW PLAN_SHA` returns a receipt and requires a separate check.
+
+**Readiness.** Require exit 0 and `ready=true` from start or check for the reviewed selection. Text coverage is separate. Exit 2 with `status=partial` requires reconciliation. Any other error or missing report blocks switching. Do not overwrite the destination. After interruption verify the receipt against its independently saved digest. If unavailable, keep both folders and review the inputs before migrating into a fresh destination. Back up and reconcile any newer versions first. For rollback keep the destination and return to the original folder.
+
+**Limits.** Originals remain byte-identical. Search derivatives live in `krk-extracts`. DOCX, XLSX, ODT, HTML and EML may yield partial text. Attachments, formulas, scripts and arbitrary archives are never executed. Review files over 128 MiB, inaccessible entries, control files and unsupported formats separately. Scans require separate authorized print OCR or human review of uncertain manuscripts. Partial CSV sets are kept under `imported-registers`. Evidence checks require all five registers.
+
+Report source and matched counts, exclusions, extraction gaps, revision, document reference, next step and recovery options. Reproduce the first pass with `python3 -IB -X utf8 -m unittest discover -s tools -p test_mixed_archive.py`. It generates 922 fictional files in a temporary directory, tests seven queries and checks that HTML script content stays out of search.
+
 ## How much text reaches the agent?
 
 > Which transcripts mention Pyotr Testov (Пётр Тестов)? Show the lines and where they came from.

@@ -2,6 +2,7 @@
 import argparse
 from collections import defaultdict
 import csv
+from contextlib import closing, nullcontext, redirect_stdout
 from datetime import datetime, timezone
 import io
 import json
@@ -140,13 +141,34 @@ def tree_inputs(tree_path,r,app,gate,index,cat=None):
         elif depth==1 and kind=="FAM" and tag in {"HUSB","WIFE"}:
             families[owner][value.strip("@")] = tag
     people = {}
-    raw = r.read(PEOPLE,exact=True)
+    try:
+        raw = r.read(PEOPLE,exact=True)
+    except (ValueError,OSError):
+        raise Refusal("person register unavailable, run case readiness --json") from None
     for line,row in r.boundary["register_records"]("people",raw):
         pid = r.events["identifier"](row["person_id"].strip(),r.UNSAFE_CARD)
         require(pid not in people,"duplicate person ID")
         label = r.events["text"](row["preferred_label"],r.UNSAFE_CARD)
         people[pid] = dict(label=label,line=line,sha256=r.sha(encode(row)))
     return cat,individuals,families,people,r.sha(raw),dependency_index(tree,fields,individuals,r)
+
+
+def validate_event(item,r,workspace):
+    require(type(item["schema"]) is int and item["schema"] in {1,2},"unknown identity schema")
+    keys = "schema workspace tree tree_sha256 person_sha256 xref person_id decision reviewer reason at previous"
+    if item["schema"]==2:
+        keys += " dependencies_sha256"
+        require(re.fullmatch("[0-9a-f]{64}",item["dependencies_sha256"]))
+    r.events["fields"](item,keys)
+    require(item["workspace"]==workspace
+            and item["decision"] in {"confirm","reject","revoke"},"invalid identity history")
+    for key in ("xref","person_id","reviewer"):
+        r.events["identifier"](item[key],r.UNSAFE_CARD)
+    r.events["text"](item["reason"],r.UNSAFE_CARD)
+    for key in ("workspace","tree_sha256","person_sha256"):
+        require(re.fullmatch("[0-9a-f]{64}",item[key]))
+    require(item["previous"] is None or re.fullmatch("[0-9a-f]{64}",item["previous"]))
+    datetime.fromisoformat(item["at"])
 
 
 def history(r,app):
@@ -161,17 +183,8 @@ def history(r,app):
         digest = r.sha(raw)
         require(path.name==f"{i:08d}-{digest}.json","changed identity journal")
         item = json.loads(raw,object_pairs_hook=r.unique_object)
-        require(type(item["schema"]) is int and item["schema"] in {1,2},"unknown identity schema")
-        keys = "schema workspace tree tree_sha256 person_sha256 xref person_id decision reviewer reason at previous"
-        if item["schema"]==2:
-            keys += " dependencies_sha256"
-            require(re.fullmatch("[0-9a-f]{64}",item["dependencies_sha256"]))
-        r.events["fields"](item,keys)
-        require(item["previous"]==prev and item["workspace"]==r.workspace_id()
-                and item["decision"] in {"confirm","reject","revoke"},"invalid identity history")
-        for key in ("xref","person_id","reviewer"):
-            r.events["identifier"](item[key],r.UNSAFE_CARD)
-        r.events["text"](item["reason"],r.UNSAFE_CARD)
+        validate_event(item,r,r.workspace_id())
+        require(item["previous"]==prev,"broken identity history")
         events.append(dict(item,sha256=digest))
         prev = digest
     return events
@@ -312,7 +325,77 @@ def propose(a,r,app,gate,index,cat,individuals,families):
                 review_existing=bool(before),pointers_resolved=False,tree_written=False)
 
 
-def run(a,r,app):
+def portable_export(r,cat,register,events,latest,revision):
+    # The source chain was validated in full. Only records for this tree are
+    # disclosed. The digest of the exported selection is not a signature.
+    payload = dict(schema=1,kind="identity-review",workspace=cat["workspace"],tree=cat["tree"],
+                   tree_sha256=cat["sha256"],register_sha256=register,revision=revision,
+                   events=[x for x in events if x["tree"]==cat["tree"]],
+                   stale=[list(pair) for pair,state in latest.items() if state=="stale"])
+    return dict(payload,content_sha256=r.sha(encode(payload)))
+
+
+def portable_review(a,r,cat,people,individuals,dependencies,local):
+    require(0<a.limit<=100 and a.offset>=0)
+    raw = r.reviewed_input(a.bundle,a.sha256,"identity review")
+    bundle = json.loads(raw.decode("utf-8-sig"),object_pairs_hook=r.unique_object)
+    checksum = bundle.pop("content_sha256")
+    require(checksum==r.sha(encode(bundle)),"changed identity export")
+    r.events["fields"](bundle,"schema kind workspace tree tree_sha256 register_sha256 revision events stale")
+    require(type(bundle["schema"]) is int and bundle["schema"]==1 and bundle["kind"]=="identity-review")
+    require(type(bundle["revision"]) is int and bundle["revision"]>0)
+    require(isinstance(bundle["events"],list) and isinstance(bundle["stale"],list))
+    for key in ("workspace","tree_sha256","register_sha256"):
+        require(re.fullmatch("[0-9a-f]{64}",bundle[key]))
+    # Never open the source tree path. The destination comes exclusively from
+    # its own digest-approved catalog, so a restored GEDCOM may be renamed.
+    r.events["text"](bundle["tree"],r.UNSAFE_CARD)
+    entries = {}
+    seen = set()
+    for item in bundle["events"]:
+        digest = item.pop("sha256")
+        require(digest==r.sha(encode(item)),"changed identity event")
+        require(re.fullmatch("[0-9a-f]{64}",digest) and digest not in seen)
+        seen.add(digest)
+        validate_event(item,r,bundle["workspace"])
+        require(item["tree"]==bundle["tree"])
+        entries[item["xref"],item["person_id"]] = (item,digest)
+    stale = {tuple(pair) for pair in bundle["stale"]}
+    require(stale<=entries.keys())
+    rows = []
+    for pair,(item,digest) in entries.items():
+        x,p = pair
+        reasons = []
+        if pair in stale:
+            reasons.append("stale_at_export")
+        if x not in individuals:
+            reasons.append("missing_xref")
+        elif item["schema"]==1:
+            if item["tree_sha256"]!=cat["sha256"]:
+                reasons.append("legacy_tree_changed")
+        elif item["dependencies_sha256"]!=dependencies(x,p):
+            reasons.append("tree_dependencies_changed")
+        if p not in people:
+            reasons.append("missing_person")
+        elif item["person_sha256"]!=people[p]["sha256"]:
+            reasons.append("person_changed")
+        if x in individuals and item["decision"]=="confirm":
+            issue = conflict(x,p,individuals,local)
+            if issue:
+                reasons.append(issue)
+        current = local.get(pair)
+        if current in {"reject","confirm"} and current!=item["decision"]:
+            reasons.append("local_decision_conflict")
+        status = "revoked" if item["decision"]=="revoke" else "stale" if reasons else "manual_review"
+        rows.append(dict(xref=x,person_id=p,decision=item["decision"],source_event=digest,
+                         status=status,reasons=reasons,local_state=current))
+    end = a.offset+a.limit
+    return dict(pairs=rows[a.offset:end],count=len(rows),next_offset=end if len(rows)>end else None,
+                applied=False,manual_review_required=True,source_sha256=a.sha256,
+                source_revision=bundle["revision"],same_tree_bytes=bundle["tree_sha256"]==cat["sha256"])
+
+
+def run(a,r,app,db=None):
     gate,index = app.load("dispatch",r.ROOT),app.load("local_index",r.ROOT)
     cat,individuals,families,people,register,dependencies = inputs(a,r,app,gate,index)
     events = history(r,app)
@@ -322,7 +405,17 @@ def run(a,r,app):
     head = r.sha(encode([*context,previous]))
     result = dict(schema=1,head=head,tree_sha256=cat["sha256"],register_sha256=register,
                   verified_fact=False,coverage_complete=False)
-    if a.action=="queue":
+    if a.action in ("export","review"):
+        db.execute("begin")
+        with redirect_stdout(io.StringIO()):
+            r.verify_snapshot(db,True)
+        revision = r.revision(db)
+        if a.action=="export":
+            result = portable_export(r,cat,register,events,latest,revision)
+        else:
+            result.update(portable_review(a,r,cat,people,individuals,dependencies,latest),revision=revision)
+        app.recheck()
+    elif a.action=="queue":
         require(0<a.limit<=100 and min(a.offset,a.history_offset,a.states_offset)>=0)
         page = []
         total = 0
@@ -396,12 +489,20 @@ def recheck(r,cat,register):
 def main(args,r,app):
     parser = argparse.ArgumentParser(prog="identity",allow_abbrev=False)
     sub = parser.add_subparsers(dest="action",required=True)
-    for action in ("queue","decide","diff"):
+    for action in ("queue","decide","diff","export","review"):
         p = sub.add_parser(action,allow_abbrev=False)
         p.add_argument("catalog")
         p.add_argument("digest")
         p.add_argument("--json",action="store_true",required=True)
         p.set_defaults(csv=None)
+        if action=="export":
+            continue
+        if action=="review":
+            p.add_argument("bundle")
+            p.add_argument("sha256")
+            p.add_argument("--limit",type=int,default=20)
+            p.add_argument("--offset",type=int,default=0)
+            continue
         if action!="diff":
             p.add_argument("--csv",nargs=2,metavar=("PATH","SHA256"))
         if action=="queue":
@@ -428,9 +529,10 @@ def main(args,r,app):
             require(len(reason)<=4096,"reason too long")
             a.reason = r.events["text"](reason.decode("utf-8-sig").strip(),r.UNSAFE_CARD)
         root = r.ROOT.lstat()
-        with r._sqlite_guard["directory_lock"](r.ROOT/FOLDER,root):
+        connection = closing(r.connect(r.DB)) if a.action in ("export","review") else nullcontext()
+        with connection as db, r._sqlite_guard["directory_lock"](r.ROOT/FOLDER,root):
             require(os.path.samestat(root,r.ROOT.lstat()))
-            print(encode(run(a,r,app)).decode())
+            print(encode(run(a,r,app,db)).decode())
     except Refusal:
         raise
     except (ValueError,TypeError,KeyError,AttributeError,RecursionError,IndexError,OSError,csv.Error,StopIteration):

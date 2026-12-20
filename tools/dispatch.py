@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import runpy
+import shutil
 
 PREFIX = "krk-dispatch-"
 MEDIA = {".png",".jpg",".jpeg",".tif",".tiff",".heic",".pdf",".webp",".jp2",".djvu"}
@@ -163,10 +164,7 @@ def inputs(r, a, db):
     person = r.review["person"](db,reg,pid,False)
     coverage = r.review["numeric_coverage"](db,search) if not check["restrictions"] else None
     r.review["brief_check"](check)
-    return plan,dict(tree=tree,media=media,claim_ids=[c["claim_id"] for c in person["claims"]],
-                     artifact_ids=[c["artifact_id"] for c in person["artifacts"]],
-                     claims=person["claims"][:3],artifacts=person["artifacts"][:3],
-                     details_omitted=len(person["claims"])>3 or len(person["artifacts"])>3,
+    return plan,dict(tree=tree,media=media,claims=person["claims"],artifacts=person["artifacts"],
                      history=check,ranges=coverage)
 
 
@@ -180,6 +178,71 @@ def slots(db,r):
             continue
         owner, = db.execute("select author from versions where id=?",(v,)).fetchone()
         yield dict(key=key,version=v,owner=owner),json.loads(card["source"])
+
+
+def space(r,reserved,requested):
+    # A logical budget in this coordinator's database, not an OS allocation.
+    free = shutil.disk_usage(r.ROOT).free
+    return dict(reserved_mib=reserved,requested_mib=requested,minimum_free_mib=5120,
+                available=free>(5120+reserved+requested)*1024**2)
+
+
+def scratch(meta):
+    size = meta.get("scratch_mib",0)  # Existing assignments predate the optional budget.
+    require(type(size) is int and size>=0,"invalid reservation budget")
+    return size
+
+
+def ticket(slot,meta):
+    return dict(schema=1,**slot,workspace=meta["workspace"],plan_sha256=meta["plan_sha256"],
+                review_sha256=meta["review_sha256"],scratch_mib=scratch(meta))
+
+
+def assignment(db,r,a):
+    raw = r.reviewed_input(a.ticket,a.sha256,"assignment",limit=65536)
+    try:
+        item = json.loads(raw.decode("utf-8-sig"),object_pairs_hook=r.unique_object)
+    except (ValueError,RecursionError):
+        raise ValueError("invalid assignment ticket") from None
+    require(isinstance(item,dict) and item.get("workspace")==r.workspace_id(),"wrong coordinator workspace")
+    matches = [(s,m) for s,m in slots(db,r) if s["key"]==item.get("key")]
+    require(len(matches)==1,"no active assignment")
+    slot,meta = matches[0]
+    require("plan_sha256" in meta and "review_sha256" in meta
+            and (a.worker is None or a.worker==slot["owner"])
+            and encode(item)==encode(ticket(slot,meta)),"assignment conflict")
+    return dict(schema=1,**slot,active=True,authorized=False,revision=r.revision(db),
+                plan_sha256=meta["plan_sha256"],scratch_mib=scratch(meta),coverage_complete=False)
+
+
+def report_page(report,a,r,workspace):
+    require(1<=a.page_size<=100,"invalid page size")
+    groups = ((report,"claims"),(report,"artifacts"),
+              (report["media"],"candidates"),(report["media"],"saved"))
+    counts = {key:len(group[key]) for group,key in groups}
+    pages = max(1,(max(counts.values())+a.page_size-1)//a.page_size)
+    require(1<=a.page<=pages,"invalid dispatch page")
+    report.update(counts=counts,pages=pages,page_size=a.page_size,details_omitted=pages>1)
+    review = r.sha(encode([workspace,report]))
+    def page_rows(page):
+        start = (page-1)*a.page_size
+        return {key:group[key][start:start+a.page_size] for group,key in groups}
+
+    def receipt(page):
+        return r.sha(encode(["dispatch-page-v1",review,page,page_rows(page)]))
+
+    if a.reserve is None:
+        require(not a.seen,"page receipts only apply to reservation")
+    elif pages>1 or a.seen:
+        require(len(a.seen)==pages and set(a.seen)=={
+            receipt(page) for page in range(1,pages+1)},"review every dispatch page")
+    report.update(page=a.page,next_page=a.page+1 if a.page<pages else None,
+                  review_sha256=review,page_sha256=receipt(a.page))
+    selected = page_rows(a.page)
+    for group,key in groups:
+        group[key] = selected[key]
+    report["claim_ids"] = [c["claim_id"] for c in report["claims"]]
+    report["artifact_ids"] = [c["artifact_id"] for c in report["artifacts"]]
 
 
 def finish(db,r,a,recheck):
@@ -235,7 +298,9 @@ def inspect(db,r,a,recheck):
     meta = dict(area=area,question=question,span=span,workspace=workspace,binding=binding,
                 search=fingerprint(r,search))
     active = []
+    reserved = 0
     for slot,old in slots(db,r):
+        reserved += scratch(old)
         same = old["question"]==question
         overlap = old["area"]==area and (not span or
                   max(span[0],old["span"][0])<=min(span[1],old["span"][1]))
@@ -251,21 +316,30 @@ def inspect(db,r,a,recheck):
     rev = r.revision(db)
     report.update(schema=1,revision=rev,authorized=False,coverage_complete=False,
                   decision=decision,active=active,plan_sha256=a.sha256)
-    report["review_sha256"] = r.sha(encode([workspace,report]))
+    report["space"] = space(r,reserved,a.scratch_mib)
+    report_page(report,a,r,workspace)
     if a.reserve is None:
         require(a.review is None and a.reason is None)
         return report
     require(r.extended_format(db),"reserve requires cards-v2")
     require(decision=="review_local" and a.review==report["review_sha256"],"assignment requires fresh review")
+    require(report["space"]["available"],"insufficient assignment space")
+    meta.update(plan_sha256=a.sha256,review_sha256=a.review,scratch_mib=a.scratch_mib)
     r.events["text"](a.reason,r.UNSAFE_CARD)
     key = "@"+PREFIX+r.sha(encode([workspace,rev,meta]))
     require(not r.head(db,key))
     def confirm():
         if recheck:
             recheck()
-        require(workspace==r.workspace_id() and inputs(r,a,db)[1]["media"]==report["media"],
+        fresh = inputs(r,a,db)[1]
+        require(workspace==r.workspace_id() and fresh["tree"]==report["tree"]
+                and r.sha(encode([workspace,a.sha256,fresh["media"]]))==binding,
                 "changed assignment inputs")
-    return save(db,r,key,0,a.reserve,"reserved",a.reason,meta,confirm)
+        require(space(r,sum(scratch(old) for _,old in slots(db,r)),0)["available"],
+                "insufficient assignment space")
+    result = save(db,r,key,0,a.reserve,"reserved",a.reason,meta,confirm)
+    result["ticket"] = ticket(dict(key=key,version=result["revision"],owner=a.reserve),meta)
+    return result
 
 
 def run(db,a,r,recheck):
@@ -275,5 +349,10 @@ def run(db,a,r,recheck):
         db.execute("begin")
         with contextlib.redirect_stdout(io.StringIO()):
             r.verify_snapshot(db,True)
-        result = finish(db,r,a,recheck) if a.cmd=="finish" else inspect(db,r,a,recheck)
+        if a.cmd=="assignment":
+            result = assignment(db,r,a)
+            if recheck:
+                recheck()
+        else:
+            result = finish(db,r,a,recheck) if a.cmd=="finish" else inspect(db,r,a,recheck)
     print(json.dumps(result))

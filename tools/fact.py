@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import sys
 
 
 def select(item,keys):
@@ -47,8 +48,11 @@ def event_data(found,sections,gaps,direct):
         if entry["unresolved"] or any(row["unresolved"] for row in rows):
             gaps.add("unresolved_reference")
         for row in rows:
+            for path in row.get("digest_files",[]):
+                sections["source_files"].append(dict(anchor,file=path,sha256=found["documents"][path],
+                    origin="gedcom_source_digest",record_owner=row["owner"],record_line=row["line"]))
             for path in row["files"]:
-                linked = ((entry["line"],row["owner"],path) in direct or
+                linked = not path.lower().endswith((".csv",".tsv",".markdown")) and ((entry["line"],row["owner"],path) in direct or
                           (entry["line"],row["owner"],None) in direct and row["tag"]=="FILE")
                 key = "copies" if linked else "source_files"
                 sections[key].append(dict(anchor,file=path,sha256=found["documents"][path],
@@ -67,7 +71,14 @@ def event_data(found,sections,gaps,direct):
 
 
 def reviewed_artifacts(found,snapshot,artifacts,sections,gaps):
-    mismatches = list(found["hash_mismatches"])
+    # A registered digest can recover renamed bytes without establishing
+    # which event the page depicts. Keep these out of direct event copies.
+    sections["hash_matches"] = [row for row in found["hash_matches"] if row["artifact_id"] in artifacts]
+    sections["hash_warnings"] = [dict(artifact_id=aid,warnings=warnings)
+                                 for aid,warnings in found["hash_warnings"].items() if aid in artifacts]
+    if sections["hash_warnings"]:
+        gaps.add("review_artifact_locations")
+    mismatches = [row for row in found["hash_mismatches"] if row[0] in artifacts]
     for receipt in found.get("captures",[]):
         aid = receipt["artifact"]
         row = snapshot.rows["artifacts"].get(aid) if snapshot else None
@@ -135,13 +146,15 @@ def person_context(db,r,pid,reg,snapshot,artifacts,sections,gaps):
             result=row["result_status"],coverage="unknown",key=path,version=version,line=line,
             locator=row.get("locator",""),reviewed=row.get("reviewed","")))
     fields = [f for e in sections["events"] for f in e["fields"]]
+    overlapping = []
+    rest = []
     for search in sections["searches"]:
         line = page_overlap(review,search.get("locator",""),search.get("reviewed",""),fields)
+        (overlapping if line else rest).append(search)
         if line and search["result"] in ("not_found","negative"):
             sections["conflicts"].append(dict(kind="possible_negative_overlap",search=search["id"],
                 page_line=line,scope="locator_only"))
-    sections["searches"].sort(key=lambda row:not page_overlap(review,row.get("locator",""),
-                                                            row.get("reviewed",""),fields))
+    sections["searches"] = overlapping + rest
     return holds
 
 
@@ -152,7 +165,7 @@ def scan_context(db,r,sections,holds,gaps):
     fields = [f for e in sections["events"] for f in e["fields"]]
     for row in r.review["scan_rows"](db,legacy):
         copy = attached(row,"copies")
-        source = attached(row,"source_files")
+        source = attached(row,"source_files") or attached(row,"hash_matches")
         overlap = page_overlap(r.review,row["locator"],row["range"],fields)
         if copy or source or row["key"] in holds or overlap:
             scope = ("copy" if copy else "source_context" if source else
@@ -182,26 +195,22 @@ def locked(a,r,app,db):
     api = app.load("identity",r.ROOT)
     catalog = app.load("catalog",r.ROOT)
     page = argparse.Namespace(**vars(a))
-    page.offset = 0
-    found = catalog.find(page,r,index,gate,app)
-    cat = json.loads(r.reviewed_input(a.catalog,a.digest,"catalog"),object_pairs_hook=r.unique_object)
-    # Verify all candidates once, independently of the output cursor. Reuse
-    # already verified digests when following the remaining catalog links.
-    if found["next_offset"] is not None:
-        page.offset = found["next_offset"]
-        page.limit = found["candidate_count"]-page.offset
-        tail = catalog.lookup(page,r,index,gate,cat,found["documents"],a.xref,a.event)
-        if tail["next_offset"] is not None or len(tail["candidates"])!=page.limit:
-            raise ValueError("incomplete catalog")
-        found["hash_mismatches"].extend(tail["hash_mismatches"])
+    # The output cursor is independent of evidence verification. Check the
+    # whole candidate set in one lookup using a single catalog snapshot.
+    page.offset,page.limit = 0,sys.maxsize
+    found,cat = catalog.find(page,r,index,gate,app,return_catalog=True)
+    if found["next_offset"] is not None or len(found["candidates"])!=found["candidate_count"]:
+        raise ValueError("incomplete catalog")
+    tree_path,tree_digest = cat["tree"],cat["sha256"]
+    del cat
     history = api.history(r,app)
-    states = api.live_states(cat["tree"],r,app,history)
+    states = api.live_states(tree_path,r,app,history)
     ids = [p for (x,p),state in states.items() if x==a.xref and state=="confirm"]
     pid = ids[0] if len(ids)==1 else None
     sections = {k:[] for k in ("events","copies","source_files","claims","searches","conflicts","scan_reviews")}
     gaps = set()
-    tree = r.read(cat["tree"],exact=True)
-    if r.sha(tree)!=cat["sha256"]:
+    tree = r.read(tree_path,exact=True)
+    if r.sha(tree)!=tree_digest:
         raise ValueError("changed tree")
     artifacts = event_data(found,sections,gaps,direct_files(tree,r,app))
     with redirect_stdout(io.StringIO()):
@@ -228,16 +237,18 @@ def locked(a,r,app,db):
         step = "compare_original_and_counterevidence"
     elif not sections["events"]:
         step = "check_event_assignment"
+    elif not sections["copies"] and sections["hash_matches"]:
+        step = "review_registered_copy"
     elif not sections["copies"]:
         step = "locate_original"
     else:
         step = "inspect_original_and_locator"
     app.recheck()
-    if api.history(r,app)!=history or r.sha(r.read(cat["tree"],exact=True))!=cat["sha256"]:
+    if api.history(r,app)!=history or r.sha(r.read(tree_path,exact=True))!=tree_digest:
         raise ValueError("changed inputs")
     counts = {key:len(rows) for key,rows in sections.items()}
     end = a.offset+a.limit
-    return dict(schema=1,revision=revision,xref=a.xref,event=a.event,tree_sha256=cat["sha256"],
+    return dict(schema=1,revision=revision,xref=a.xref,event=a.event,tree_sha256=tree_digest,
                 candidate_count=found["candidate_count"],person_id=pid,counts=counts,gaps=sorted(gaps),next_step=step,
                 next_offset=end if max(counts.values())>end else None,
                 verified_fact=False,coverage_complete=False,authorized=False,

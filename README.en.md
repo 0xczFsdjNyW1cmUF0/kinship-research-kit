@@ -6,6 +6,18 @@
 
 > “Find the birth record for I1. Check my archive first. Show me the page if the spelling is uncertain. Assign only the remaining gaps to other agents.”
 
+## Point the agent at a folder. Kit chooses how to start
+
+**With a GEDCOM**, Kit preserves the tree, builds a catalog and collects separate leads from documents. Follow a person ID back to a source line. A supported SHA-256 note in the tree can recover identical files after a rename.
+
+**With loose files only**, Kit extracts what it can from notes and tables. It builds a review database and, when there is enough information, a GEDCOM draft. Expect gaps. Namesakes stay separate, uncertain dates await review and difficult scans need a human reader.
+
+**With an empty folder**, the agent asks where to find materials. Combine copies from multiple directories, including local cloud exports and downloaded GEDCOM files. Kit never signs into accounts or reinitializes an existing store. With multiple trees, Kit looks for people in common and combines compatible GEDCOM files into a separate draft.
+
+**Two versions of one tree.** When one has dates and the other only names and relationships, Kit compares family members and their roles. If the entire sparse tree maps uniquely, you get a single set of records with dates. Record numbers can differ. For other trees, a second pass checks duplicates by UID. Only unambiguous pairs with the same stable ID, matching name, full birth date and compatible family links can merge in the draft. Kit keeps both citations and a pre-merge copy. Disputed pairs stay separate.
+
+**Two clean starts with the same material.** From 1,348 randomly named files Kit extracted 89 mentions of couples. It found no parent links and held 20 possible dates for review. After adding only that GEDCOM to a fresh copy, the agent traced all 178 individual records to source lines across 30 files. This checks links. A family can appear more than once. [Run and verify both workflows](GUIDE.en.md).
+
 ## What Kit adds to the skill
 
 The skill already includes SQLite, registers and evidence review procedures. Kit adds checks at three points.
@@ -18,14 +30,14 @@ The skill already includes SQLite, registers and evidence review procedures. Kit
 
 **393 tokens instead of 16,822** in command output when locating three gaps across 1,000 pages. We counted response text using `o200k_base`.
 
-On a copy of a real archive with 27,000+ files, ten `catalog find --limit 3` queries against a ready catalog took **1.147 s in one batch** versus 11.908 s separately. Brief mode cut the same batch from 100,134 to 8,629 tokens. A deeper `fact` check for one event with 499 candidates took 17.19 s while other tests were running.
+On a copy of a real archive with 27,000+ files, ten `catalog find --limit 3` queries against a ready catalog took **1.483 s in one batch** versus 13.724 s separately. Brief mode cut the same batch from 100,134 to 8,629 tokens. The deeper `fact` check also reads originals, including candidates beyond the first page.
 
 | Fictional case | Tokens, skill → with Kit | Time, skill → with Kit |
 |---|---:|---:|
-| Locate 30 unread pages | 16,822 → 393 | 316 → 395 ms |
-| Find one birth citation | 1,410 → 181 | 348 → 366 ms |
-| Collect 10 death citations | 11,886 → 1,814 | 349 → 342 ms |
-| Find 100 christening citations | 120,523 → 17,924 | 420 → 347 ms |
+| Locate 30 unread pages | 16,822 → 393 | 370 → 459 ms |
+| Find one birth citation | 1,410 → 181 | 646 → 708 ms |
+| Collect 10 death citations | 11,886 → 1,814 | 502 → 434 ms |
+| Find 100 christening citations | 120,523 → 17,924 | 517 → 436 ms |
 
 We compared standard skill 1.80.0 output with brief Kit responses on prepared data. Gap calculation needs confirmed `cards-v2` events. A narrow SQL query or line filter can be faster and smaller. Measurements cover command time and response tokens. Total research costs remain unknown. [Method](examples/research-benchmark.md) · [Two-agent pilot](examples/pilot.md).
 
@@ -36,9 +48,9 @@ The first three measurements are tokens. The rest time one batch and five querie
 
 | Files | Full text | Lines | Kit | Files, ms | Kit, ms | 5 scans, ms | Session, ms |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 972 | 247 | 443 | 1201 | 492 |
-| 10000 | 5071 | 717 | 984 | 829 | 1253 | 3889 | 1982 |
-| 50000 | 5071 | 717 | 984 | 3408 | 4311 | 17870 | 5713 |
+| 1000 | 4951 | 711 | 972 | 264 | 478 | 1289 | 538 |
+| 10000 | 5071 | 717 | 984 | 819 | 1195 | 4263 | 1436 |
+| 50000 | 5071 | 717 | 984 | 3330 | 4254 | 17418 | 5398 |
 
 <!-- KRK benchmark 0.1.0-rc.1 -->
 
@@ -81,7 +93,7 @@ When handwriting or spelling is uncertain the agent must show the original to a 
 
 ## Before a search
 
-Ask your agent to follow [setup](AGENT-SETUP.md) and try the [fictional case](GUIDE.en.md). With a verified profile, define `krk() { python3 -IB -X utf8 toolkit.py --profile "$PROFILE" "$@"; }` in a POSIX shell in the Kit directory. Follow the [planning and human review procedure](GUIDE.en.md) before assignment. Claim review requires one imported case with all five registers. Check legacy workspaces with `case audit --json` first.
+Ask your agent to follow [setup](AGENT-SETUP.md) and try the [fictional case](GUIDE.en.md). With a verified profile, define `krk() { python3 -IB -X utf8 toolkit.py --profile "$PROFILE" "$@"; }` in a POSIX shell in the Kit directory. Follow the [planning and human review procedure](GUIDE.en.md) before assignment. Claim review requires one imported case with all five registers. Use `onboard --json` for the first inventory and `case readiness --discover --json` for a legacy store.
 
 ### Interactive search
 

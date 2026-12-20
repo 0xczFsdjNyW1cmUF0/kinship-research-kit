@@ -102,7 +102,8 @@ def read(name):
 def fingerprint(s):
     return f"{s.st_size}:{s.st_mtime_ns}:{s.st_ctime_ns}:{s.st_ino}"
 
-def inventory(start=None):
+def inventory(start=None,*,include_markdown=False):
+    extensions = EXT | {".markdown"} if include_markdown else EXT
     def fail(err):
         raise err
     device = ROOT.stat().st_dev
@@ -112,7 +113,7 @@ def inventory(start=None):
                    and not (p/x).is_symlink() and (p/x).stat().st_dev==device]
         for x in files:
             path = p/x
-            if x.startswith('.') or path.suffix.lower() not in EXT or '.bak-' in x:
+            if x.startswith('.') or path.suffix.lower() not in extensions or '.bak-' in x:
                 continue
             s = path.lstat()
             if stat.S_ISREG(s.st_mode) and s.st_dev==device and s.st_nlink==1:

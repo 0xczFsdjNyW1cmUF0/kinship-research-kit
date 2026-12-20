@@ -116,3 +116,125 @@ class Catalog(unittest.TestCase):
         self.db.rollback()
         self.assertIn('matches 0',self.show('delta','',since=2))
 
+
+
+import test_drift
+import test_identity
+
+
+class RenamedArtifacts(unittest.TestCase):
+    """Only indexed, local bytes can supply a digest match."""
+    setUp = test_identity.Identity.setUp
+    cli = test_identity.Identity.cli
+    copy = test_identity.Identity.copy
+    dispatch_plan = test_identity.Identity.dispatch_plan
+    build = test_identity.Identity.build
+
+    def prepare(self,path="images/record.png",source="",pin=None):
+        self.tree.write_bytes(self.tree.read_bytes().replace(b"1 BIRT",b"1 BIRT\n2 NOTE A-0001"))
+        self.table = self.work/"registers/artifact-register.csv"
+        header,first = self.table.read_text().splitlines()
+        self.pin = pin or hashlib.sha256(b"synthetic scan").hexdigest()
+        self.table.write_bytes((header+",local_path,source_url_or_path,sha256\n"+first+",,,\n"+
+            f"A-0001,Doc,X,1900,P1,ok,C1,,{path},{source},{self.pin.upper()}\n").encode())
+        self.cli(*test_drift.Drift.manifest(self,test_drift.Drift.report(self)))
+        self.saved = self.table.read_bytes()
+        self.renamed = {}
+        for file in sorted((self.work/"images").iterdir()):
+            dest = file.with_name(os.urandom(12).hex()+file.suffix)
+            file.rename(dest)
+            self.renamed[file.name] = dest.relative_to(self.work).as_posix()
+        self.build()
+
+    def find(self,*options,rc=0,profile=False):
+        raw = self.cli("catalog","find",*self.args,"I1","BIRT","--json",*options,rc=rc,profile=profile)
+        if not rc:
+            return json.loads(raw)
+
+    def test_hash_recovery(self):
+        self.prepare(source="https://invalid.example/path.png")
+        result = self.find("--brief",profile=True)
+        recovered = {self.renamed["record.png"],self.renamed["copy.jpg"]}
+        self.assertEqual({row["file"] for row in result["hash_matches"]},recovered)
+        for row in result["hash_matches"]:
+            self.assertEqual(row["sha256"],self.pin)
+            self.assertEqual(row["artifact_id"],"A-0001")
+            self.assertEqual(result["documents"][row["file"]],self.pin)
+            self.assertFalse(row["independence_verified"])
+            self.assertEqual(row["copy_count"],2)
+        self.assertNotIn(b"invalid.example",self.catalog.read_bytes())
+        self.assertFalse(result["verified_fact"])
+        self.assertEqual(result["hash_mismatches"],[])
+        self.assertEqual(self.table.read_bytes(),self.saved)
+        page = self.find("--limit","1")
+        self.assertEqual(len(page["hash_matches"]),1)
+        self.assertEqual(page["next_offset"],1)
+        (self.work/page["hash_matches"][0]["file"]).write_bytes(b"edited")
+        self.find("--limit","1",rc=1)
+
+    def test_conflicting_path(self):
+        self.prepare()
+        conflict = self.work/"images/record.png"
+        conflict.write_bytes(b"other document")
+        self.build()
+        first = self.find("--limit","1")
+        self.assertIn("registered_path_hash_conflict",first["hash_warnings"]["A-0001"])
+        self.assertEqual(len(first["hash_matches"]),1)
+        full = self.find()
+        self.assertEqual(full["hash_mismatches"],[["A-0001","images/record.png"]])
+        self.assertEqual(len(full["hash_matches"]),2)
+        report = json.loads(self.cli("fact",*self.args,"I1","BIRT","--json",profile=True))
+        self.assertEqual(report["hash_matches"],full["hash_matches"])
+        self.assertEqual(report["next_step"],"verify_artifact_hash")
+        self.assertIn("artifact_hash_mismatch",report["gaps"])
+        self.assertFalse(report["copies"])
+        self.assertEqual(self.table.read_bytes(),self.saved)
+
+    def test_hash_without_path(self):
+        self.prepare(path="")
+        report = self.find()
+        self.assertEqual(len(report["hash_matches"]),2)
+        self.assertFalse(any(row["registered_path"] for row in report["hash_matches"]))
+        self.assertEqual(report["hash_warnings"],{})
+        (self.work/self.renamed["copy.jpg"]).unlink()
+        (self.work/self.renamed["record.png"]).unlink()
+        self.build()
+        missing = self.find()
+        self.assertEqual(missing["hash_matches"],[])
+        self.assertIn("registered_digest_not_in_catalog",missing["hash_warnings"]["A-0001"])
+        self.table.write_bytes(self.saved.replace(self.pin.upper().encode(), b"invalid"))
+        self.build()
+        self.assertIn("invalid_registered_digest",self.find()["hash_warnings"]["A-0001"])
+
+    def test_basename_and_changed_register(self):
+        self.prepare(path="absent/record.png",source="images/absent.png")
+        (self.work/"images/record.png").write_bytes(b"wrong folder and wrong bytes")
+        self.build()
+        report = self.find()
+        self.assertIn("basename_hash_conflict",report["hash_warnings"]["A-0001"])
+        self.assertEqual(report["hash_mismatches"],[["A-0001","images/record.png"]])
+        self.table.write_bytes(self.saved+b"\n")
+        self.find("--limit","1",rc=1)
+
+    def test_inconsistent_register_path_after_rename(self):
+        self.prepare()
+        self.table.write_bytes(self.saved+b"A-0002,Other,X,1900,P2,ok,C1,,images/record.png,,"+b"0"*64+b"\n")
+        self.build()
+        result = self.find("--limit","1")
+        self.assertIn("conflicting_registered_digests",result["hash_warnings"]["A-0001"])
+        self.assertEqual(len(result["hash_matches"]),1)
+        self.assertNotIn("A-0002",result["hash_warnings"])
+
+    def test_digest_only(self):
+        path = self.work/"imported-documents/unrelated.csv"
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"synthetic table")
+        self.tree.write_bytes(self.tree.read_bytes().replace(b"1 BIRT",
+            b"1 BIRT\n2 OBJE\n3 FILE imported-documents/unrelated.csv").replace(
+            b"0 TRLR",b"0 @S999@ SOUR\n1 NOTE SHA-256: invalid\n0 TRLR"))
+        self.build()
+        data = json.loads(self.catalog.read_bytes())
+        self.assertEqual(data["source_digests"]["ambiguous"],1)
+        self.assertNotIn("imported-documents/unrelated.csv",data["documents"])
+        result = self.find()
+        self.assertTrue(any(row["unresolved"] for e in result["events"] for row in e["records"]))

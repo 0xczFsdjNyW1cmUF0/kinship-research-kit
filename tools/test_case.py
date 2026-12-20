@@ -48,6 +48,40 @@ class Exchange(unittest.TestCase):
     def create(self):
         self.cli("case","import",self.src,self.inspect(),profile=True)
 
+    def test_readiness(self):
+        self.create()
+        before = json.loads(self.cli("case","audit","--json"))
+        self.assertTrue(json.loads(self.cli("case","readiness","--json"))["ready"])
+        for group in ("first","second"):
+            folder = self.w/group/"registers"
+            folder.mkdir(parents=True)
+            for path in self.src.iterdir():
+                (folder/path.name).write_bytes(path.read_bytes())
+        (self.w/"second/registers/person-register.csv").unlink()
+        report = json.loads(self.cli("case","readiness","--discover","--id","P1","--json",profile=True))
+        self.assertEqual(report["revision"],before["revision"])
+        self.assertTrue(report["ready"])
+        groups = {item["directory"]:item for item in report["groups"]}
+        self.assertEqual(groups["registers"]["matches"],["people"])
+        self.assertEqual(groups["first/registers"]["matches"],["people"])
+        self.assertEqual(groups["second/registers"]["missing"],["person-register.csv"])
+        self.assertIsNone(groups["second/registers"]["references_valid"])
+        self.assertFalse(groups["first/registers"]["active"])
+        self.assertEqual(before,json.loads(self.cli("case","audit","--json")))
+
+        (self.w/"note.md").write_bytes(b"new")
+        dirty = json.loads(self.cli("case","readiness","--json",ok=False))
+        self.assertFalse(dirty["ready"])
+        self.assertEqual(dirty["next_action"],"review_store_drift")
+        self.assertEqual(dirty["drift"]["new"],1)
+
+    def test_readiness_legacy(self):
+        self.cli("init")
+        report = json.loads(self.cli("case","readiness","--json",ok=False))
+        self.assertFalse(report["ready"])
+        self.assertIn("person-register.csv",report["groups"][0]["missing"])
+        self.assertFalse(report["kinship_verified"])
+
     def test_schema_report_and_missing_column(self):
         path = self.src/"artifact-register.csv"
         report = json.loads(self.cli("case","inspect",self.src,"--json"))

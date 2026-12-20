@@ -298,7 +298,7 @@ def doctor(args):
             db.execute("CREATE VIRTUAL TABLE probe USING fts5(body)")
     except sqlite3.Error:
         problems.append("fts5")
-    available = ["case", "init", "restore", "store", "index", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "normalize-search", "preflight", "versions"]
+    available = ["onboard", "case", "init", "restore", "store", "index", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "normalize-search", "preflight", "versions"]
     if not windows:
         available += ["pace", "library", "transfer", "disk"]
     report = dict(schema=1, platform=sys.platform, python=sys.version.split()[0],
@@ -325,6 +325,7 @@ def doctor(args):
         report["dispatch"] = 1
         report["catalog"] = 1
         report["catalog_capture"] = True
+        report["first_run"] = "onboard --json"
         report["case_columns"] = True
         report["import_preview"] = True
         report["evidence_reports"] = ["store claim", "store impact"]
@@ -337,7 +338,7 @@ def main():
     location=parser.add_mutually_exclusive_group()
     location.add_argument("--workspace", type=checked_path)
     location.add_argument("--profile", type=checked_path)
-    parser.add_argument("command", choices=["doctor", "versions", "case", "init", "restore", "store", "index", "pace", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "preflight", "transfer", "disk", "library", "normalize-search"])
+    parser.add_argument("command", choices=["doctor", "versions", "onboard", "case", "init", "restore", "store", "index", "pace", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "preflight", "transfer", "disk", "library", "normalize-search"])
     parser.add_argument("args", nargs=argparse.REMAINDER)
     a = parser.parse_args()
     if a.command in ("doctor","versions"):
@@ -367,6 +368,14 @@ def main():
         if a.command=="init":
             parser.error("an archive pin requires a matching snapshot")
         r.ARCHIVE_SIGNATURE=pin
+    if a.command == "onboard":
+        if pin and not os.path.lexists(root/MARK):
+            parser.error("restore a pinned workspace before use")
+        def check_source():
+            if a.profile and profile(checked_path(str(a.profile))) != (root,pin):
+                raise ValueError("profile changed")
+            check_folder(checked_path(str(root)))
+        return load("onboard", root).main(a.args, r, sys.modules[__name__], check_source)
     if a.command == "case":
         if pin and a.args[:1] == ["import"]:
             parser.error("restore a pinned workspace before use")

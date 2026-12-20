@@ -167,21 +167,28 @@ class Materials(unittest.TestCase):
         self.call("verify", self.package, digest, rc=1)
         self.assertFalse(self.target.exists())
 
-    @unittest.skipIf(os.name == "nt", "POSIX permissions and symlinks")
     def test_unsafe_paths(self):
         digest = self.pack()
-        self.plan.chmod(0o644)
+        if os.name == "nt":
+            from test_platforms import grant_read_attributes
+            grant_read_attributes(self.plan)
+        else:
+            self.plan.chmod(0o644)
         self.package, old = self.home/"other", self.package
         self.preview(rc=1)
         self.package = old
-        self.target.symlink_to(self.home/"absent")
+        if os.name == "nt":
+            self.target.mkdir()
+        else:
+            self.target.symlink_to(self.home/"absent")
         self.call("restore", self.package, digest, self.target, rc=1)
         part = self.package/"files"/"00000000"
         other = self.home/"other"
         part.rename(other)
-        part.symlink_to(other)
-        self.call("verify", self.package, digest, rc=1)
-        part.unlink()
+        if os.name != "nt":
+            part.symlink_to(other)
+            self.call("verify", self.package, digest, rc=1)
+            part.unlink()
         os.link(other, part)
         self.call("verify", self.package, digest, rc=1)
 

@@ -216,6 +216,74 @@ def publish(stage, target):
         os.close(fd)
 
 
+def readiness(opt, db, r):
+    """Report separate register groups. Only the verified store is active."""
+    scan = dict(files=set(), issues={}, directories={})
+    r.boundary["workspace"](r.ROOT, scan)
+    live = r.drift(db, scan)
+    files = stored(db)
+    groups = {"registers": {name: files[name] for name in TABLES if name in files}}
+    issues = scan["issues"]
+    if opt.discover:
+        for key in sorted(scan["files"]):
+            path = Path(key)
+            if (path.name not in TABLES or path.parent.as_posix() == "registers"
+                    or any(p.startswith(".") or p.casefold() in
+                           {"work-tmp", "discard", "originals", "gedcom-working", "__pycache__"}
+                           for p in path.parts)):
+                continue
+            group = groups.setdefault(path.parent.as_posix(), {})
+            try:
+                group[path.name] = r.read(key, exact=True)
+            except (OSError, ValueError):
+                issues[key] = "unreadable"
+                group[path.name] = None
+    results = []
+    for directory, data in groups.items():
+        matches, invalid = [], []
+        for name, raw in data.items():
+            kind = TABLES[name]
+            primary = r.boundary["FIELDS"][kind].split()[0]
+            try:
+                if raw is None:
+                    raise ValueError
+                rows = r.boundary["register_records"](kind, raw)
+                found = False
+                for _, row in rows:
+                    if row[primary].strip() == opt.id:
+                        found = True
+                if found:
+                    matches.append(kind)
+            except ValueError:
+                invalid.append(name)
+        missing = sorted(REQUIRED.difference(data))
+        valid = None
+        if not missing and not invalid:
+            try:
+                audit(data, r.boundary)
+                valid = True
+            except ValueError:
+                valid = False
+        results.append(dict(directory=directory, active=directory=="registers",
+                            missing=missing, invalid=invalid, matches=sorted(matches),
+                            references_valid=valid, sha256={k:r.sha(v) for k,v in data.items() if v is not None}))
+    ready = results[0]["references_valid"] is True and live["state"] == "clean"
+    if ready:
+        with redirect_stdout(io.StringIO()):
+            r.verify_snapshot(db, True)
+    action = "case_audit" if ready else "backup_then_inspect_one_case"
+    if live["state"] != "clean":
+        action = "review_store_drift"
+    history = dict(db.execute("select kind,count(*) from versions group by kind"))
+    print(json.dumps(dict(schema=1, revision=r.revision(db), ready=ready, groups=results,
+                          discovery_requested=opt.discover, discovery_issues=len(issues),
+                          versions=history, kinship_verified=False,
+                          live_state=live["state"], drift=live["counts"], next_action=action,
+                          import_preserves_store_history=False)))
+    if not ready or issues:
+        raise SystemExit(2)
+
+
 def run(args, r, app):
     parser = argparse.ArgumentParser(prog="case")
     sub = parser.add_subparsers(dest="action", required=True)
@@ -227,18 +295,24 @@ def run(args, r, app):
         if cmd == "import":
             p.add_argument("sha256")
     sub.add_parser("audit").add_argument("--json", action="store_true")
+    check = sub.add_parser("readiness", allow_abbrev=False)
+    check.add_argument("--json", action="store_true", required=True)
+    check.add_argument("--discover", action="store_true")
+    check.add_argument("--id")
     opt = parser.parse_args(args)
     root = r.ROOT
     boundary = r.boundary
-    if opt.action != "audit":
+    if opt.action not in ("audit", "readiness"):
         other = opt.directory
         if root == other or root in other.parents or other in root.parents:
             raise ValueError("use separate case directories")
-    if opt.action in ("audit", "export"):
+    if opt.action in ("audit", "export", "readiness"):
         app.check_folder(root)
         if r.read(app.MARK, exact=True) != app.manifest(r):
             raise ValueError("baseline changed")
         with closing(r.connect(r.DB)) as db:
+            if opt.action == "readiness":
+                return readiness(opt, db, r)
             db.execute("begin")
             with redirect_stdout(io.StringIO()):
                 r.verify_snapshot(db, True)

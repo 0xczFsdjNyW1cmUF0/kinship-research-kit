@@ -191,3 +191,58 @@ class Identity(unittest.TestCase):
         self.tree.write_bytes(original.replace(b"0 TRLR",b"0 @I9@ INDI\n1 NAME Else\n0 TRLR"))
         self.build()
         self.assertEqual(self.identity("queue")["states"][0]["state"],"stale")
+
+    def test_portable_review_after_restore(self):
+        rejected = self.decide(self.identity("queue")["head"],"reject",pid="P2")
+        self.decide(rejected["head"])
+        export = self.home/"Перенос решений.json"
+        export.write_text(self.cli("identity","export",*self.args,"--json",profile=True))
+        transfer = (export,digest(export))
+        history = json.loads(export.read_bytes())
+        self.assertEqual(len(history["events"]),2)
+        original = self.tree.read_bytes()
+        self.copy(upgrade=False)
+        self.tree = self.work/"restored.ged"
+        self.tree.write_bytes(original)
+        self.catalog.write_text(self.cli("catalog","build",self.tree.name,digest(self.tree),"--json"))
+        self.args = (self.catalog,digest(self.catalog))
+        first = self.identity("review",*transfer,"--limit","1")
+        self.assertEqual(first["next_offset"],1)
+        self.assertEqual(first["pairs"][0]["decision"],"reject")
+        page = self.identity("review",*transfer,"--offset","1",profile=True)
+        self.assertEqual(page["pairs"][0]["status"],"manual_review")
+        self.assertEqual(page["pairs"][0]["decision"],"confirm")
+        self.assertFalse(page["applied"])
+        self.assertEqual(self.identity("queue")["states"],[])
+        self.assertFalse((self.work/"identity-v1").exists())
+        self.tree.write_bytes(original.replace(b"NAME One",b"NAME Changed"))
+        self.identity("review",*transfer,rc=1)
+        self.catalog.write_text(self.cli("catalog","build",self.tree.name,digest(self.tree),"--json"))
+        self.args = (self.catalog,digest(self.catalog))
+        changed = self.identity("review",*transfer)
+        self.assertTrue(all(x["status"]=="stale" for x in changed["pairs"]))
+        history["events"][0]["reason"] = "edited"
+        export.write_text(json.dumps(history))
+        self.identity("review",*transfer,rc=1)
+        self.identity("review",export,digest(export),rc=1)
+
+    def test_missing_people_guidance(self):
+        self.people.rename(self.home/"unavailable.csv")
+        self.identity("queue",rc=1)
+        self.assertIn("case readiness --json",self.stderr)
+
+    def test_portable_stale_source_never_revives(self):
+        rejected = self.decide(self.identity("queue")["head"],"reject",pid="P2")
+        revoked = self.decide(rejected["head"],"revoke",pid="P2")
+        self.decide(revoked["head"])
+        original = self.tree.read_bytes()
+        self.tree.write_bytes(original.replace(b"NAME One",b"NAME Changed"))
+        self.build()
+        bundle = self.home/"history.json"
+        bundle.write_text(self.cli("identity","export",*self.args,"--json"))
+        self.tree.write_bytes(original)
+        self.build()
+        checked = self.identity("review",bundle,digest(bundle))
+        self.assertEqual([x["status"] for x in checked["pairs"]],["revoked","stale"])
+        self.assertEqual(checked["pairs"][1]["reasons"],["stale_at_export"])
+        self.assertFalse(checked["applied"])

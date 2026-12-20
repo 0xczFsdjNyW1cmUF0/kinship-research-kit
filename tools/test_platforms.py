@@ -12,6 +12,29 @@ import unittest
 CODE = Path(__file__).resolve().parents[1]
 
 
+def grant_read_attributes(item):
+    import win32security as security
+    # Add only FILE_READ_ATTRIBUTES to the disposable test object.
+    flags = security.DACL_SECURITY_INFORMATION
+    sd = security.GetFileSecurity(str(item), flags)
+    acl = sd.GetSecurityDescriptorDacl()
+    everyone = security.ConvertStringSidToSid("S-1-1-0")
+    acl.AddAccessAllowedAce(security.ACL_REVISION, 0x80, everyone)
+    sd.SetSecurityDescriptorDacl(1, acl, 0)
+    security.SetFileSecurity(str(item), flags, sd)
+
+
+def load_tests(loader, tests, pattern):
+    # Both Windows runners select this file. General discovery already includes
+    # these suites. The doctor -k test_core probe must stay independent.
+    if os.name == "nt" and pattern == "test_platforms.py" and not loader.testNamePatterns:
+        tests.addTests(loader.loadTestsFromName("test_catalog.RenamedArtifacts"))
+        for module in ("branch_plan", "decisions", "draft", "duplicates", "fact",
+                       "identity", "local_mcp", "materials", "pilot", "scan_review", "onboard", "onboard_move", "onboard_check", "onboard_sets", "onboard_overlap", "onboard_union", "onboard_trees", "onboard_dedup", "onboard_people", "onboard_ged", "onboard_graph", "onboard_text", "mixed_archive"):
+            tests.addTests(loader.loadTestsFromName("test_"+module))
+    return tests
+
+
 class Platforms(unittest.TestCase):
     def test_document_key_equivalence(self):
         from itertools import product
@@ -168,18 +191,6 @@ class Recovery(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "requires Windows DACLs")
     def test_windows_acl_refusal(self):
-        import win32security as security
-
-        def grant_read_attributes(item):
-            # Add only FILE_READ_ATTRIBUTES to the disposable test object.
-            flags = security.DACL_SECURITY_INFORMATION
-            sd = security.GetFileSecurity(str(item), flags)
-            acl = sd.GetSecurityDescriptorDacl()
-            everyone = security.ConvertStringSidToSid("S-1-1-0")
-            acl.AddAccessAllowedAce(security.ACL_REVISION, 0x80, everyone)
-            sd.SetSecurityDescriptorDacl(1, acl, 0)
-            security.SetFileSecurity(str(item), flags, sd)
-
         source, digest = self.snapshot()
         for kind in ("file", "directory"):
             with self.subTest(kind=kind):

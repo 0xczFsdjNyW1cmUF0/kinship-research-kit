@@ -16,6 +16,22 @@ FILES = """
 .github/workflows/check.yml
 .gitattributes .gitignore AGENTS.md AGENT-SETUP.md LICENSE README.md README.en.md GUIDE.md GUIDE.en.md SECURITY.md
 examples/benchmark.json examples/research-benchmark.md examples/card.json examples/sample.txt release.py toolkit.py
+tools/onboard_overlap.py
+tools/test_onboard_overlap.py
+tools/onboard_union.py
+tools/test_onboard_union.py
+tools/onboard_trees.py
+tools/test_onboard_trees.py
+tools/onboard_dedup.py
+tools/onboard_people.py
+tools/test_onboard_dedup.py
+tools/test_onboard_people.py
+tools/onboard_ged.py
+tools/test_onboard_ged.py
+tools/onboard_graph.py
+tools/test_onboard_graph.py
+tools/onboard_sets.py tools/test_onboard_sets.py tools/onboard_text.py tools/test_onboard_text.py tools/test_mixed_archive.py
+tools/onboard.py tools/onboard_check.py tools/test_onboard_check.py tools/onboard_move.py tools/test_onboard.py tools/test_onboard_move.py
 tools/benchmark.py tools/local_index.py tools/preflight.py tools/private_sqlite.py tools/research.py
 tools/sector_pace.py tools/validate_gedcom.py tools/vision_local.swift
 tools/test_fts.py tools/test_gedcom_safety.py tools/test_local_index.py

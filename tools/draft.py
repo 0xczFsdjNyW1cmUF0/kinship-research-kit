@@ -4,6 +4,7 @@ from contextlib import closing, redirect_stdout
 import io
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 
@@ -45,9 +46,140 @@ def comparison(db,r,card):
                 conflicting_fields=sorted(theirs & mine & changed(live,card)))
 
 
+class Ambiguous(ValueError):
+    """A document lies outside the supported Markdown subset."""
+
+
+def boundaries(text,r):
+    # Keep offsets into the original UTF-8 text. Newlines and the BOM count
+    # as edits, including inside fenced code and before the first heading.
+    seen = set()
+    headings = []
+    levels = []
+    fence = None
+    offset = 0
+    for number,raw in enumerate(io.StringIO(text,newline=""),1):
+        start = offset
+        offset += len(raw)
+        line = raw.rstrip("\r\n")
+        if number==1:
+            line = line.removeprefix("\ufeff")
+        if fence:
+            if fence.fullmatch(line):
+                fence = None
+            continue
+        opening = re.match(r"^ {0,3}(`{3,}|~{3,})",line)
+        if opening:
+            token = opening[1]
+            if token[0]=="`" and "`" in line[opening.end():]:
+                raise Ambiguous("invalid_fence")
+            fence = re.compile(r" {0,3}"+token[0]+"{"+str(len(token))+",}[ \t]*")
+            continue
+        if (re.match(r"^[ \t]*[><]",line)
+                or (re.match(r"^[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]",line)
+                    and any(token in line for token in ("#","```","~~~")))
+                or re.fullmatch(r"[ \t]*(?:=+|-+)[ \t]*",line)
+                or re.match(r"^[ \t]+(?:#|`{3}|~{3})",line)):
+            raise Ambiguous("unsupported_markdown")
+        match = re.fullmatch(r"(#{1,6})[ \t]+(.+)",line)
+        if not match:
+            if line.startswith("#"):
+                raise Ambiguous("invalid_heading")
+            continue
+        if len(match[2])>256 or len(headings)>=4096:
+            raise Ambiguous("unsupported_heading")
+        title = re.sub(r"[ \t]+#+$","",match[2].strip()).strip()
+        if not title.strip("#"):
+            raise Ambiguous("unsupported_heading")
+        try:
+            r.events["text"](title,r.UNSAFE_CARD)
+        except ValueError:
+            raise Ambiguous("unsafe_heading") from None
+        identity = r.canonical(" ".join(title.split()))
+        if identity in seen:
+            raise Ambiguous("duplicate_heading")
+        seen.add(identity)
+        headings.append((match[1]+" "+title,start,number))
+        levels.append(len(match[1]))
+    if fence:
+        raise Ambiguous("unclosed_fence")
+    if not headings:
+        raise Ambiguous("no_headings")
+    if len(set(levels))>1 and not (levels[0]==1 and set(levels[1:])=={2}):
+        raise Ambiguous("nested_headings")
+    return headings
+
+
+def classify(report, bodies, r):
+    texts = [body.decode("utf-8") for body in bodies]
+    require(all("\0" not in text for text in texts))
+    for field in ("conflicting_sections","store_only","draft_only","matching_changes","unchanged"):
+        report[field] = []
+    report.update(state="manual_review",warnings=[],lines={})
+    try:
+        layouts = [boundaries(text,r) for text in texts]
+        labels = [[row[0] for row in layout] for layout in layouts]
+        if not labels[0]==labels[1]==labels[2]:
+            raise Ambiguous("heading_structure_changed")
+    except Ambiguous as exc:
+        report["warnings"].append(str(exc))
+        return
+    if any(layout[0][1] for layout in layouts):
+        for layout in layouts:
+            layout.insert(0,("(preamble)",0,1))
+    for layout,text in zip(layouts,texts):
+        layout.append((None,len(text),None))
+    for i,(label,_,_) in enumerate(layouts[0][:-1]):
+        base,current,draft = [text[layout[i][1]:layout[i+1][1]] for text,layout in zip(texts,layouts)]
+        if current==draft:
+            field = "unchanged" if draft==base else "matching_changes"
+        elif current==base:
+            field = "draft_only"
+        elif draft==base:
+            field = "store_only"
+        else:
+            field = "conflicting_sections"
+        report[field].append(label)
+        report["lines"][label] = [layout[i][2] for layout in layouts]
+    report["state"] = "conflict" if report["conflicting_sections"] else "compared"
+
+
+def sections(a,r,app):
+    require(0<a.base<2**63 and r.eligible(a.key) and
+            all(Path(name).suffix.lower() in {".md",".markdown"} for name in (a.key,a.path)))
+    path = app.load("materials",r.ROOT).external(a.path,r,app)
+    draft = r.reviewed_input(path,a.digest,"Markdown draft",limit=LIMIT)
+    with closing(r.connect(r.DB)) as db:
+        db.execute("begin")
+        with redirect_stdout(io.StringIO()):
+            _,retired = r.verify_snapshot(db,True)
+        current = r.head(db,a.key)
+        require(current and a.key not in retired)
+        def read(vid):
+            row = db.execute("select body from versions where id=? and path=? and kind='markdown' "
+                             "and length(body)<=?",(vid,a.key,LIMIT)).fetchone()
+            require(row)
+            return row[0]
+        base,latest = read(a.base),read(current[0])
+        report = dict(schema=1,key=a.key,base=a.base,current_version=current[0],revision=r.revision(db),
+                      base_sha256=r.sha(base),current_sha256=r.sha(latest),draft_sha256=a.digest,
+                      applied=False,manual_review_required=True,line_order=["base","current","draft"])
+        classify(report,(base,latest,draft),r)
+        app.recheck()
+        require(r.read(a.key,exact=True)==latest and
+                r.reviewed_input(path,a.digest,"Markdown draft",limit=LIMIT)==draft)
+    print(json.dumps(report))
+
+
 def main(args,r,app):
     parser = argparse.ArgumentParser(prog="draft",allow_abbrev=False)
     sub = parser.add_subparsers(dest="action",required=True)
+    p = sub.add_parser("sections",allow_abbrev=False)
+    p.add_argument("key")
+    p.add_argument("base",type=int)
+    p.add_argument("path")
+    p.add_argument("digest")
+    p.add_argument("--json",action="store_true",required=True)
     for action in ("save","inspect","apply"):
         p = sub.add_parser(action,allow_abbrev=False)
         p.add_argument("path")
@@ -59,6 +191,8 @@ def main(args,r,app):
         if action=="apply":
             p.add_argument("--review",required=True)
     a = parser.parse_args(args)
+    if a.action=="sections":
+        return sections(a,r,app)
     saving = a.action=="save"
     path = app.load("materials",r.ROOT).external(a.path,r,app,new=saving)
     workspace = r.workspace_id()

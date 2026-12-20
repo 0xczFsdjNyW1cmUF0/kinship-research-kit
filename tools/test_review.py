@@ -103,6 +103,36 @@ class Review(unittest.TestCase):
         p.write_bytes(json.dumps(plan).encode())
         return ("store","dispatch",p,sha256(p.read_bytes()).hexdigest(),"--json")
 
+    def test_assignment_pages_and_budget(self):
+        from hashlib import sha256
+        args = self.dispatch_args(self.dispatch_plan())
+        opts = ("--scratch-mib","1","--page-size","1")
+        before = json.loads(self.cli(*args,*opts))
+        self.assertTrue(before["space"]["available"])
+        self.assertGreater(before["pages"],1)
+        extra = ("--reserve","one","--review",before["review_sha256"],"--reason","check more")
+        self.cli(*args,*opts,*extra,rc=1)
+        receipts = []
+        for page in range(1,before["pages"]+1):
+            item = json.loads(self.cli(*args,*opts,"--page",str(page)))
+            receipts.extend(("--seen",item["page_sha256"]))
+        self.cli(*args,*opts,*extra,*receipts[:-2],rc=1)
+        self.cli(*args,"--scratch-mib","999999999","--reserve","one","--review",before["review_sha256"],
+                 "--reason","disallowed",rc=1)
+        assigned = json.loads(self.cli(*args,*opts,*receipts,"--reserve","one","--review",before["review_sha256"],
+                                       "--reason","check more"))
+        self.assertEqual(json.loads(self.cli(*args,*opts))["space"]["reserved_mib"],1)
+        ticket = assigned["ticket"]
+        ticket_path = self.home/"ticket.json"
+        ticket_path.write_bytes(json.dumps(ticket).encode())
+        verify = ("store","assignment",ticket_path,sha256(ticket_path.read_bytes()).hexdigest(),"--json")
+        self.assertTrue(json.loads(self.cli(*verify,profile=True))["active"])
+        self.cli(*verify,"--worker","other",rc=1)
+        cancel = ("store","finish",assigned["key"],"--author","one","--version",str(assigned["revision"]),"--cancel")
+        self.cli(*cancel)
+        self.cli(*verify,rc=1)
+        self.assertEqual(json.loads(self.cli(*args,*opts))["space"]["reserved_mib"],0)
+
     def test_before_assignment(self):
         plan = self.dispatch_plan()
         args = self.dispatch_args(plan)
@@ -507,3 +537,65 @@ class Review(unittest.TestCase):
         tree.write_bytes(raw.replace(b"1901",b"1902"))
         stale = json.loads(self.cli("catalog","saved","F1","MARR","--json"))["items"][0]
         self.assertFalse(stale["tree_current"] or stale["event_linked"])
+
+    def test_assignment_receipts_cover_full_projection(self):
+        for name,rows in (("claims-register.csv","C{0},P1,Claim {0},hypothesis,low,A1,\n"),
+                          ("artifact-register.csv","A{0},Doc {0},X,1900,P1,ok,C1,\n")):
+            path = self.work/"registers"/name
+            path.write_bytes(path.read_bytes()+"".join(rows.format(i) for i in range(2,6)).encode())
+        self.cli(*self.manifest(self.report()))
+        plan = self.dispatch_plan()
+        args = (*self.dispatch_args(plan),"--page-size","2")
+        pages = [json.loads(self.cli(*args,"--page",str(i),profile=True)) for i in (1,2,3)]
+        self.assertEqual(len({p["review_sha256"] for p in pages}),1)
+        self.assertEqual([p["next_page"] for p in pages],[2,3,None])
+        self.assertEqual([x["claim_id"] for p in pages for x in p["claims"]],["C1","C2","C3","C4","C5"])
+        self.assertEqual([x["artifact_id"] for p in pages for x in p["artifacts"]],["A1","A2","A3","A4","A5"])
+        self.cli(*args,"--page","4",rc=1)
+        self.cli(*args,"--page-size","101",rc=1)
+        def reserve(review,receipts):
+            self.cli(*args,"--review",review,"--reserve","one","--reason","different evidence",
+                     *(arg for item in receipts for arg in ("--seen",item)),rc=1)
+        receipts = [p["page_sha256"] for p in pages]
+        reserve(pages[0]["review_sha256"],[receipts[0],receipts[1],receipts[1]])
+        (self.work/"images"/"record.png").write_bytes(b"edited")
+        changed = json.loads(self.cli(*args))
+        self.assertNotEqual(changed["review_sha256"],pages[0]["review_sha256"])
+        reserve(changed["review_sha256"],receipts)
+        self.assertEqual(self.report()["revision"],pages[0]["revision"])
+
+    def test_assignment_parallel_budget_and_ticket_binding(self):
+        from hashlib import sha256
+        plan = self.dispatch_plan()
+        def reserve(owner,size):
+            args = (*self.dispatch_args(plan),"--scratch-mib",str(size))
+            before = json.loads(self.cli(*args))
+            result = json.loads(self.cli(*args,"--review",before["review_sha256"],
+                                         "--reserve",owner,"--reason","independent question"))
+            return result["ticket"]
+        first = reserve("first",1)
+        plan["tree"]["event"]="DEAT"
+        plan["search"]["locator"]="Volume 2"
+        second = reserve("second",2)
+        args = self.dispatch_args(plan)
+        self.assertEqual(json.loads(self.cli(*args))["space"]["reserved_mib"],3)
+        path = self.home/"worker.json"
+        def verify(ticket,rc):
+            path.write_bytes(json.dumps(ticket).encode())
+            self.cli("store","assignment",path,sha256(path.read_bytes()).hexdigest(),"--json",
+                     "--worker","first",profile=True,rc=rc)
+        verify(first,0)
+        for changes in (dict(version=second["version"]),dict(scratch_mib=True),
+                        dict(review_sha256=second["review_sha256"]),dict(owner="other")):
+            verify(dict(first,**changes),1)
+        self.cli("store","finish",second["key"],"--author","second","--cancel",
+                 "--version",str(second["version"]))
+        self.assertEqual(json.loads(self.cli(*args))["space"]["reserved_mib"],1)
+        large = (*args,"--scratch-mib","999999999")
+        report = json.loads(self.cli(*large))
+        self.assertFalse(report["space"]["available"])
+        self.cli(*large,"--review",report["review_sha256"],"--reserve","second",
+                 "--reason","too large",rc=1)
+        self.assertIn("insufficient assignment space",self.stderr)
+        self.copy(False)
+        verify(first,1)

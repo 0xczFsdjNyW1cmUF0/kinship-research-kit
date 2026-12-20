@@ -99,3 +99,95 @@ class BlockedDraft(unittest.TestCase):
         bad = self.home/"bad.json"
         self.save(self.card,bad,rc=1)
         self.assertFalse(bad.exists())
+
+
+class Sections(unittest.TestCase):
+    cli = test_drift.Drift.cli
+    report = test_drift.Drift.report
+    manifest = test_drift.Drift.manifest
+    key = "Полевая запись.md"
+
+    def setUp(self):
+        test_drift.Drift.setUp(self)
+        self.path = self.home/"черновик.md"
+
+    def store(self, text):
+        (self.work/self.key).write_bytes(text.encode())
+        self.cli(*self.manifest(self.report()))
+        return self.report()["revision"]
+
+    def compare(self, version, text, *, profile=True, rc=0, pin=None, key=None):
+        self.path.write_bytes(text.encode())
+        digest = pin or sha256(self.path.read_bytes()).hexdigest()
+        out = self.cli("draft","sections",key or self.key,str(version),self.path,digest,"--json",
+                       profile=profile,rc=rc)
+        if not rc:
+            return json.loads(out)
+
+    def test_three_versions(self):
+        start = "# Case\n## А\nfirst\n## Б\nsecond\n## В\nthird\n## Г\nlast\n"
+        base = self.store(start)
+        latest = start.replace("first","east").replace("second","both").replace("last","mine")
+        draft = start.replace("first","west").replace("second","both").replace("third","theirs")
+        current = self.store(latest)
+        result = self.compare(base,draft)
+        self.assertEqual(result["state"],"conflict")
+        self.assertEqual(result["current_version"],current)
+        self.assertEqual(result["conflicting_sections"],["## А"])
+        self.assertEqual(result["matching_changes"],["## Б"])
+        self.assertEqual(result["draft_only"],["## В"])
+        self.assertEqual(result["store_only"],["## Г"])
+        self.assertIn("# Case",result["unchanged"])
+        self.assertFalse(result["applied"])
+        self.assertNotIn("west",json.dumps(result))
+        self.assertEqual(self.report()["revision"],current)
+        self.assertEqual((self.work/self.key).read_bytes(),latest.encode())
+        self.assertEqual(self.path.read_bytes(),draft.encode())
+
+    def test_code_and_exact_bytes(self):
+        start = "\ufeff# Title\r\n## Alpha\r\n   ````md\r\n# inside\r\n```\r\n````\r\n## Beta\r\nmore\r\n"
+        base = self.store(start)
+        self.store(start.replace("inside","changed"))
+        result = self.compare(base,start.replace("more\r\n","more\n"),profile=False)
+        self.assertEqual(result["state"],"compared")
+        self.assertEqual(result["store_only"],["## Alpha"])
+        self.assertEqual(result["draft_only"],["## Beta"])
+        self.assertEqual(result["lines"]["## Beta"],[7,7,7])
+        self.assertNotIn("inside",json.dumps(result))
+        result = self.compare(base,start.replace("inside","different"))
+        self.assertEqual(result["conflicting_sections"],["## Alpha"])
+
+    def test_ambiguous_documents(self):
+        start = "# One\nalpha\n# Two\nbeta\n"
+        base = self.store(start)
+        for draft,warning in (
+            ("# One\n# ONE ###\n","duplicate_heading"),
+            ("# One\n## Two\n### Three\n","nested_headings"),
+            ("# One\n~~~text\n# Two\n","unclosed_fence"),
+            ("# One\n> # Two\n","unsupported_markdown"),
+            ("# One\n    # Two\n","unsupported_markdown"),
+            ("One\n===\n","unsupported_markdown"),
+            ("notes only\n","no_headings"),
+            ("# Two\n# One\n","heading_structure_changed"),
+            ("# One\n# Two\n# Three\n","heading_structure_changed")):
+            with self.subTest(warning=warning):
+                report = self.compare(base,draft)
+                self.assertEqual(report["state"],"manual_review")
+                self.assertIn(warning,report["warnings"])
+                self.assertFalse(report["conflicting_sections"] or report["draft_only"] or report["lines"])
+        self.store("# One\n# One\n")
+        self.assertEqual(self.compare(base,start)["warnings"],["duplicate_heading"])
+
+    def test_scope_and_integrity(self):
+        source = "# First\n# Second\n"
+        base = self.store(source)
+        self.compare(base,source,pin="0"*64,rc=1)
+        self.compare(base+10,source,rc=1)
+        self.compare(base,source,key="RESEARCH-PLAN.md",rc=1)
+        self.compare(base,source,key="@another",rc=1)
+        self.compare(base,"# One\n\0",rc=1)
+        self.path = self.work/"other.md"
+        self.compare(base,source,rc=1)
+        self.path = self.home/"other.md"
+        (self.work/self.key).write_bytes(b"# live drift\n")
+        self.compare(base,source,rc=1)

@@ -175,3 +175,91 @@ class Fact(unittest.TestCase):
         result = self.fact()
         self.assertEqual(result["claims"][0]["scope"],"shared_artifact")
         self.assertEqual(result["hash_mismatches"],[])
+
+    def test_many_candidates_behind_page(self):
+        for i in range(499):
+            (self.work/"images"/f"scan{i:03d}.txt").write_bytes(b"I1\n")
+        self.build()
+        first = self.fact("--limit","1")
+        self.assertEqual(first["candidate_count"],499)
+        self.assertEqual(first,self.fact("--limit","1",profile=True))
+        (self.work/"images"/"scan498.txt").write_bytes(b"I2\n")
+        self.fact("--limit","1",rc=1)
+
+
+class SiblingChecks(unittest.TestCase):
+    def setUp(self):
+        import importlib.util
+        import os
+        from pathlib import Path
+        import tempfile
+        self.addCleanup(os.umask,os.umask(0o077))
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        spec = importlib.util.spec_from_file_location("research",Path(__file__).with_name("research.py"))
+        self.r = importlib.util.module_from_spec(spec)
+        self.r.WORKSPACE = root
+        spec.loader.exec_module(self.r)
+        self.folder = root/"images"
+        self.folder.mkdir()
+        self.paths = [f"images/{i}.txt" for i in range(10)]
+        for key in self.paths:
+            (root/key).write_bytes(key.encode())
+
+    def test_batch_checks_each_name_twice(self):
+        import os
+        from unittest.mock import patch
+        expected = {key:self.r.sha(self.r.read(key,exact=True)) for key in self.paths}
+        with patch.object(os,"listdir",wraps=os.listdir) as listed:
+            self.assertEqual(self.r.verified_digests(self.paths),expected)
+            self.assertEqual(listed.call_count,2*len(self.paths) if os.name=="nt" else 4)
+
+    def test_replaced_after_read(self):
+        import os
+        from unittest.mock import patch
+        if os.name=="nt":
+            self.assertEqual(len(self.r.verified_digests(self.paths)),len(self.paths))
+            os.link(self.r.ROOT/self.paths[-1],self.r.ROOT/"other")
+            with self.assertRaises(ValueError):
+                self.r.verified_digests(self.paths)
+            return
+        def swapped(data):
+            if data==self.paths[1].encode():
+                other = self.r.ROOT/"other"
+                other.write_bytes(b"edited")
+                other.replace(self.r.ROOT/self.paths[0])
+            return digest(data)
+        digest = self.r.sha
+        with patch.object(self.r,"sha",swapped), self.assertRaises(ValueError):
+            self.r.verified_digests(self.paths)
+
+    def test_replaced_folder_after_read(self):
+        import os
+        from unittest.mock import patch
+        if os.name=="nt":
+            self.folder.rename(self.r.ROOT/"other")
+            (self.r.ROOT/"other").rename(self.r.ROOT/"IMAGES")
+            with self.assertRaises(ValueError):
+                self.r.verified_digests(self.paths)
+            return
+        def swapped(data):
+            if data==self.paths[-1].encode():
+                self.folder.rename(self.r.ROOT/"old")
+                self.folder.mkdir()
+            return digest(data)
+        digest = self.r.sha
+        with patch.object(self.r,"sha",swapped), self.assertRaises(ValueError):
+            self.r.verified_digests(self.paths)
+
+
+class EventScope(unittest.TestCase):
+    def test_unrelated_mismatch(self):
+        import runpy
+        from pathlib import Path
+        api = runpy.run_path(str(Path(__file__).with_name("fact.py")))
+        sections,gaps = {},set()
+        found = dict(hash_matches=[],hash_warnings={},hash_mismatches=[["A2","copy.jpg"]])
+        api["reviewed_artifacts"](found,None,{"A1"},sections,gaps)
+        self.assertFalse(sections["hash_mismatches"])
+        self.assertFalse(gaps)
