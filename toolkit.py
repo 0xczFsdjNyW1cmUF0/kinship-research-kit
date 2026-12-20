@@ -124,7 +124,7 @@ def initialize(r, files=None):
     files = files or {}
     templates(r.ROOT, files)
     if importing:
-        write_new(r.ROOT/"AGENTS.md", load("intake",r.ROOT).HANDOFF)
+        write_new(r.ROOT/"AGENTS.md", load("agent_link",r.ROOT).block(r,KIT_VERSION))
     for name, data in files.items():
         target = r.ROOT / ("registers" if name in r.case_format["TABLES"] else "") / name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -301,7 +301,7 @@ def doctor(args):
             db.execute("CREATE VIRTUAL TABLE probe USING fts5(body)")
     except sqlite3.Error:
         problems.append("fts5")
-    available = ["start", "local-first", "onboard", "sync-registers", "skill-db", "search-once", "case", "init", "restore", "store", "index", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "normalize-search", "preflight", "versions"]
+    available = ["project", "research", "start", "local-first", "onboard", "sync-registers", "skill-db", "search-once", "case", "init", "restore", "store", "index", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "normalize-search", "preflight", "versions"]
     if not windows:
         available += ["pace", "library", "transfer", "disk"]
     report = dict(schema=1, platform=sys.platform, python=sys.version.split()[0],
@@ -328,6 +328,8 @@ def doctor(args):
         report["dispatch"] = 1
         report["catalog"] = 1
         report["catalog_capture"] = True
+        report["project_open_argv"] = ["project","open","--json"]
+        report["skill_update_check"] = ["project","compat","--json"]
         report["first_run"] = "start --json"
         report["first_run_argv"] = ["start","--json"]
         report["isolated_migration_argv"] = ["start","--json","--into","NEW_DIRECTORY"]
@@ -345,7 +347,7 @@ def main():
     location=parser.add_mutually_exclusive_group()
     location.add_argument("--workspace", type=checked_path)
     location.add_argument("--profile", type=checked_path)
-    parser.add_argument("command", choices=["doctor", "versions", "start", "local-first", "onboard", "sync-registers", "skill-db", "search-once", "case", "init", "restore", "store", "index", "pace", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "preflight", "transfer", "disk", "library", "normalize-search"])
+    parser.add_argument("command", choices=["doctor", "versions", "project", "research", "start", "local-first", "onboard", "sync-registers", "skill-db", "search-once", "case", "init", "restore", "store", "index", "pace", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "preflight", "transfer", "disk", "library", "normalize-search"])
     parser.add_argument("args", nargs=argparse.REMAINDER)
     a = parser.parse_args()
     if a.command in ("doctor","versions"):
@@ -382,13 +384,25 @@ def main():
         if a.command=="init":
             parser.error("an archive pin requires a matching snapshot")
         r.ARCHIVE_SIGNATURE=pin
-    if a.command in ("start","onboard","sync-registers"):
+    if (a.command in ("start","sync-registers","skill-db","search-once")
+            or a.command=="case" and a.args[:1] in (["import"],["export"])
+            or a.command=="onboard" and any(k in a.args for k in ("--migrate","--start","--auto","--collect","--draft"))
+            or a.command=="project" and a.args[:1]==["link"] and not any(k in a.args for k in ("--remove","--restore"))):
+        compatibility = load("skill_changes",root).inspect(None,r,sys.modules[__name__])
+        if compatibility["mode"] in ("review","disabled"):
+            print(json.dumps(dict(schema=1,ready=False,network_authorized=False,
+                        developer_alert=compatibility["developer_alert"],next_action=compatibility["next_action"])))
+            return 2
+    if a.command in ("project","research","start","onboard","sync-registers"):
         if pin and not os.path.lexists(root/MARK):
             parser.error("restore a pinned workspace before use")
         def check_source():
             if a.profile and profile(checked_path(str(a.profile))) != (root,pin):
                 raise ValueError("profile changed")
             check_folder(checked_path(str(root)))
+        if a.command in ("project","research"):
+            check_source()
+            return load("project_flow",root).main(a.command,a.args,r,sys.modules[__name__],check_source)
         return load({"onboard":"onboard","start":"intake","sync-registers":"register_sync"}[a.command], root).main(a.args, r, sys.modules[__name__], check_source)
     if a.command == "case":
         if pin and a.args[:1] == ["import"]:
@@ -509,7 +523,7 @@ if __name__ == "__main__":
             stream.reconfigure(encoding="utf-8")
     if boundary:
         boundary["protect_output"]()
-    private_summary = "--brief" in sys.argv and any(cmd in sys.argv for cmd in ("start","local-first"))
+    private_summary = "--brief" in sys.argv and any(cmd in sys.argv for cmd in ("project","research","start","local-first"))
     try:
         if private_summary:
             try:

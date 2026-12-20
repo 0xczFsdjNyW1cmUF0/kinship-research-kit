@@ -2,6 +2,16 @@
 
 [Overview and results](README.en.md) · [Agent setup](AGENT-SETUP.md) · [Русский](GUIDE.md)
 
+## One case workflow
+
+After [environment checks](AGENT-SETUP.md), append these commands to `python3 -IB -X utf8 toolkit.py --profile "$PROFILE"`. Keep full reports private.
+
+1. Run `project open --json --brief` on each visit. Add `--into NEW` to migrate one case. Inspect the full preview without `--brief`, then append `append_argv` to the same command. Verify migration from the source with `project resume --json --receipt FILE SHA256 DESTINATION`. Preserve both folders after partial results. Retry only after review in a new destination.
+2. After upgrades run `project compat --json`. The reference is 1.80.0. Set KRK_SKILL_ROOT for every command with a custom installation. Standalone means no skill detected. Stop exchange on review or disabled and report the reason to the owner. Preview agent instructions with `project link --json` or add `--remove` to detach. Apply only a reviewed plan with `--apply SHA256`.
+3. In the destination run `project relink --json`. Names are hints. Add `--snapshot FILE SHA256 CASE` to open a verified SQLite snapshot read-only. Review CSV reconciliation before applying changes.
+4. Use `research prepare --json --claim C1` with the selected ID. Read each `--page N`. Require human review of uncertain scans. Pipe the search-once event into `research record --json --claim C1 --author writer --review HASH`. For multiple pages repeat `--seen PAGE_HASH` for each. Reconcile exported events with the skill log.
+5. Preview `project close --json`, then add `--revision N` for a backup and index refresh. Back up external materials separately. Add `--export NEW` for an export. Check closed and outstanding gaps. local_ready means local work is possible. It does not certify evidence.
+
 ## Agent quick start
 
 For an aggregate report add `--brief` to `start --json` or `local-first --json`. Successful JSON keeps counters, states and plan and receipt digests. Keep these private. After review, append `append_argv` to the same arguments. Use the full local output for detailed review.

@@ -163,13 +163,40 @@ def build_index(app,new,copied,details):
         return index.revision(db),missing
 
 
+def catalog_assets(app,r,copied):
+    """Match the default catalog scope for the planned portable destination paths."""
+    catalog = app.load("catalog",r.ROOT)
+    index = app.load("local_index",r.ROOT)
+    extensions = index.EXT & (app.load("dispatch",r.ROOT).MEDIA | catalog.TEXT)
+    for row in copied:
+        key = row["destination"]
+        path = Path(key)
+        if (row["kind"] in {"media","note","document"} and path.suffix.lower() in extensions
+                and ".bak-" not in path.name and not any(part.startswith(".") for part in path.parts)
+                and not any(part.casefold() in index.SKIP for part in path.parts[:-1])):
+            yield key,row["sha256"]
+
+
 def check_links(app,new,copied,complete,verified):
     """Compare local references with copied paths. Never dereference a locator."""
     catalog = app.load("catalog",new.ROOT)
     index = app.load("local_index",new.ROOT)
     gate = app.load("dispatch",new.ROOT)
     names = {path for path,_ in catalog.inventory(index,gate,new)}
-    assets = {x["destination"] for x in copied if x["kind"] in {"media","note","document"}} & names
+    assets = set(dict(catalog_assets(app,new,copied))) & names
+    return unresolved_links(app,new,copied,complete,assets,verified,
+                            lambda row:new.read(row["destination"],exact=True))
+
+
+def predict_links(app,r,routing):
+    """Estimate broken target locators before copying. The final inventory remains authoritative."""
+    copied = routing["copy"]
+    hashes = dict(catalog_assets(app,r,copied))
+    return len(unresolved_links(app,r,copied,routing["complete_registers"],set(hashes),hashes,
+                                lambda row:checked_bytes(r,row)))
+
+
+def unresolved_links(app,new,copied,complete,assets,verified,read_row):
     unresolved = []
     def check(key,line,value,field=None,digest=None):
         if value not in assets:
@@ -180,11 +207,11 @@ def check_links(app,new,copied,complete,verified):
         key = row["destination"]
         if row["kind"]=="tree":
             validator = app.load("validate_gedcom",new.ROOT)
-            for _,_,tag,value,line in validator.validated_fields(new.read(key,exact=True),numbered=True):
+            for _,_,tag,value,line in validator.validated_fields(read_row(row),numbered=True):
                 if tag=="FILE":
                     check(key,line,value)
         if complete and key=="registers/artifact-register.csv":
-            for line,item in new.boundary["register_records"]("artifacts",new.read(key,exact=True)):
+            for line,item in new.boundary["register_records"]("artifacts",read_row(row)):
                 for field in ("local_path","source_url_or_path"):
                     value = item.get(field,"")
                     if value and not (field=="source_url_or_path" and re.match(r"[a-zA-Z]+://",value)):
@@ -277,7 +304,7 @@ def migrate(r,app,report,destination,review_sha256,rescan,*,review=None):
             if summary["draft_rows"] or summary["human_reading"] or summary["review_rows"]:
                 result["pending"] = True
                 result["pending_reasons"].append("review_extracted_candidates")
-        result["handoff_sha256"] = new.sha(app.load("intake",stage).HANDOFF)
+        result["handoff_sha256"] = new.sha(app.load("intake",stage).handoff(new,app))
         result["derived"] = details
         stage_info = stage.lstat()
         if "source_id" in report:

@@ -16,6 +16,29 @@ class Intake(unittest.TestCase):
         return json.loads(self.cli("start","--json","--into",self.w,*args,
                                    root=self.src,profile=True,ok=ok))
 
+    def test_destination_link_preview(self):
+        path = self.src/"artifact-register.csv"
+        path.write_text("artifact_id,source_title,archival_reference,record_date,person_ids,status,local_path\n"
+                        "A1,Synthetic,Book,1900,P1,ok,originals/page.jpg\n")
+        (self.src/"originals").mkdir()
+        (self.src/"originals/page.jpg").write_bytes(b"synthetic")
+        plan = self.start("--brief")
+        self.assertEqual(plan["plan"]["predicted_unresolved_links"],1)
+        self.assertFalse(self.w.exists())
+        result = self.start("--brief",*plan["append_argv"],ok=False)
+        self.assertEqual(result["unresolved_links"],1)
+
+    def test_unindexed_link_preview(self):
+        path = self.src/"artifact-register.csv"
+        path.write_text("artifact_id,source_title,archival_reference,record_date,person_ids,status,local_path\n"
+                        "A1,Synthetic,Book,1900,P1,ok,sources/index.csv\n")
+        (self.src/"sources").mkdir()
+        (self.src/"sources/index.csv").write_bytes(b"synthetic")
+        plan = self.start("--brief")
+        self.assertEqual(plan["plan"]["predicted_unresolved_links"],1)
+        result = self.start("--brief",*plan["append_argv"],ok=False)
+        self.assertEqual(result["unresolved_links"],1)
+
     def test_isolated_case(self):
         self.create()
         self.src = self.w

@@ -1,0 +1,299 @@
+"""Orchestrate one offline workspace using the same verified operations as the CLI."""
+import argparse
+from contextlib import closing, redirect_stdout
+import io
+import json
+import os
+import sys
+from types import SimpleNamespace
+from pathlib import Path
+
+
+def main(command,args,r,app,recheck):
+    parser = argparse.ArgumentParser(prog=command,allow_abbrev=False)
+    actions = ("open","close","link","relink","compat","resume") if command=="project" else ("prepare","record")
+    parser.add_argument("action",choices=actions)
+    parser.add_argument("args",nargs=argparse.REMAINDER)
+    a = parser.parse_args(args)
+    if a.action in ("link","relink","compat"):
+        module = {"link":"agent_link","relink":"relink","compat":"skill_changes"}[a.action]
+        return app.load(module,r.ROOT).main(a.args,r,app,recheck)
+    return lifecycle(a.action,a.args,r,app,recheck)
+
+
+def capture(fn,*args):
+    with redirect_stdout(io.StringIO()) as out:
+        code = fn(*args)
+    return code or 0,json.loads(out.getvalue())
+
+
+def options(action,args,app):
+    p = argparse.ArgumentParser(prog=action,allow_abbrev=False)
+    p.add_argument("--json",required=True,action="store_true")
+    p.add_argument("--brief",action="store_true")
+    p.add_argument("--skill-root")
+    if action=="open":
+        p.add_argument("--apply")
+        p.add_argument("--into",type=app.checked_path)
+        p.add_argument("--group")
+        p.add_argument("--tree")
+        p.add_argument("--snapshot-dir",type=app.checked_path)
+        p.add_argument("--snapshot",nargs=3,metavar=("SQLITE","SHA256","CASE"))
+        p.add_argument("--catalog",nargs=3,metavar=("OLD","SHA256","NEW"))
+    elif action=="close":
+        p.add_argument("--revision",type=int)
+        p.add_argument("--export",type=app.checked_path)
+    elif action=="resume":
+        p.add_argument("--receipt",nargs=3,required=True,metavar=("FILE","SHA256","DESTINATION"))
+    else:
+        p.add_argument("--claim",required=True)
+        if action=="prepare":
+            p.add_argument("--page",type=int,default=1)
+        if action=="record":
+            p.add_argument("--seen",action="append",default=[])
+            p.add_argument("--author",required=True)
+            p.add_argument("--review",required=True)
+    opt = p.parse_args(args)
+    if action=="open" and ((opt.group or opt.tree) and not opt.into or
+            opt.into and (opt.snapshot or opt.snapshot_dir or opt.catalog)):
+        p.error("use group/tree only with --into and snapshots only for an active case")
+    return opt
+
+
+def refresh_index(r,app):
+    idx = app.load("local_index",r.ROOT)
+    idx.check_disk()
+    path = idx.CACHE/"catalog.sqlite"
+    with redirect_stdout(io.StringIO()):
+        if not os.path.lexists(idx.CACHE):
+            idx.private(idx.CACHE)
+            idx.initialize_catalog(path,None)
+        else:
+            app.check_folder(idx.CACHE)
+            if not path.is_file() or path.is_symlink() or path.stat().st_nlink!=1:
+                raise ValueError("review missing or unsafe index")
+            with closing(idx.open_private_db(path,"rw")) as db:
+                idx.refresh(db)
+    return app.load("onboard_check",r.ROOT).index_status(r,app)["verified"]
+
+
+def research(a,action,r,app,check,report,finish):
+    local = app.load("local_first",r.ROOT)
+    scoped = SimpleNamespace(load=app.load,recheck=check,check_folder=app.check_folder)
+    page = getattr(a,"page",1)
+    if page<1:
+        raise ValueError("invalid review page")
+    probe = local.run(SimpleNamespace(claim=a.claim,limit=5,offset=5*(page-1),bind_inventory=True),r,scoped)
+    page_digests = probe.pop("page_digests")
+    revision = probe["revision"]
+    report.update(revision=revision,local_evidence=local.brief(probe) if a.brief else probe)
+    binding = [r.workspace_id(),revision,a.claim,probe["inventory_sha256"],probe["evidence_sha256"],report["compatibility"]]
+    review = r.sha(json.dumps(binding,sort_keys=True).encode())
+    pages = max(1,(max(probe["counts"].values())+4)//5)
+    if page>pages:
+        raise ValueError("invalid review page")
+    def receipt(number):
+        return r.sha(json.dumps([review,number,page_digests[number-1]]).encode())
+    report.update(pages=pages,page=page)
+    if action=="prepare":
+        if not a.brief:
+            report.update(review_sha256=review,page_sha256=receipt(page))
+        if "human_scan_review" in probe["gaps"]:
+            return finish("human_scan_review",2)
+        if a.brief:
+            return finish("review_full_page",0)
+        return finish("review_all_pages" if pages>1 else probe["next_step"],0)
+    if a.review!=review or (pages>1 or a.seen) and (
+            len(a.seen)!=pages or set(a.seen)!={receipt(n) for n in range(1,pages+1)}):
+        return finish("repeat_local_review",2)
+    if "human_scan_review" in probe["gaps"]:
+        return finish("human_scan_review",2)
+    raw = sys.stdin.read(2**20+1)
+    if len(raw)>2**20:
+        raise ValueError("event too large")
+    request = json.loads(raw,object_pairs_hook=r.unique_object)
+    card = request["card"]
+    r.validate_payload(card,True)
+    event, = card["searches"]
+    with closing(r.connect(r.DB)) as db:
+        db.execute("begin")
+        if r.revision(db)!=revision:
+            return finish("revision_changed",2)
+        reg = r.review["registers"](db,r.boundary,r.REGISTERS)
+        claim, = [row for _,_,_,row in reg["claims"] if row["claim_id"].strip()==a.claim]
+        subjects = set(r.review["split_ids"](claim,"subject_person_ids"))
+        if not event["people"] or not set(event["people"])<=subjects:
+            return finish("review_search_subjects",2)
+        plan = {key:event[key] for key in r.review["PLAN"].union(r.review["SCOPE"]) if key in event}
+        _,history = r.review["check"](db,plan,r.events,r.UNSAFE_CARD,reg)
+        if history["restrictions"] or history["decision"]=="unavailable":
+            return finish("review_restrictions",2)
+        if history["decision"] in ("repeat_found","repeat_not_found","overlap") and not event.get("repeat_reason"):
+            return finish("justify_repeat",2)
+    check()
+    def revalidate():
+        check()
+        if r.sha(json.dumps(local.inventory_snapshot(r,scoped),sort_keys=True).encode())!=probe["inventory_sha256"]:
+            raise ValueError("reviewed inventory changed")
+    _,written = capture(app.load("search_once",r.ROOT).main,
+        ["--json","--revision",str(revision),"--author",a.author],r,app,revalidate,request)
+    report.update(revision=written["revision"],recorded=True,live_csv_changed=False)
+    return finish("export_and_reconcile",0)
+
+
+def lifecycle(action,args,r,app,recheck):
+    a = options(action,args,app)
+    compat = app.load("skill_changes",r.ROOT)
+    info = compat.inspect(a.skill_root,r,app)
+    report = dict(schema=1,ready=False,local_ready=False,network_authorized=False,
+                  kinship_verified=False,coverage_complete=False,compatibility=info)
+    def finish(step,code):
+        recheck()
+        report["next_action"] = step
+        print(json.dumps(report,sort_keys=True))
+        return code
+    def check():
+        recheck()
+        if info!=compat.inspect(a.skill_root,r,app):
+            raise ValueError("skill changed during operation")
+        if r.read(app.MARK,exact=True)!=app.manifest(r):
+            raise ValueError("baseline changed")
+    if action=="resume":
+        state = app.load("onboard_check",r.ROOT).check(r,app,*a.receipt)
+        report.update(status=state["status"],progress=state["progress"],manual_review=len(state["manual_review"]) if a.brief else state["manual_review"],
+                      ready=state["ready"] and info["mode"] in ("compatible","standalone"),
+                      local_ready=state["case_imported"] and state["store"]["verified"] and state["index"]["verified"],
+                      recovery_plan=state["plan"],receipt_verified=state["ready"])
+        if state["ready"] and not report["ready"]:
+            return finish(info["next_action"],2)
+        return finish(state["next_action"],0 if state["ready"] else 2)
+    if info["mode"] in ("disabled","review"):
+        return finish(info["next_action"],2)
+    if action=="open" and (a.into or not os.path.lexists(r.ROOT/app.MARK)):
+        if not a.into and (a.apply or a.catalog or a.snapshot or a.snapshot_dir):
+            return finish("choose_new_destination",2)
+        options_in = ["--json"]+(["--brief"] if a.brief else [])
+        for name in ("into","apply","group","tree"):
+            value = getattr(a,name)
+            if value is not None:
+                options_in.extend(["--"+name,str(value)])
+        def guard():
+            recheck()
+            if info!=compat.inspect(a.skill_root,r,app):
+                raise ValueError("skill changed during migration")
+        code,result = capture(app.load("intake",r.ROOT).main,options_in,r,app,guard)
+        report.update(result)
+        if result["next_action"]=="review_then_apply":
+            report.pop("next_argv",None)
+            report["append_argv"] = ["--apply",result["plan_sha256"]]
+        return finish(result["next_action"],code)
+    check()
+    if action in ("prepare","record"):
+        return research(a,action,r,app,check,report,finish)
+    sync = app.load("register_sync",r.ROOT)
+    scan,existing,groups = sync.discover(r,app)
+    report.update(register_sets=len(groups),active_case="registers" in groups)
+    if not r.case_format["REQUIRED"].issubset(groups.get("registers",())):
+        report["next_argv"] = ["start","--json","--into","NEW_DIRECTORY"]
+        return finish("select_complete_case",2)
+    sync_args = ["--group","registers","--json"]
+    if action=="open" and a.apply:
+        sync_args.extend(["--apply",a.apply])
+    code,state = capture(sync.main,sync_args,r,app,check)
+    if code or not state["ready"]:
+        report["sync"] = {k:state[k] for k in ("next_action","plan_sha256","revision","drift") if k in state}
+        if state["plan_sha256"] and not code:
+            report["append_argv"] = ["--apply",state["plan_sha256"]]
+        return finish(state["next_action"],2)
+    if state["written"]:
+        code,state = capture(sync.main,["--group","registers","--json"],r,app,check)
+        if code or not state["ready"]:
+            return finish("check_reconciliation",2)
+    rev = state["revision"]
+    pending = state["pending_search_exports"]
+    report.update(revision=rev,pending_search_exports=pending,cards_v2=state["cards_v2"])
+    with closing(r.connect(r.DB)) as db:
+        db.execute("begin")
+        with redirect_stdout(io.StringIO()):
+            r.verify_snapshot(db,True)
+        if r.revision(db)!=rev:
+            return finish("revision_changed",2)
+    def stable():
+        check()
+        with closing(r.connect(r.DB)) as db:
+            if r.revision(db)!=rev:
+                raise ValueError("revision changed")
+    report.update(local_ready=True)
+    if action=="close":
+        if a.revision is None:
+            report["append_argv"] = ["--revision",str(rev)]
+            return finish("review_close",0)
+        if a.revision!=rev:
+            return finish("revision_changed",2)
+        if a.export:
+            app.load("onboard",r.ROOT).checked_output(str(a.export),r,app)
+        stable()
+        r.private(r.ARCH)
+        with closing(r.connect(r.DB)) as db, redirect_stdout(io.StringIO()):
+            path,digest = r.backup(db)
+        report.update(backup_verified=r.sha(path.read_bytes())==digest,backup_sha256=digest,
+                      external_materials_included=False)
+        if not a.brief:
+            report["backup"] = str(path)
+        stable()
+        if not report["backup_verified"]:
+            return finish("check_backup",2)
+        report["index_verified"] = refresh_index(r,app)
+        stable()
+        if not report["index_verified"]:
+            return finish("check_index",2)
+        if a.export:
+            with redirect_stdout(io.StringIO()):
+                r.case_format["run"](["export",str(a.export)],r,app)
+            stable()
+            report["export_created"] = True
+        report.update(ready=not pending,closed=not pending)
+        return finish("reconcile_export" if pending else "closed",2 if pending else 0)
+    report["index_verified"] = app.load("onboard_check",r.ROOT).index_status(r,app)["verified"]
+    if a.snapshot_dir:
+        app.check_folder(a.snapshot_dir)
+        r.boundary["location"](a.snapshot_dir)
+        if (a.snapshot_dir.is_relative_to(r.ROOT) or
+                any(os.path.lexists(p/key) for p in (a.snapshot_dir,*a.snapshot_dir.parents)
+                    for key in (app.MARK,".research-store",".local-index",".research-archive")) or
+                (a.snapshot and Path(a.snapshot[0]).parent!=a.snapshot_dir)):
+            raise ValueError("select an external snapshot folder")
+        choices = sorted(x.name for x in a.snapshot_dir.iterdir()
+                         if x.suffix==".sqlite" and not x.is_symlink() and x.is_file())
+        report["snapshot_candidates"] = len(choices)
+        if not a.snapshot:
+            return finish("select_snapshot_and_review_sha256",2)
+    if a.snapshot:
+        path,pin,case = a.snapshot
+        try:
+            _,result = capture(app.load("skill_db",r.ROOT).main,[path,pin,"--case",case,"--json"],r,app,stable)
+        except (ValueError,OSError):
+            report["snapshot_verified"] = False
+            return finish("check_snapshot_pin_schema_and_rebuild_from_csv",2)
+        report["snapshot_verified"] = result["revision"]==rev
+    if a.catalog:
+        old,pin,new = a.catalog
+        scoped = SimpleNamespace(**vars(app))
+        scoped.recheck = stable
+        _,result = capture(app.load("catalog",r.ROOT).main,["refresh",old,pin,new,"--json"],r,scoped)
+        report["catalog"] = result
+    links = app.load("relink",r.ROOT).inspect(r,app)
+    stable()
+    counts = links["counts"]
+    report["links"] = counts
+    report["migration_receipt_present"] = os.path.lexists(r.ROOT/".krk-migration.json")
+    if pending:
+        return finish("reconcile_export",2)
+    if counts["conflict"] or counts["invalid_digest"]:
+        return finish("review_link_conflicts",2)
+    if not report["index_verified"]:
+        return finish("refresh_index",0)
+    if any(counts[key] for key in ("ambiguous","hints_only","unresolved","relocated","by_hash")):
+        return finish("review_document_links",0)
+    report["ready"] = True
+    return finish("prepare_research",0)

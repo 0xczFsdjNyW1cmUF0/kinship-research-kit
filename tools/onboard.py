@@ -554,7 +554,9 @@ def main(args, r, app, recheck, *, isolate=False):
                      overlap={k:v for k,v in data["overlap"].items() if k!="candidates"})
     if "routing" in data:
         routing = data["routing"]
-        brief["plan"] = dict(copy=len(routing["copy"]), bytes=sum(x["bytes"] for x in routing["copy"]),
+        predicted = app.load("onboard_move",r.ROOT).predict_links(app,r,routing)
+        brief["plan"] = dict(predicted_unresolved_links=predicted,
+                             copy=len(routing["copy"]), bytes=sum(x["bytes"] for x in routing["copy"]),
                              excluded=len(routing["excluded"])+len(data["excluded"]),
                              renamed=sum(x["path"]!=x["destination"] for x in routing["copy"]),
                              complete_registers=routing["complete_registers"])

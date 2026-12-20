@@ -119,7 +119,7 @@ def export(target,data,r,app,recheck):
         r.case_format["publish"](stage,target)
 
 
-def main(args,r,app,recheck):
+def main(args,r,app,recheck,request=None):
     parser = argparse.ArgumentParser(prog="search-once",allow_abbrev=False)
     parser.add_argument("--json",required=True,action="store_true")
     parser.add_argument("--revision",type=int,required=True)
@@ -129,7 +129,7 @@ def main(args,r,app,recheck):
     a = parser.parse_args(args)
     writing = a.export is None
     if writing:
-        meta = json.load(sys.stdin,object_pairs_hook=r.unique_object)
+        meta = json.load(sys.stdin,object_pairs_hook=r.unique_object) if request is None else request
         require(isinstance(meta,dict) and isinstance(meta.get("card"),dict))
         card = meta.pop("card")
         r.validate_payload(card,True)

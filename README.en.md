@@ -4,6 +4,8 @@
 
 **Search your own archive before spending time and tokens finding the same record again.** We recommend pairing Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research). The skill guides source selection and evidence review. Kit searches saved files, checks GEDCOM citations and identifies pages that still need attention. You can also search your transcripts without the skill.
 
+**One entry point for new and existing cases.** After checking the environment, run `project open --json --brief`. Kit checks the installed skill and proposes a migration or reconciles existing registers. Before searching again, `research prepare --claim C1 --json` shows local records, counterevidence and prior searches. [Review and close a case](GUIDE.en.md).
+
 > “Find the birth record for I1. Check my archive first. Show me the page if the spelling is uncertain. Assign only the remaining gaps to other agents.”
 
 ## Point the agent at a folder. Kit chooses how to start

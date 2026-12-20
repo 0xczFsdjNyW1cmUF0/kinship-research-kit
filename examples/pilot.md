@@ -46,3 +46,7 @@ In a separate fictional exercise, both agents found all four missing intervals (
 With the skill and custom local filtering the agent used four tool calls, taking about 19 seconds from first read to local calculation. With the skill and Kit the agent used three calls, taking about 14 seconds through local verification. Saved data responses, including the request and original excerpts, totaled 1,251 and 1,196 tokens respectively in o200k_base. The first agent filtered the larger log locally. Intermediate files that did not enter the agent context are excluded.
 
 The agents had different prior context and recorded their own elapsed times. This single observation tests the workflow. It cannot establish a speedup or total cost reduction. A fresh-session comparison following the protocol above remains necessary.
+
+## Cold-start observation
+
+Two fresh agents checked the same synthetic case with 96 search events. Both identified the same four uncovered ranges and the conflict between a negative search and a birth citation. With the skill alone the agent took 13 seconds. With the skill and Kit the agent took 46 seconds including environment and workspace checks. This single run measures the whole interaction, including tool selection and an unsuccessful branch lookup. It does not establish a speedup, token savings or a general performance ratio. No billing data was available.

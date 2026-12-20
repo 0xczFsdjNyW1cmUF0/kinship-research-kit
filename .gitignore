@@ -50,6 +50,7 @@
 /.github/*
 !/.github/ISSUE_TEMPLATE/
 /.github/ISSUE_TEMPLATE/*
+!/.github/ISSUE_TEMPLATE/compatibility.yml
 !/.github/ISSUE_TEMPLATE/bug.yml
 !/.github/ISSUE_TEMPLATE/feature.yml
 !/.github/ISSUE_TEMPLATE/feedback.yml
@@ -123,6 +124,15 @@
 !/tools/test_skill_db.py
 !/tools/case_choice.py
 !/tools/test_case_choice.py
+!/tools/project_flow.py
+!/tools/test_project_flow.py
+!/tools/agent_link.py
+!/tools/test_agent_link.py
+!/tools/relink.py
+!/tools/test_relink.py
+!/tools/skill_contract.json
+!/tools/skill_changes.py
+!/tools/test_skill_changes.py
 !/tools/intake.py
 !/tools/test_intake.py
 !/tools/local_first.py

@@ -96,7 +96,7 @@ class Release(unittest.TestCase):
     def test_feedback_allowlist(self):
         folder = self.root / ".github/ISSUE_TEMPLATE"
         self.assertEqual({p.name for p in folder.iterdir()},
-                         {"bug.yml", "feedback.yml", "feature.yml"})
+                         {"bug.yml", "feedback.yml", "feature.yml", "compatibility.yml"})
         for path in (folder / "private.yml", self.root / ".github/notes.md"):
             path.write_text("demo")
             with self.assertRaises(ValueError):

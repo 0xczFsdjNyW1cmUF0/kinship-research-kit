@@ -790,7 +790,9 @@ def backup(db):
                             print("Excluded CSV:", key)
             print("Managed documents and cards only. Back up GEDCOM, scans and other files separately.")
         os.link(pending,path)
-    print(path,sha(path.read_bytes()))
+    digest = sha(path.read_bytes())
+    print(path,digest)
+    return path,digest
 
 def workspace_id():
     # A restored copy has the same baseline but must not accept another copy's plan.

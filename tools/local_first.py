@@ -127,11 +127,27 @@ def report(a,r,app,db,hashes):
     end = a.offset+a.limit
     matched = {side:sum(item["hash_state"]=="match" for item in sections[side])
                for side in ("support","against")}
+    if getattr(a,"bind_inventory",False):
+        base["page_digests"] = [
+            r.sha(json.dumps({key:rows[i:i+a.limit] for key,rows in sections.items()},sort_keys=True).encode())
+            for i in range(0,max(1,max(counts.values())),a.limit)]
+        base["evidence_sha256"] = r.sha(json.dumps(sections,sort_keys=True).encode())
     return dict(base,state="present",hash_matches=matched,text=claim["text"][:240],truncated=len(claim["text"])>240,
                 status=claim["status"],declared_support_groups=len(claim["groups"]),
                 search_scope="subjects_or_shared_artifacts",gaps=sorted(gaps),next_step=step,counts=counts,
                 next_offset=end if max(counts.values())>end else None,
                 **{name:rows[a.offset:end] for name,rows in sections.items()})
+
+
+def inventory_snapshot(r,app):
+    catalog = app.load("intake",r.ROOT).catalog(r,app)
+    inventory = catalog["documents"]
+    if (r.ROOT/"evidence-v1").exists():
+        capture = app.load("capture",r.ROOT)
+        saved = capture.selected(None,r,app,app.load("dispatch",r.ROOT),
+                                 app.load("local_index",r.ROOT),allowed_trees=catalog["trees"])
+        inventory.update({item["file"]:item["sha256"] for item in saved if item["tree_current"]})
+    return catalog
 
 
 def run(a,r,app):
@@ -146,13 +162,8 @@ def run(a,r,app):
             current = {key:digest for key,digest in db.execute(
                 "select v.path,v.digest from versions v join current c using(id) where v.kind='markdown'")
                 if key not in retired and key not in r.REGISTERS}
-            catalog = app.load("intake",r.ROOT).catalog(r,app)
+            catalog = inventory_snapshot(r,app)
             inventory = catalog["documents"]
-            if (r.ROOT/"evidence-v1").exists():
-                capture = app.load("capture",r.ROOT)
-                saved = capture.selected(None,r,app,app.load("dispatch",r.ROOT),
-                                         app.load("local_index",r.ROOT),allowed_trees=catalog["trees"])
-                inventory.update({item["file"]:item["sha256"] for item in saved if item["tree_current"]})
             hashes = {}
             for key,digest in inventory.items():
                 if key in current and current[key]!=digest:
@@ -160,6 +171,8 @@ def run(a,r,app):
                 if key not in retired and key not in r.REGISTERS:
                     hashes[key] = digest
             result = report(a,r,app,db,hashes)
+            if getattr(a,"bind_inventory",False):
+                result["inventory_sha256"] = r.sha(json.dumps(catalog,sort_keys=True).encode())
             result["redacted"] = catalog["redacted"]
             result["foreign_cases"] = catalog["foreign_cases"]
             app.recheck()
