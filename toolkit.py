@@ -185,12 +185,13 @@ def manifest(r):
 def verified_archive(r, limit=64 * 1024**2):
     """Bind the session pin to the exact bytes parsed, without a persistent cache."""
     with r.archive_stream() as stream:
-        if os.fstat(stream.fileno()).st_size > limit:
+        size = os.fstat(stream.fileno()).st_size
+        if size > limit:
             # Bound additional RAM. Keep the original full checks for large ZIPs.
             with zipfile.ZipFile(stream) as archive:
                 return archive_manifest(r, archive), None
-        data = stream.read(limit + 1)
-        if len(data) > limit:
+        data = stream.read(size + 1)
+        if len(data) != size:
             raise ValueError("archive changed")
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             return archive_manifest(r, archive), hashlib.sha256(data).digest()
