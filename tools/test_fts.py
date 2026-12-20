@@ -219,6 +219,83 @@ class FTS(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     r.session_query('{"term":"old","'+field+'":'+value+'}')
 
+    def test_session_batch_rejects_malformed_terms(self):
+        import json
+        for value in (None, [], "abc", {}, [False], ["ok", " "], ["a\0"], ["\ud800"]):
+            with self.assertRaises(ValueError):
+                r.session_query(json.dumps({"term":"old","also":value}))
+
+    def test_session_batch_failure_has_no_partial_reply(self):
+        out = io.StringIO()
+        with patch.object(r, "structured_search", side_effect=[{}, ValueError("late failure")]), \
+                self.assertRaisesRegex(ValueError, "late failure"), contextlib.redirect_stdout(out):
+            r.search_session(self.db, lambda: None, ['{"term":"old","also":["new"]}'])
+        self.assertEqual(out.getvalue(), "")
+
+    def test_session_ready_flushed_before_reading_input(self):
+        import json
+        out = io.StringIO()
+        with patch.object(out, "flush", wraps=out.flush) as flush:
+            def requests():
+                flush.assert_called()
+                self.assertIs(json.loads(out.getvalue())["ready"], True)
+                yield '{"term":"old"}'
+            with contextlib.redirect_stdout(out):
+                r.search_session(self.db, lambda: None, requests(), ready=True)
+        self.assertEqual(len(out.getvalue().splitlines()), 2)
+
+    def test_session_batch_filters_and_offset(self):
+        import json
+        body = b"red fox\nred fox\nred fox\nblue jay\nblue jay\nblue jay\nblue jay\n"
+        vid = r.add(self.db, "target.md", body)
+        other = r.add(self.db, "other.md", body)
+        self.db.commit()
+        def participants(db, person):
+            self.assertEqual(person, "P1")
+            return {(v, n) for v in (vid, other) for n in (1, 3, 4, 6, 7)}
+        for mode, term, extra in (("literal","ed fo","lue ja"), ("unordered","fox red","jay blue")):
+            query = dict(term=term, also=[extra], path="target.md", person="P1",
+                         limit=1, offset=1, **{mode:True})
+            out = io.StringIO()
+            with patch.dict(r.review, participant_lines=participants), contextlib.redirect_stdout(out):
+                r.search_session(self.db, lambda: None, [json.dumps(query)])
+            pages = json.loads(out.getvalue())["pages"]
+            self.assertEqual([p["next_offset"] for p in pages], [None, 2])
+            self.assertEqual([[(v["key"],v["line"]) for v in p["rows"]] for p in pages],
+                             [[("target.md",3)], [("target.md",6)]])
+
+    def test_session_ready_after_guards_only(self):
+        out = io.StringIO()
+        def changed():
+            raise ValueError("profile changed")
+        with contextlib.redirect_stdout(out), self.assertRaisesRegex(ValueError, "profile changed"):
+            r.search_session(self.db, changed, [], ready=True)
+        self.assertEqual(out.getvalue(), "")
+
+    def test_session_batch_rechecks_before_output(self):
+        guards = []
+        def recheck():
+            guards.append(True)
+            if len(guards) == 2:
+                raise ValueError("archive changed")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaisesRegex(ValueError, "archive changed"):
+            r.search_session(self.db, recheck, ['{"term":"old","also":["old","absent"]}'])
+        self.assertEqual(out.getvalue(), "")
+
+    def test_session_long_output_escapes(self):
+        import json, unicodedata
+        text = ("шрифт\t\n\r\x00\x7f\x9b\u200d\u202e\ud800\U000e0001\u00a0\\n" + "я"*3000)*40
+        for mode in (False, True):
+            def escape(c):
+                if unicodedata.category(c) not in ("Cc","Cs","Cf"):
+                    return c
+                if mode:
+                    return json.dumps(c)[1:-1]
+                return c if c in "\t\n" else ascii(c)[1:-1]
+            self.assertEqual(r.boundary["safe"](text, json_output=mode),
+                             "".join(map(escape,text)))
+
     def test_session_rechecks_before_output(self):
         guards = iter([True,False])
         def recheck():
@@ -291,6 +368,21 @@ class FTS(unittest.TestCase):
                         r.check_rows(self.db,verify_digests=True)
                 finally:
                     self.db.rollback()
+
+    def test_session_large_page_order_and_source_integrity(self):
+        for i in range(70):
+            r.add(self.db, f"note{i}.md", b"match\nmatch\n")
+        self.db.commit()
+        args = r.session_query('{"term":"match","limit":132,"offset":1}')
+        page = r.structured_search(self.db, args, 71, set(), batch=True)
+        self.assertEqual(len(page["rows"]), 132)
+        self.assertEqual(page["next_offset"], 133)
+        self.assertEqual([(v["key"],v["line"]) for v in page["rows"]],
+                         [(f"note{i}.md",n) for i in reversed(range(70)) for n in (1,2)][1:133])
+        self.db.execute("drop trigger no_update")
+        self.db.execute("update versions set digest='bad' where path='note3.md'")
+        with self.assertRaisesRegex(ValueError, "damaged search source"):
+            r.structured_search(self.db, args, 71, set(), batch=True)
 
     def test_json_batch_one_checked_snapshot(self):
         import json

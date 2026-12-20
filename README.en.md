@@ -6,7 +6,7 @@
 
 Kinship Research Kit (KRK) is a local toolkit for genealogy research with AI agents. Your agent searches saved material, gets the matching lines with their file paths and document versions, and reads surrounding passages as needed. You can trace the answer back to the transcript and check the original record.
 
-**81% fewer tokens** to retrieve eight mentions from 50,000 documents. The agent received 984 tokens with Kit versus 5,071 when reading matching files in full. In a separate test, **five successive searches took 5.06 s with Kit versus 16.15 s for repeated Python file scans**.
+**81% fewer tokens** to retrieve eight mentions from 50,000 documents. The agent received 984 tokens with Kit versus 5,071 when reading matching files in full. In a separate test, **five successive searches took 5.17 s with Kit versus 16.52 s for repeated Python file scans**.
 
 [Try 1,000 files](#example-with-1000-files) · [Compare results](#how-many-tokens-can-you-save) · [Connect an agent](AGENT-SETUP.md) · [Русский](README.md)
 
@@ -35,11 +35,11 @@ The first three results count tool response tokens for the skill with whole file
 
 | Files | Full text | Lines | With Kit | Files, ms | Kit, ms | 5 scans, ms | Kit session, ms |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 972 | 236 | 433 | 1185 | 476 |
-| 10000 | 5071 | 717 | 984 | 758 | 1154 | 3782 | 1320 |
-| 50000 | 5071 | 717 | 984 | 3426 | 4478 | 16150 | 5064 |
+| 1000 | 4951 | 711 | 972 | 264 | 446 | 1255 | 495 |
+| 10000 | 5071 | 717 | 984 | 762 | 1189 | 3808 | 1347 |
+| 50000 | 5071 | 717 | 984 | 3373 | 4636 | 16521 | 5171 |
 
-<!-- KRK benchmark 0.1.0-beta.8 -->
+<!-- KRK benchmark 0.1.0-beta.9 -->
 
 **When is a plain file search enough?** For the text of a line alone, direct search was faster and used fewer tokens in this test. At 50,000 documents, the extra 267 tokens in Kit’s reply carry the database revision, document versions, checks against files on disk and pagination details. Those details matter when several people or agents edit the same material. For follow-up questions Kit verifies a snapshot once at startup and uses it for all five queries. In this scenario direct search reads the files again for each query.
 
@@ -88,6 +88,14 @@ Check `doctor.search_session`, launch `ledger store search-session` and send one
 {"term":"Пётр Тестов"}
 {"term":"учебной описи","path":"test0750.md","limit":3}
 ```
+
+**If a session is already open**, send known variants in one message. Check that `doctor.search_session_batch` is `true` first. If `doctor.search_session_options` includes `--ready`, you can start `ledger store search-session --ready`. After snapshot verification, Kit emits a separate line with `ready: true` and the revision. Preparation takes time and memory even before the first query.
+
+```jsonl
+{"term":"Пётр Тестов","also":["Петр Тестов","Мария Тестова"],"limit":4}
+```
+
+The `pages` array starts with the reply to `term`, followed by each item in `also`. Filters and limit apply to every query. Continue each query separately using its own `next_offset`. Guards run before and after the entire batch. An error ends the session without sending partial batch results. For large batches, choose a small per-query `limit`. Kit holds all pages of the batch in memory before sending them.
 
 Wait for a reply before sending another question. For more results, pass `next_offset` as `offset` with the same filters. You can filter by `path` and `person` and choose either `literal` or `unordered`. Check `revision` and `scope`. Each `live` flag covers only the matching document. Changes to the database, profile or protected files can end the session with an error. Stop and review the cause. Close stdin and check the exit code when finished. Use `store verify --live` to check the full workspace.
 

@@ -339,6 +339,23 @@ class Drift(unittest.TestCase):
         self.assertEqual(self.cli("store","search-session",data='{"term":"x","limit":true}\n',rc=1),"")
         self.assertEqual(self.cli("store","search-session",data='{"term":"x","action":"record"}\n',rc=1),"")
 
+    def test_session_prepared_batch(self):
+        (self.work/"file.md").write_text("one\ntwo\none\n", encoding="utf-8")
+        self.cli(*self.manifest(self.report()))
+        expected = json.loads(self.cli("store","search","one","--also","two",
+                                       "--also","one","--json","--limit","1"))
+        data = '{"term":"one","also":["two","one"],"limit":1}\n{"term":"two","limit":1}\n'
+        ready, batch, single = map(json.loads, self.cli(
+            "store","search-session","--ready",profile=True,data=data).splitlines())
+        self.assertEqual(ready, dict(schema=1, ready=True, revision=expected["revision"],
+                                     scope="verified memory snapshot"))
+        self.assertEqual(batch["pages"], expected["pages"])
+        self.assertEqual(batch["revision"], ready["revision"])
+        self.assertEqual(batch["scope"], ready["scope"])
+        self.assertEqual(single["rows"], batch["pages"][1]["rows"])
+        self.assertEqual(self.cli("store","search-session",data=data).splitlines()[0],
+                         json.dumps(batch))
+
     def test_session_rejects_repacked_zip(self):
         # Even a change outside the logical manifest must invalidate the byte pin.
         archive = self.work / ".research-archive" / "markdown-initial.zip"
@@ -383,6 +400,42 @@ class Drift(unittest.TestCase):
         self.assertEqual(self.cli("store", "search-session",
                                   data='{"term":"test"}\n', rc=1), "")
         self.assertIn("baseline changed", self.stderr)
+
+    def test_session_archive_pin_binds_database_and_bytes(self):
+        import runpy
+        kit = runpy.run_path(str(CODE/"toolkit.py"))
+        r = kit["load"]("research", self.work)
+        pin = kit["verified_archive"](r)
+        with r.archive_reader() as z:
+            baseline = {k:sha256(z.read(k)).hexdigest() for k in z.namelist()}
+        r.check_search_archive(baseline, pin)
+        with self.assertRaisesRegex(ValueError, "baseline mismatch"):
+            r.check_search_archive({**baseline, "other.md":"0"*64}, pin)
+        raw = bytearray(r.ZIP.read_bytes())
+        raw[10] ^= 1
+        r.ZIP.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, "archive changed"):
+            r.check_search_archive(baseline, pin)
+
+    def test_session_and_search_reject_repack_during_setup(self):
+        import contextlib, io, runpy
+        from unittest.mock import patch
+        main = runpy.run_path(str(CODE/"toolkit.py"))["main"]
+        original = main.__globals__["verified_archive"]
+        def repack(r):
+            verified = original(r)
+            data = bytearray(r.ZIP.read_bytes())
+            data[10] ^= 1
+            r.ZIP.write_bytes(data)
+            return verified
+        for args in (["search","test","--json"], ["search-session","--ready"]):
+            argv = ["toolkit.py", "--workspace", str(self.work), "store", *args]
+            out = io.StringIO()
+            with patch.object(sys, "argv", argv), contextlib.redirect_stdout(out), \
+                    patch.dict(main.__globals__, verified_archive=repack), \
+                    self.assertRaisesRegex(ValueError, "archive changed"):
+                main()
+            self.assertEqual(out.getvalue(), "")
 
     def test_session_resource_failure_is_private(self):
         # Exercise the actual CLI error boundary without exhausting host memory.

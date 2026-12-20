@@ -1,6 +1,8 @@
 """Common checks for local data paths, registers and terminal output."""
 import csv
 import io
+import json
+import re
 import os
 from pathlib import Path
 import stat
@@ -106,9 +108,20 @@ def register_rows(kind, data):
         yield number, row[fields[0]], " ".join(row[k] for k in fields)
 
 
-def safe(text):
-    return "".join(c if c in "\n\t" or unicodedata.category(c) not in ("Cc","Cf","Cs")
-                   else ascii(c)[1:-1] for c in text)
+def safe(text, *, json_output=False):
+    if text.isprintable():
+        return text
+    # Long search replies repeat the same characters across many lines.
+    # Classify each distinct character once, then replace only controls.
+    controls = {c for c in set(text) if unicodedata.category(c) in ("Cc","Cf","Cs")}
+    if not json_output:
+        controls.difference_update("\n\t")
+    if not controls:
+        return text
+    encode = json.dumps if json_output else ascii
+    escapes = {c:encode(c)[1:-1] for c in controls}
+    return re.sub("[" + re.escape("".join(sorted(controls))) + "]",
+                  lambda match: escapes[match[0]], text)
 
 
 class Terminal:

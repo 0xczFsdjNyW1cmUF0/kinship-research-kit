@@ -28,7 +28,7 @@ sys.addaudithook(offline)
 os.umask(0o077)
 CODE = Path(__file__).resolve().parent
 TOOLS = CODE / "tools"
-KIT_VERSION = "0.1.0-beta.8"
+KIT_VERSION = "0.1.0-beta.9"
 CASE_FORMATS = ("1.79.0", "1.80.0")
 RESEARCH_SKILL = "ex-ussr-kinship-research"
 boundary = {} if sys.argv[1:2] in (["doctor"], ["versions"]) else runpy.run_path(str(TOOLS / "boundary.py"))
@@ -313,7 +313,8 @@ def doctor(args):
     report["commands"] = [] if problems else available
     if "store" in report["commands"]:
         report["search_session"] = "store search-session"
-        report["search_session_options"] = ["--max-scratch-mib"]
+        report["search_session_options"] = ["--max-scratch-mib", "--ready"]
+        report["search_session_batch"] = True
     print(json.dumps(report, sort_keys=True))
     return int(bool(problems))
 
@@ -379,12 +380,14 @@ def main():
         return
     check_folder(root)
     archive_pin = None
-    if a.command == "store" and a.args[:1] == ["search-session"]:
+    if a.command == "store" and a.args[:1] in (["search"], ["search-session"]):
         baseline, archive_pin = verified_archive(r)
     else:
         baseline = manifest(r)
     if r.read(MARK, exact=True) != baseline:
         raise ValueError("baseline changed")
+    if archive_pin is not None:
+        r.SEARCH_ARCHIVE = (baseline, archive_pin)
     if a.command == "normalize-search":
         data = r.read("legacy-search.csv", exact=True)
         if a.args != [hashlib.sha256(data).hexdigest()]:

@@ -92,6 +92,8 @@ class Platforms(unittest.TestCase):
         self.assertEqual(result["schema"],1)
         self.assertTrue(result["fts5"])
         self.assertIn("--max-scratch-mib", result["search_session_options"])
+        self.assertIn("--ready", result["search_session_options"])
+        self.assertIs(result["search_session_batch"], True)
         self.assertFalse(result["network_authorized"])
         self.assertIn("case",result["commands"])
         self.assertNotIn(str(Path.home()),p.stdout)
@@ -222,7 +224,7 @@ class Versions(unittest.TestCase):
 
     def test_kit_only(self):
         info = self.versions()
-        self.assertEqual(info["kit_version"],"0.1.0-beta.8")
+        self.assertEqual(info["kit_version"],"0.1.0-beta.9")
         self.assertEqual(info["remote_freshness"],"unknown")
         self.assertEqual(info["trust"],"unchecked")
         self.assertEqual(info["skills"],{})

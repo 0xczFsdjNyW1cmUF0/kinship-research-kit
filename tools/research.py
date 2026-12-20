@@ -24,6 +24,8 @@ DB=HOME/'research.sqlite'
 ZIP=ARCH/'markdown-initial.zip'
 # Retired files are forbidden in fresh workspaces.
 ARCHIVE_SIGNATURE=hashlib.sha256(b"{}").hexdigest()
+# Set only by the CLI on a fresh module for one read-only search invocation.
+SEARCH_ARCHIVE = None
 def sha(b):
     return hashlib.sha256(b).hexdigest()
 def now():
@@ -278,7 +280,9 @@ def _validate_contents(db, *, writing=False, history=None):
     archived = check_document_paths(db, check_eligibility=True)
     if 'WORKSPACE' in globals():
         baseline=dict(db.execute('select b.path,v.digest from baseline b join versions v using(id)'))
-        if baseline or not writing:
+        if not writing and SEARCH_ARCHIVE is not None:
+            check_search_archive(baseline, SEARCH_ARCHIVE)
+        elif baseline or not writing:
             with archive_reader() as z:
                 if sorted(z.namelist())!=sorted(baseline) or any(sha(z.read(k))!=v for k,v in baseline.items()):
                     raise ValueError('baseline mismatch')
@@ -339,6 +343,17 @@ def archive_stream():
 def archive_reader():
     with archive_stream() as stream, zipfile.ZipFile(stream) as archive:
         yield archive
+
+
+def check_search_archive(baseline, pin):
+    # The first pass hashes every uncompressed member. Compare that exact
+    # manifest with the DB, then re-read all protected ZIP bytes under guard.
+    manifest, raw_digest = pin
+    if sha(json.dumps(sorted(baseline.items())).encode()).encode() != manifest:
+        raise ValueError("baseline mismatch")
+    with archive_stream() as stream:
+        if hashlib.file_digest(stream, "sha256").digest() != raw_digest:
+            raise ValueError("archive changed")
 
 def check_rows(db, verify_digests=False):
     # Validate exactly one index row per nonblank source line. A full verify
@@ -929,15 +944,30 @@ def session_stamp(source):
     return stamp
 
 
+def structured_batch(db, args, rev, retired):
+    pages = []
+    for term in (args.term, *args.also):
+        query = argparse.Namespace(**{**vars(args), "term":term})
+        pages.append(structured_search(db, query, rev, retired, batch=True))
+    return dict(pages=pages)
+
+
 def session_query(line):
     try:
         obj = json.loads(line,object_pairs_hook=unique_object)
     except (ValueError,RecursionError):
         raise ValueError("invalid session JSON") from None
-    fields = dict(term=None, path=None, person=None, literal=False, unordered=False, limit=8, offset=0)
+    fields = dict(term=None, also=(), path=None, person=None, literal=False, unordered=False, limit=8, offset=0)
     if not isinstance(obj,dict) or obj.keys()-fields.keys():
         raise ValueError("expected search fields only")
     q = argparse.Namespace(**(fields | obj))
+    if "also" in obj:
+        if not isinstance(q.also, list) or not q.also:
+            raise ValueError("expected additional search terms")
+        for term in q.also:
+            if not isinstance(term, str) or not term.strip() or "\0" in term:
+                raise ValueError("invalid search text")
+            term.encode("utf-8")
     for field in ("term","path","person"):
         if field not in obj:
             continue
@@ -1060,26 +1090,31 @@ def session_snapshot(source, max_mib):
         yield copy, retired
 
 
-def search_session(source, recheck, requests, *, max_scratch_mib=SESSION_SHARED_MIB):
+def search_session(source, recheck, requests, *, max_scratch_mib=SESSION_SHARED_MIB, ready=False):
     """One verified, process-local copy. Never hold a disk read transaction while waiting."""
     if recheck is None:
         raise ValueError("workspace guard required")
     initial = session_stamp(source)
     with session_snapshot(source, max_scratch_mib) as (copy, retired):
+        if ready:
+            recheck()
         if session_stamp(source) != initial:
             raise ValueError("source changed during session setup")
         rev = revision(copy)
+        header = dict(schema=1, revision=rev, scope="verified memory snapshot")
+        if ready:
+            print(json.dumps(dict(**header, ready=True)), flush=True)
         for line in requests:
             q = session_query(line)
             recheck()
             if session_stamp(source) != initial:
                 raise ValueError("source changed; end search session")
-            page = structured_search(copy,q,rev,retired,batch=True)
+            page = (structured_batch(copy,q,rev,retired) if q.also else
+                    structured_search(copy,q,rev,retired,batch=True))
             recheck()
             if session_stamp(source) != initial:
                 raise ValueError("source changed during search")
-            print(json.dumps(dict(schema=1,revision=rev,scope="verified memory snapshot",
-                                  **page)),flush=True)
+            print(json.dumps(dict(**header, **page)),flush=True)
 
 
 def output(db,a):
@@ -1161,13 +1196,10 @@ def output(db,a):
             if len(terms)!=1:
                 if not a.json:
                     raise ValueError("multiple structured queries require --json")
-                pages = [structured_search(db,argparse.Namespace(**{**vars(a),'term':term}),
-                                           rev,retired,batch=True) for term in terms]
                 text = json.dumps(dict(schema=1,revision=rev,scope="current stored lines",
-                                       pages=pages),ensure_ascii=False)
+                                       **structured_batch(db,a,rev,retired)),ensure_ascii=False)
                 # Terminal.safe uses Python escapes for controls, which can break JSON.
-                print("".join(json.dumps(c)[1:-1] if unicodedata.category(c) in ("Cc","Cs","Cf")
-                              else c for c in text))
+                print(boundary["safe"](text, json_output=True))
                 return
             return structured_search(db,a,rev,retired)
         # Keep the entire batch private until every page has been verified.
@@ -1297,6 +1329,7 @@ def main(scan=None, *, recheck=None):
     sub=parser.add_subparsers(dest='cmd',required=True)
     session = sub.add_parser("search-session", allow_abbrev=False,
                              help="read JSON search requests, one per line, on one verified snapshot")
+    session.add_argument("--ready", action="store_true", help="emit one readiness record before reading requests")
     session.add_argument("--max-scratch-mib", type=scratch_mib, default=SESSION_SHARED_MIB,
                          help="parallel snapshot size ceiling in MiB (default and maximum %(default)s, 0 for serial checks)")
     for cmd in ('person','person-backfill','summary','check-search','drift','reference','status','verify','backup','record','import','search','read','delta','history','cards','locate','context'):
@@ -1365,7 +1398,7 @@ def main(scan=None, *, recheck=None):
     if a.cmd in ('backup','verify'):private(ARCH)
     with closing(connect(DB,a.cmd in ('import','record'))) as db:
         if a.cmd=="search-session":
-            return search_session(db, recheck, sys.stdin, max_scratch_mib=a.max_scratch_mib)
+            return search_session(db, recheck, sys.stdin, max_scratch_mib=a.max_scratch_mib, ready=a.ready)
         if budget is not None:
             with contextlib.redirect_stdout(io.StringIO()) as pending:
                 if a.cmd in ("context","search"):
