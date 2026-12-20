@@ -16,6 +16,14 @@ FILES = """
 .github/workflows/check.yml
 .gitattributes .gitignore AGENTS.md AGENT-SETUP.md LICENSE README.md README.en.md GUIDE.md GUIDE.en.md SECURITY.md
 examples/benchmark.json examples/research-benchmark.md examples/card.json examples/sample.txt release.py toolkit.py
+tools/skill_db.py
+tools/test_skill_db.py
+tools/register_sync.py
+tools/test_register_sync.py
+tools/search_once.py
+tools/test_search_once.py
+tools/catalog_refresh.py
+tools/test_catalog_refresh.py
 tools/onboard_overlap.py
 tools/test_onboard_overlap.py
 tools/onboard_union.py

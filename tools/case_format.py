@@ -284,7 +284,7 @@ def readiness(opt, db, r):
         raise SystemExit(2)
 
 
-def run(args, r, app):
+def run(args, r, app, *, cards_v2=False):
     parser = argparse.ArgumentParser(prog="case")
     sub = parser.add_subparsers(dest="action", required=True)
     for cmd in ("inspect", "import", "export"):
@@ -317,6 +317,8 @@ def run(args, r, app):
             with redirect_stdout(io.StringIO()):
                 r.verify_snapshot(db, True)
             files = stored(db)
+            if opt.action=="export" and r.extended_format(db) and "search-log.csv" in files:
+                files["search-log.csv"] = app.load("search_once",root).project(db,r,files)[0]
             counts = audit(files, boundary)
             if opt.action == "audit" and opt.json:
                 print(json.dumps(dict(schema=1, revision=r.revision(db), rows=counts,
@@ -359,6 +361,8 @@ def run(args, r, app):
         if opt.action == "import":
             new = app.load("research", stage)
             app.initialize(new, files)
+            if cards_v2:
+                new.enable_search_cards()
             app.write_new(stage/app.MARK, app.manifest(new))
             if read_source()[-1] != digest:
                 raise ValueError("case changed during import")

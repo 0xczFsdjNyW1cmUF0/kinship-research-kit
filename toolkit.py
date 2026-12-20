@@ -298,7 +298,7 @@ def doctor(args):
             db.execute("CREATE VIRTUAL TABLE probe USING fts5(body)")
     except sqlite3.Error:
         problems.append("fts5")
-    available = ["onboard", "case", "init", "restore", "store", "index", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "normalize-search", "preflight", "versions"]
+    available = ["onboard", "sync-registers", "skill-db", "search-once", "case", "init", "restore", "store", "index", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "normalize-search", "preflight", "versions"]
     if not windows:
         available += ["pace", "library", "transfer", "disk"]
     report = dict(schema=1, platform=sys.platform, python=sys.version.split()[0],
@@ -338,7 +338,7 @@ def main():
     location=parser.add_mutually_exclusive_group()
     location.add_argument("--workspace", type=checked_path)
     location.add_argument("--profile", type=checked_path)
-    parser.add_argument("command", choices=["doctor", "versions", "onboard", "case", "init", "restore", "store", "index", "pace", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "preflight", "transfer", "disk", "library", "normalize-search"])
+    parser.add_argument("command", choices=["doctor", "versions", "onboard", "sync-registers", "skill-db", "search-once", "case", "init", "restore", "store", "index", "pace", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "preflight", "transfer", "disk", "library", "normalize-search"])
     parser.add_argument("args", nargs=argparse.REMAINDER)
     a = parser.parse_args()
     if a.command in ("doctor","versions"):
@@ -368,14 +368,14 @@ def main():
         if a.command=="init":
             parser.error("an archive pin requires a matching snapshot")
         r.ARCHIVE_SIGNATURE=pin
-    if a.command == "onboard":
+    if a.command in ("onboard","sync-registers"):
         if pin and not os.path.lexists(root/MARK):
             parser.error("restore a pinned workspace before use")
         def check_source():
             if a.profile and profile(checked_path(str(a.profile))) != (root,pin):
                 raise ValueError("profile changed")
             check_folder(checked_path(str(root)))
-        return load("onboard", root).main(a.args, r, sys.modules[__name__], check_source)
+        return load("onboard" if a.command=="onboard" else "register_sync", root).main(a.args, r, sys.modules[__name__], check_source)
     if a.command == "case":
         if pin and a.args[:1] == ["import"]:
             parser.error("restore a pinned workspace before use")
@@ -468,6 +468,8 @@ def main():
         elif manifest(r) != baseline:
             raise ValueError("baseline changed")
     app = SimpleNamespace(load=load,version=KIT_VERSION,recheck=recheck,checked_path=checked_path,check_folder=check_folder,write_new=write_new)
+    if a.command in ("skill-db","search-once"):
+        return load(a.command.replace("-","_"),root).main(a.args,r,app,recheck)
     extensions = {"scan-review":"scan_review","branch":"branch_plan","mcp":"local_mcp"}
     if a.command in ("catalog","identity","materials","decisions","branch","scan-review","fact","duplicates","draft","mcp"):
         return load(extensions.get(a.command,a.command),root).main(a.args,r,app)

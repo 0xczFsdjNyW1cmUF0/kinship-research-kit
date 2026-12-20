@@ -1,0 +1,161 @@
+"""One checked search and a version-bound receipt for offline CSV exchange."""
+import argparse
+from contextlib import closing, redirect_stdout
+import csv
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+
+
+LOG = "search-log.csv"
+PREFIX = "krk-search-receipt-"
+FIELDS = ("search_id timestamp target_person_ids research_goal query language_locale "
+          "source_or_domain filters result_status artifact_ids blocker captcha_attempts next_step").split()
+
+
+def require(ok, code="invalid_search_receipt"):
+    if not ok:
+        raise ValueError(code)
+
+
+def row_for(r, card, meta):
+    require(isinstance(meta,dict) and set(meta)=={"research_goal","language_locale","artifact_ids","blocker"})
+    require(card.get("schema")==2 and card["base"]==0 and len(card["searches"])==1
+            and not card["id"].startswith(PREFIX) and r.review["active"](card))
+    event, = card["searches"]
+    require("timestamp" in event, "search_timestamp_required")
+    for field in ("research_goal","language_locale","blocker"):
+        if field!="blocker" or meta[field]!="":
+            r.events["text"](meta[field],r.UNSAFE_CARD)
+    require(event["result"]!="blocked" or meta["blocker"], "blocker_required")
+    artifacts = meta["artifact_ids"]
+    r.events["strings"](artifacts,r.UNSAFE_CARD)
+    for item in artifacts:
+        r.events["identifier"](item,r.UNSAFE_CARD)
+    require(event["result"]!="found" or artifacts, "artifact_required")
+    people = event["people"] if event["link"]=="confirmed" else []
+    scope = {k:event[k] for k in ("filters","fonds","inventory","locator","period","variants",
+             "range","reviewed","coverage","resource_version","repeat_reason") if k in event}
+    return dict(meta,search_id=event["id"],timestamp=event["timestamp"],
+                target_person_ids=";".join(people),query=event["query"],
+                source_or_domain=event["resource"],filters=json.dumps(scope,ensure_ascii=False,sort_keys=True,separators=(",",":")),
+                result_status=event["result"],artifact_ids=";".join(artifacts),
+                captcha_attempts="",next_step=card["next"])
+
+
+def receipt(r, card, meta):
+    payload = dict(key="@"+card["id"],digest=r.sha(json.dumps(card,sort_keys=True).encode()),meta=meta)
+    return dict(id=PREFIX+r.sha(card["id"].encode()),branch=card["branch"],kind="handoff",
+                base=0,status="recorded",source=payload["key"],next="Review CSV exchange",
+                summary=json.dumps(payload,ensure_ascii=False,sort_keys=True))
+
+
+def project(db,r,files,*,new=None,prior=None):
+    """Project only explicit receipts. Unrelated register rows remain historical."""
+    r.case_format["audit"](files,r.boundary)
+    data = files[LOG]
+    old = {row["search_id"].strip():row for _,row in r.boundary["register_records"]("log",data)}
+    recorded = {row["search_id"].strip() for _,row in r.boundary["register_records"]("log",prior)} if prior else set()
+    pending = []
+    matched = 0
+    scans = list(r.review["scan_rows"](db))
+    for key,vid,body in db.execute("select path,id,body from versions where path glob ? order by id",
+                                   ("@"+PREFIX+"*",)):
+        require(r.head(db,key)[0]==vid,"changed_search_receipt")
+        doc = json.loads(body)
+        payload = json.loads(doc["summary"],object_pairs_hook=r.unique_object)
+        require(isinstance(payload,dict) and isinstance(payload.get("key"),str) and "meta" in payload)
+        head = r.head(db,payload["key"])
+        require(head and head[0]==vid-1,"stale_search_receipt")
+        card = json.loads(db.execute("select body from versions where id=?",(vid-1,)).fetchone()[0])
+        require(doc==receipt(r,card,payload["meta"]))
+        row = row_for(r,card,payload["meta"])
+        event, = card["searches"]
+        if event["coverage"]=="complete":
+            for hold in r.review["scan_holds"](db,event,scans):
+                require(hold["status"]=="possible" and event["result"]=="found","human_reading_required")
+        prior = old.get(row["search_id"])
+        if prior is None:
+            require(row["search_id"] not in recorded,"removed_search_receipt")
+            pending.append(row)
+        else:
+            require(key!=new and all(prior.get(k)==v for k,v in row.items()),"search_log_conflict")
+            matched += 1
+    if not pending:
+        return data,0,matched
+    headers = r.case_format["headers"](data)
+    columns = headers+[k for k in FIELDS if k not in headers]
+    stream = io.StringIO(newline="")
+    writer = csv.DictWriter(stream,fieldnames=columns)
+    if columns!=headers:
+        writer.writeheader()
+        writer.writerows(old.values())
+        data = b"\xef\xbb\xbf" if data.startswith(b"\xef\xbb\xbf") else b""
+    elif not data.endswith((b"\r",b"\n")):
+        data += b"\r\n"
+    writer.writerows(pending)
+    result = data+stream.getvalue().encode()
+    r.case_format["audit"]({**files,LOG:result},r.boundary)
+    return result,len(pending),matched
+
+
+def export(target,data,r,app,recheck):
+    r.boundary["location"](target)
+    require(not os.path.lexists(target) and not any(
+        os.path.lexists(p/name) for p in target.parents for name in (".toolkit-v1",".research-store",".local-index",".research-archive")),
+        "new_destination_required")
+    require(shutil.disk_usage(target.parent).free>3*1024**3+len(data),"insufficient_free_disk")
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        stage = Path(tmp)/"data"
+        stage.mkdir(mode=0o700)
+        app.check_folder(stage)
+        app.write_new(stage/LOG,data)
+        require(r.boundary["read_private"](stage/LOG)==data,"export_verification_failed")
+        recheck()
+        r.case_format["publish"](stage,target)
+
+
+def main(args,r,app,recheck):
+    parser = argparse.ArgumentParser(prog="search-once",allow_abbrev=False)
+    parser.add_argument("--json",required=True,action="store_true")
+    parser.add_argument("--revision",type=int,required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--author")
+    mode.add_argument("--export",type=app.checked_path)
+    a = parser.parse_args(args)
+    writing = a.export is None
+    if writing:
+        meta = json.load(sys.stdin,object_pairs_hook=r.unique_object)
+        require(isinstance(meta,dict) and isinstance(meta.get("card"),dict))
+        card = meta.pop("card")
+        r.validate_payload(card,True)
+        require(card.get("schema")==2 and card["base"]==0 and not card["id"].startswith(PREFIX))
+        proof = receipt(r,card,meta)
+    with closing(r.connect(r.DB,writing)) as db:
+        db.execute("begin")
+        with redirect_stdout(io.StringIO()):
+            _,retired = r.verify_snapshot(db,True)
+        require(r.extended_format(db),"cards-v2 required")
+        require(r.revision(db)==a.revision,"revision_conflict")
+        files = r.case_format["stored"](db)
+        if writing:
+            db.rollback()
+            def validate():
+                r.verify_documents(db,retired)
+                project(db,r,files,new="@"+proof["id"])
+                recheck()
+            output = io.StringIO()
+            with redirect_stdout(output):
+                r.write_cards(db,a.author,[card,proof],a.revision,validate,search_once=True)
+            result = json.loads(output.getvalue())
+            result.update(next_step="export_and_reconcile")
+        else:
+            data,added,matched = project(db,r,files)
+            export(a.export,data,r,app,recheck)
+            result = dict(schema=1,revision=a.revision,added=added,matched=matched,
+                          sha256=r.sha(data),next_step="review_and_reconcile")
+        print(json.dumps(dict(result,live_csv_changed=False)))

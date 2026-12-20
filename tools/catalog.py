@@ -105,7 +105,7 @@ def hash_links(declared,names,hashes,by_name,links,origins):
     return info
 
 
-def build(a,r,index,gate,validate):
+def build(a,r,index,gate,validate,*,checks=None):
     tree = gate.selected_file(a.tree,{".ged"},index,tree=True)
     raw = r.read(tree,exact=True)
     require(r.sha(raw)==a.digest,"changed GEDCOM")
@@ -203,7 +203,11 @@ def build(a,r,index,gate,validate):
         for part in source["parts"]:
             for key in part.get("digest_files",[]):
                 hashes[key] = part["source_digest"]
-    require(scanned==dict(inventory(index,gate,r,bool(sources))) and r.read(tree,exact=True)==raw,"changed inputs")
+    def unchanged():
+        require(scanned==dict(inventory(index,gate,r,bool(sources))) and r.read(tree,exact=True)==raw,"changed inputs")
+    unchanged()
+    if checks is not None:
+        checks.append(unchanged)
     return dict(schema=1,workspace=r.workspace_id(),tree=tree,sha256=a.digest,records=records,
                 documents=hashes,mentions=mentions,links={k:sorted(v) for k,v in links.items()},
                 origins={k:{p:sorted(v) for p,v in paths.items()} for k,paths in origins.items()},
@@ -363,6 +367,11 @@ def main(args,r,app):
     saved.add_argument("xref")
     saved.add_argument("event")
     saved.add_argument("--json",action="store_true",required=True)
+    refresh = sub.add_parser("refresh",allow_abbrev=False)
+    refresh.add_argument("catalog")
+    refresh.add_argument("digest")
+    refresh.add_argument("output")
+    refresh.add_argument("--json",action="store_true",required=True)
     create = sub.add_parser("build",allow_abbrev=False)
     create.add_argument("tree")
     query = sub.add_parser("find",allow_abbrev=False)
@@ -382,6 +391,9 @@ def main(args,r,app):
         if a.action in ("capture","saved"):
             api = load("capture",r.ROOT)
             result = getattr(api,a.action)(a,r,app,gate,index)
+        elif a.action=="refresh":
+            index.check_disk()
+            result = load("catalog_refresh",r.ROOT).refresh(a,r,app,index,gate,load("catalog",r.ROOT))
         elif a.action=="build":
             index.check_disk()
             result = build(a,r,index,gate,load("validate_gedcom",r.ROOT))

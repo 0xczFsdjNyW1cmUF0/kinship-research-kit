@@ -26,6 +26,8 @@ The skill already includes SQLite, registers and evidence review procedures. Kit
 - **During a search**, Kit checks for duplicate files by content and keeps doubtful readings open for a human.
 - **After a correction**, Kit identifies conclusions affected by the changed source. If another agent updated the card first, your saved draft remains available for reconciliation.
 
+**Record each search once.** Kit exports the result to the skill’s regular `search-log.csv`, including scope and pages reviewed. Kit can attach a checked SQLite snapshot read-only and compare it with the selected case. The skill can still work independently from CSV files. [How to reconcile changes](GUIDE.en.md).
+
 ## What Kit saves
 
 **393 tokens instead of 16,822** in command output when locating three gaps across 1,000 pages. We counted response text using `o200k_base`.
@@ -48,11 +50,13 @@ The first three measurements are tokens. The rest time one batch and five querie
 
 | Files | Full text | Lines | Kit | Files, ms | Kit, ms | 5 scans, ms | Session, ms |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 972 | 264 | 478 | 1289 | 538 |
-| 10000 | 5071 | 717 | 984 | 819 | 1195 | 4263 | 1436 |
-| 50000 | 5071 | 717 | 984 | 3330 | 4254 | 17418 | 5398 |
+| 1000 | 4951 | 711 | 972 | 236 | 435 | 1173 | 486 |
+| 10000 | 5071 | 717 | 984 | 781 | 1169 | 3754 | 1345 |
+| 50000 | 5071 | 717 | 984 | 9259 | 5307 | 22330 | 5771 |
 
 <!-- KRK benchmark 0.1.0-rc.1 -->
+
+At 50,000 files, five questions in one session took 5.77 s versus 22.33 s for five scans. Direct reads were faster for a single batch at 1,000 and 10,000 files. One scan of 50,000 files varied from 8.04 to 10.48 s. These are two runs on one machine. Storage performance can change the outcome.
 
 </details>
 
@@ -62,6 +66,7 @@ Here `krk` runs Kit for a verified case. `CAT` and `HASH` stand for the catalog 
 
 | Question | Short command | Example response |
 |---|---|---|
+| Do the registers agree? | `krk sync-registers --json` | `"next_action":"case_audit"` |
 | Where is the birth citation? | `krk fact CAT HASH I1 BIRT --json` | `"locator":"Book 1 p25"` |
 | Which pages remain? | `krk store check-search --brief --json < plan.json` | `"gaps":[[21,25]]` |
 | Is the volume already assigned? | `krk store dispatch PLAN SHA --json` | `"decision":"in_progress"` |

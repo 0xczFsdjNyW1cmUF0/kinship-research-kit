@@ -81,6 +81,27 @@ python3 -IB -X utf8 toolkit.py --workspace "$NEW" fact "$CAT" CATALOG_SHA I1 BIR
 
 Report source and matched counts, exclusions, extraction gaps, revision, document reference, next step and recovery options. Reproduce the first pass with `python3 -IB -X utf8 -m unittest discover -s tools -p test_mixed_archive.py`. It generates 922 fictional files in a temporary directory, tests seven queries and checks that HTML script content stays out of search.
 
+## Working with the skill
+
+The skill edits CSV registers and can rebuild an optional SQLite snapshot. Kit retains versions, cards and decisions separately. Rebuilding the skill snapshot replaces its contents. Never put durable extensions there. To continue without Kit, retain the checked CSV export, tree and external materials. Keep a separate Kit backup to recover history.
+
+Run `doctor --self-test` first. Choose one profile and use the relevant commands below independently. Pause writers and back up the selected case. Use absolute paths in a private local directory outside workspaces and Git for snapshots and new outputs.
+
+```sh
+python3 -IB -X utf8 toolkit.py --profile "$PROFILE" sync-registers --json
+python3 -IB -X utf8 toolkit.py --profile "$PROFILE" sync-registers --json --apply PLAN_SHA256
+python3 -IB -X utf8 toolkit.py --profile "$PROFILE" skill-db "$DB" DB_SHA256 --case CASE_ID --claim C1 --json
+python3 -IB -X utf8 toolkit.py --profile "$PROFILE" search-once --author writer --revision REV --json < event.json
+python3 -IB -X utf8 toolkit.py --profile "$PROFILE" case export "$NEW_CASE"
+python3 -IB -X utf8 toolkit.py --profile "$PROFILE" catalog refresh "$CAT" CAT_SHA256 "$NEW_CAT" --json
+```
+
+1. **After skill CSV edits**, run `sync-registers`. Select `--group DIR` for ambiguous layouts. Add `--into NEW` for initial import. A separate group inside an existing workspace imports registers only. Active `registers` edits preserve history. Only for `review_then_apply`, check the proposed changes and repeat the same arguments with `--apply`. Review losses, unrelated edits and conflicts separately. New sync imports support cards-v2. Upgrade old stores by restoring into fresh directories.
+2. **To check SQLite**, use a closed, journal-free snapshot of at most 256 MiB with a reviewed SHA-256. The skill uses the case directory name as `CASE_ID`. Kit attaches a temporary copy read-only, compares the selected case rows and optionally returns a claim with register revision details. Derived skill views do not prove a claim. Reconcile CSV and rebuild stale snapshots. Leave unsupported snapshots intact and use reviewed CSV exchange.
+3. **After a search**, pass a JSON object with `card` (a new [sample-style card](examples/search-card.json) with one event and an offset-aware `timestamp`), `research_goal`, `language_locale`, `artifact_ids` (array) and `blocker` (string). Use a complete case and its current revision. The card and receipt are recorded together and protected from overwrite. Duplicate event IDs, conflicting rows and unresolved scan reviews can block exchange. Historical CSV alone does not establish coverage.
+4. **Before returning to the skill**, check `pending_search_exports`. Export to a fresh directory to include recorded events. For the log alone use `search-once --revision REV --export NEW --json`. The live CSV stays untouched. The `filters` field carries a JSON description of scope, ranges and reviewed pages. Review the export and choose one active register set. If a reviewed log returns to the active folder, run `sync-registers`. There is no background two-way writer.
+5. **After document or tree edits**, run `catalog refresh` with the previous catalog, its digest and a fresh destination. Kit rescans files. Keep the prior catalog for `current`. For `refreshed`, retain the new path and digest and review mappings. Renaming the GEDCOM requires `catalog build`. No background process runs.
+
 ## How much text reaches the agent?
 
 > Which transcripts mention Pyotr Testov (Пётр Тестов)? Show the lines and where they came from.

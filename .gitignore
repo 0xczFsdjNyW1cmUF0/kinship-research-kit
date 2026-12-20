@@ -119,3 +119,11 @@
 !/tools/test_onboard_union.py
 !/tools/onboard_trees.py
 !/tools/test_onboard_trees.py
+!/tools/skill_db.py
+!/tools/test_skill_db.py
+!/tools/register_sync.py
+!/tools/test_register_sync.py
+!/tools/search_once.py
+!/tools/test_search_once.py
+!/tools/catalog_refresh.py
+!/tools/test_catalog_refresh.py

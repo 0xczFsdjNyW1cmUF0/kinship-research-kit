@@ -609,6 +609,13 @@ def ingest(db, author, expected, approved=None, *, preview=False, confirm_loss=N
             validate_register(key, data, prior)
             proposed[key.removeprefix("registers/")] = data
             registers[key] = case_format["register_delta"](REGISTERS[key], prior, data, boundary)
+        if (proposed and extended_format(db) and
+                db.execute("select 1 from current where path glob '@krk-search-receipt-*' limit 1").fetchone()):
+            from types import SimpleNamespace
+            projection = runpy.run_path(str(Path(__file__).with_name("search_once.py")))["project"]
+            files = case_format["stored"](db)
+            projection(db,SimpleNamespace(**globals()),dict(files,**proposed),
+                       prior=files["search-log.csv"])
         loss = None
         if any(item["removed_ids"] or item["removed_columns"] for item in registers.values()):
             payload = [workspace_id(), expected, approved, registers]
@@ -685,7 +692,7 @@ def record(db,author,payload):
     write_cards(db, author, [payload])
 
 
-def write_cards(db, author, cards, expected=None, recheck=None, *, dispatch=False, decision=False, scan=False):
+def write_cards(db, author, cards, expected=None, recheck=None, *, dispatch=False, decision=False, scan=False, search_once=False):
     check_author(author)
     batch = expected is not None
     history = events["History"]()
@@ -701,6 +708,11 @@ def write_cards(db, author, cards, expected=None, recheck=None, *, dispatch=Fals
             try:
                 validate_payload(payload, extended)
                 key = "@" + payload["id"]
+                receipt = "@krk-search-receipt-"
+                if key.startswith(receipt) != (search_once and line==2):
+                    raise events["Invalid"]("reserved_namespace")
+                if payload["base"] and head(db,receipt+sha(payload["id"].encode())):
+                    raise events["Invalid"]("immutable_search_receipt")
                 if (key.startswith("@krk-dispatch-") != dispatch or
                         key.startswith("@krk-decision-") != decision or
                         key.startswith("@krk-scan-") != scan):
