@@ -312,13 +312,12 @@ def _validate_contents(db, *, writing=False, history=None):
     return set(retired) | archived
 
 @contextmanager
-def archive_reader():
+def archive_stream():
     if ZIP.parent.resolve(strict=True)!=ZIP.parent:
         raise ValueError('unsafe archive directory')
     if boundary["windows"]:
         with boundary["windows"]["locked_file"](ZIP) as stream:
-            with zipfile.ZipFile(stream) as archive:
-                yield archive
+            yield stream
         return
     parent=ZIP.parent.lstat()
     def fingerprint(info):
@@ -332,10 +331,14 @@ def archive_reader():
     with os.fdopen(os.open(ZIP,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as stream:
         if fingerprint(os.fstat(stream.fileno()))!=expected:
             raise ValueError('archive changed')
-        with zipfile.ZipFile(stream) as z:
-            yield z
+        yield stream
         if fingerprint(os.fstat(stream.fileno()))!=expected or fingerprint(ZIP.lstat())!=expected:
             raise ValueError('archive changed')
+
+@contextmanager
+def archive_reader():
+    with archive_stream() as stream, zipfile.ZipFile(stream) as archive:
+        yield archive
 
 def check_rows(db, verify_digests=False):
     # Validate exactly one index row per nonblank source line. A full verify

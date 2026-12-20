@@ -336,3 +336,46 @@ class Drift(unittest.TestCase):
         self.assertEqual(self.cli("store","search-session",data='{"term":"a","term":"b"}\n',rc=1),"")
         self.assertEqual(self.cli("store","search-session",data='{"term":"x","limit":true}\n',rc=1),"")
         self.assertEqual(self.cli("store","search-session",data='{"term":"x","action":"record"}\n',rc=1),"")
+
+    def test_session_rejects_repacked_zip(self):
+        # Even a change outside the logical manifest must invalidate the byte pin.
+        archive = self.work / ".research-archive" / "markdown-initial.zip"
+        original = archive.read_bytes()
+        stamp = archive.stat()
+        cmd = [sys.executable, "-IB", "-X", "utf8", CODE/"toolkit.py",
+               "--profile", self.profile, "store", "search-session"]
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as proc:
+            try:
+                request = b'{"term":"test"}\n'
+                proc.stdin.write(request)
+                proc.stdin.flush()
+                self.assertEqual(json.loads(proc.stdout.readline())["schema"], 1)
+                # Change the last-modified time inside a local file header only.
+                changed = bytearray(original)
+                changed[10] ^= 1
+                archive.write_bytes(changed)
+                os.utime(archive, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+                output, err = proc.communicate(request)
+                self.assertNotIn(b"Traceback", err)
+                self.assertEqual(output, b"")
+                self.assertEqual(proc.returncode, 1)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
+    def test_session_archive_limit_and_bad_baseline(self):
+        import runpy
+        import zipfile
+        kit = runpy.run_path(str(CODE/"toolkit.py"))
+        r = kit["load"]("research", self.work)
+        size = r.ZIP.stat().st_size
+        baseline = (self.work/".toolkit-v1").read_bytes()
+        self.assertEqual(kit["verified_archive"](r, size - 1), (baseline, None))
+        self.assertEqual(kit["verified_archive"](r, size),
+                         (baseline, sha256(r.ZIP.read_bytes()).digest()))
+        with zipfile.ZipFile(r.ZIP, "w") as archive:
+            archive.writestr("WORKLOG.md", b"changed")
+        self.assertEqual(self.cli("store", "search-session",
+                                  data='{"term":"test"}\n', rc=1), "")
+        self.assertIn("baseline changed", self.stderr)

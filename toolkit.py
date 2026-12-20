@@ -2,6 +2,7 @@
 import argparse
 from contextlib import closing
 import hashlib
+import io
 import importlib.util
 import json
 import os
@@ -171,10 +172,33 @@ def restore(r, source, digest):
         print("Database-only documents:",len(retired))
 
 
+def archive_manifest(r, z):
+    items = sorted((name, r.sha(z.read(name))) for name in z.namelist())
+    return hashlib.sha256(json.dumps(items).encode()).hexdigest().encode()
+
+
 def manifest(r):
     with r.archive_reader() as z:
-        items = sorted((name, r.sha(z.read(name))) for name in z.namelist())
-    return hashlib.sha256(json.dumps(items).encode()).hexdigest().encode()
+        return archive_manifest(r, z)
+
+
+def verified_archive(r, limit=64 * 1024**2):
+    """Bind the session pin to the exact bytes parsed, without a persistent cache."""
+    with r.archive_stream() as stream:
+        if os.fstat(stream.fileno()).st_size > limit:
+            # Bound additional RAM. Keep the original full checks for large ZIPs.
+            with zipfile.ZipFile(stream) as archive:
+                return archive_manifest(r, archive), None
+        data = stream.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError("archive changed")
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            return archive_manifest(r, archive), hashlib.sha256(data).digest()
+
+
+def archive_digest(r):
+    with r.archive_stream() as stream:
+        return hashlib.file_digest(stream, "sha256").digest()
 
 
 def pace(args):
@@ -352,7 +376,11 @@ def main():
             print("Card format 2 enabled. Requires a compatible writer.")
         return
     check_folder(root)
-    baseline = manifest(r)
+    archive_pin = None
+    if a.command == "store" and a.args == ["search-session"]:
+        baseline, archive_pin = verified_archive(r)
+    else:
+        baseline = manifest(r)
     if r.read(MARK, exact=True) != baseline:
         raise ValueError("baseline changed")
     if a.command == "normalize-search":
@@ -416,7 +444,12 @@ def main():
             checked_path(str(root))
             check_folder(root)
             boundary["workspace"](root)
-            if r.read(MARK, exact=True) != baseline or manifest(r) != baseline:
+            if r.read(MARK, exact=True) != baseline:
+                raise ValueError("baseline changed")
+            if archive_pin is not None:
+                if archive_digest(r) != archive_pin:
+                    raise ValueError("archive changed")
+            elif manifest(r) != baseline:
                 raise ValueError("baseline changed")
         return r.main(scan, recheck=recheck)
     else:
