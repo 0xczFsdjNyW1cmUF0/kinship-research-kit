@@ -2,7 +2,36 @@
 
 [Connect an AI agent](AGENT-SETUP.md) · [Русский](README.md) · [Agent contract](AGENTS.md) · [Security](SECURITY.md)
 
-Use [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research) for research methodology. Use this kit for local revisions, register validation and agent handoff.
+**Pick up your family history research where you left off, even in a new chat or with a different AI agent.** Kinship Research Kit keeps a local history of your work. Your agent can show what was checked, which conclusions changed and where to look next.
+
+Suppose you’re looking for Pyotr Ivanov’s birth record. Last month an agent checked leaves 1–20 of a parish register and found no entry. Today another agent proposes checking leaves 10–30. The skill directs the agent to consult the search log first. If the first search was saved on a Kit card, the agent can see before opening the register that leaves 10–20 overlap and **leaves 21–30 fall outside the earlier search**. If a clearer scan has become available, the agent can revisit the first leaves and record why.
+
+## Why use Kit with the skill?
+
+[ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research) gives agents a research method, guidance on weighing evidence and a case format. Kit uses the same registers. You can start with the skill, add Kit to a copy of an existing case and share standard case files with a colleague who doesn’t have Kit installed.
+
+**Kit is especially useful when research spans months or involves several contributors.** Ask your agent “What changed for Pyotr Ivanov since we last met?” It can use the revision saved at that meeting to trace corrections, even if the original conversation is gone.
+
+| Task | With the skill | What Kit adds |
+|---|---|---|
+| Resume after a break | The agent reads the case notes, registers and search log. | Shows what changed since a saved revision and assembles a brief for one person. |
+| Decide whether to repeat a search | The agent selects relevant log entries and assesses coverage. | Compares a proposed search with recorded events and flags exact repeats and partial matches, including searches that found nothing. |
+| Review a correction | The agent checks a claim against sources and the history in the registers. | Retains earlier versions of cards and documents. When two agents edit the same card, Kit rejects a write based on a stale version. |
+| Hand over to another agent | The agent updates the case files and reviews the evidence behind the conclusions. | Compares stored versions with files on disk and flags changes that need review before handoff. |
+
+See the synthetic tests for [comparing searches](tools/test_review.py) and [moving a case through backup and restore](tools/test_case.py).
+
+## Other features available today
+
+- **Case exchange.** Compatibility has been tested with the skill’s v1.80.0 case format. Preview included and excluded files before importing. Kit checks references across five registers and preserves original bytes, extra columns and optional claim history. [Import and export a case](#exchange-with-ex-ussr-kinship-research-v1800).
+- **Search your collection.** Agents can look up a phrase in a local index, recognize printed Russian and English text and reuse saved results. [OCR capabilities and limits](#local-ocr-for-agents).
+- **Recovery.** A snapshot covers cards, managed documents and registers. Verify its checksum and restore it to a separate directory while keeping the current case intact. Back up scans, photos and your GEDCOM tree separately.
+
+Kit runs locally, sends no research materials over the network and never edits your family tree. Use an encrypted disk because Kit stores data unencrypted. Reference checks can catch errors in a case. Establishing kinship still requires evidence.
+
+**Try it.** Choose a [release](https://github.com/0xczFsdjNyW1cmUF0/kinship-research-kit/releases) and give your agent the [setup guide](AGENT-SETUP.md). You need an agent that can run local commands safely. No dedicated server or particular AI model is required.
+
+> Check the installation offline without opening my case. Use a fictional example to show how you would spot a repeated search and retrieve an earlier version of a record.
 
 ## Agent startup
 
@@ -150,7 +179,7 @@ Keep only this source tree. Put private settings in an owner-only JSON file (060
 
 For compatible snapshots containing a retired-path registry, add archived_paths_sha256 to the external profile with the original independently trusted registry digest. This is separate from the snapshot digest. Use restore into a new path only. Incompatible historical path layouts and schema variants may be rejected. This is not an in-place migration tool. Do not copy unreviewed archive files to a live case.
 
-Before each release, check both READMEs against the tested build. Remove outdated commands and version comparisons. Keep current compatibility, migration and rollback guidance.
+For each release, update both READMEs. Explain how new features help researchers, test a fresh example with the skill on synthetic data and show what Kit adds. Remove outdated commands and version comparisons. Keep current compatibility, migration and rollback guidance.
 
 Each change goes into the shared core with synthetic regression tests. Run tests both from source and from a clean unpacked ZIP. Distribute only the verified output of release.py build. Never use an existing private Git history for distribution. Run `python3 -IB release.py staged` before committing. Check the exact public commit, its history and metadata separately before publishing.
 
