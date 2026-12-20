@@ -9,6 +9,7 @@ import skill_changes
 class Changes(unittest.TestCase):
     setUp = test_case.Exchange.setUp
     cli = test_case.Exchange.cli
+    inspect = test_case.Exchange.inspect
 
     def fake(self):
         folder = self.home/"fixture"
@@ -36,6 +37,18 @@ class Changes(unittest.TestCase):
         self.assertEqual(info["version"],"9.0.0")
         self.assertIn("sqlite",info["affected"])
         self.assertFalse(info["full_integration"])
+
+    def test_never_write_into_installations(self):
+        skill = self.fake()
+        candidate = self.home/"candidate"
+        candidate.mkdir()
+        for folder in (skill,skill/"assets",candidate):
+            issue = self.home/"issue.json"
+            alert = folder/"alert.json"
+            self.cli("project","compat","--json","--skill-root",skill,"--candidate",candidate,
+                     "--alert-out",alert,"--issue-out",issue,root=self.src,ok=False)
+            self.assertFalse(issue.exists())
+            self.assertFalse(alert.exists())
 
     def test_removed_header(self):
         root = self.fake()
@@ -69,3 +82,79 @@ class Changes(unittest.TestCase):
             self.assertFalse(json.loads(alert.read_text())["sent"])
             self.assertNotIn(str(self.home),alert.read_text())
             self.assertFalse(self.w.exists())
+
+    def test_candidate_must_be_separate(self):
+        root = self.fake()
+        info = json.loads(self.cli("project","compat","--skill-root",root,"--candidate",root,
+                                   "--json",root=self.src,ok=False))
+        self.assertEqual(info["candidate"]["next_action"],"stage_separate_candidate")
+        self.assertFalse(info["candidate"]["active"])
+
+    def test_ambiguous_header_blocks_newer_skill(self):
+        root = self.fake()
+        path = root/"assets/person-register.csv"
+        path.write_text("person_id,preferred_label,source_artifact_ids,Person_ID\n")
+        info = json.loads(self.cli("project","compat","--skill-root",root,"--json",
+                                   root=self.src,ok=False))
+        self.assertEqual(info["mode"],"disabled")
+        self.assertTrue(info["integration_paused"])
+        self.assertFalse(info["temporary_downgrade"]["automatic"])
+        self.assertFalse(info["temporary_downgrade"]["original_case_writable"])
+
+    def test_roundtrip_late_change(self):
+        from types import SimpleNamespace
+        import shutil
+        migrated = shutil.copytree(self.src,self.home/"migration")
+        restored = shutil.copytree(self.src,self.home/"restore")
+        def scan(path,*args):
+            if path==restored:
+                (migrated/"person-register.csv").write_bytes(b"bad")
+            return {},{},[],(path/"person-register.csv").read_bytes()
+        r = SimpleNamespace(case_format={"scan":scan},boundary={})
+        app = SimpleNamespace(checked_path=Path,load=None,check_folder=None)
+        pin = (self.src/"person-register.csv").read_bytes()
+        result = skill_changes.roundtrip([self.src,pin,migrated,restored],[],r,app)
+        self.assertFalse(result["verified"])
+        self.assertEqual(result["next_action"],"review_changed_exports")
+
+    def test_roundtrip(self):
+        import shutil
+        skill = self.fake()
+        (skill/"SKILL.md").write_text('---\nversion: "1.0.0"\n---\n')
+        (self.src/"research-state.md").write_bytes(b"private story")
+        before = self.inspect()
+        migrated = shutil.copytree(self.src,self.home/"migration")
+        restored = shutil.copytree(self.src,self.home/"restore")
+        self.w.mkdir()
+
+        def run(pin=before, rollback=restored, profile=False):
+            out = self.cli("project","compat","--skill-root",skill,"--json","--roundtrip",
+                           self.src,pin,migrated,rollback,profile=profile,ok=False)
+            self.assertNotIn(str(self.home),out)
+            self.assertNotIn("private story",out)
+            report = json.loads(out)
+            self.assertEqual(report["version_relation"],"older")
+            self.assertFalse(report["full_integration"])
+            return report["roundtrip"]["next_action"]
+
+        register = migrated/"artifact-register.csv"
+        raw = register.read_bytes()
+        register.write_bytes(raw.replace(b"extra\r",b"extra,new_field\r").replace(b'"a,b"',b'"a,b",new'))
+        self.assertEqual(run(profile=True),"review_verified_exports")
+        self.assertEqual(run("0"*64),"review_original_pin")
+        self.assertEqual(run(rollback=self.src),"use_separate_exports")
+        register.write_bytes(raw.replace(b'"a,b"',b'changed'))
+        self.assertEqual(run(),"review_migration_changes")
+        register.write_bytes(raw.replace(b"P1;P2",b"P9"))
+        self.assertEqual(run(),"review_migrated_export")
+        register.write_bytes(raw)
+        people = migrated/"person-register.csv"
+        header, first, second = people.read_bytes().splitlines(keepends=True)
+        people.write_bytes(header+second+first)
+        self.assertEqual(run(),"review_migration_changes")
+        people.write_bytes(header+first+second)
+        (restored/"research-state.md").write_bytes(b"changed")
+        self.assertEqual(run(),"review_rollback_changes")
+        (restored/"extra.txt").write_bytes(b"private")
+        self.assertEqual(run(),"review_excluded_files")
+        self.assertEqual(before,self.inspect())

@@ -318,6 +318,85 @@ class Drift(unittest.TestCase):
                          "--cursor",next(iter(seen)),rc=1)
         self.assertEqual(other,"")
 
+    def test_lookup_routes(self):
+        (self.work/"test.md").write_text("Alpha Beta\nBeta\n",encoding="utf-8")
+        self.cli(*self.manifest(self.report()))
+        result=json.loads(self.cli("lookup","Alpha","Beta",profile=True))
+        self.assertEqual([x["hits"] for x in result["pages"]],[[0],[0,1]])
+        self.assertEqual(self.cli("lookup","Alpha","--literal"),
+                         self.cli("store","search","Alpha","--brief","--json","--literal"))
+        events=self.cli("lookup","--follow",data='{"term":"Beta"}\n{"term":"Alpha"}\n')
+        self.assertEqual([len(json.loads(s)["hits"]) for s in events.splitlines()],[2,1])
+        self.assertEqual(self.cli("lookup","--follow",data='{"term":"Alpha","brief":false}\n',rc=1),"")
+        for args in ([],["bad","--follow"],["--claim","C1","--literal"],["--event","I1","BIRT"],
+                     ["--catalog","file","hash","test"],["--person","P1","name"]):
+            self.cli("lookup",*args,rc=2)
+
+    def test_compact_search_pages(self):
+        key="Проверка.md"
+        text=("Ю"*250+" Пётр и Мария "+chr(0x202e)+"я"*240+"\n")*20
+        (self.work/key).write_text(text,encoding="utf-8")
+        self.cli(*self.manifest(self.report()))
+        args=["store","search","Пётр","--also","Мария","--brief","--json","--limit","20"]
+        raw=self.cli(*args,"--reply-bytes","1024")
+        self.assertLessEqual(len(raw.encode()),1024)
+        one=json.loads(raw)
+        self.assertTrue(one["incomplete"])
+        self.assertTrue(one["excerpts_only"])
+        self.assertEqual(len(one["documents"]),1)
+        self.assertEqual(one["documents"][0]["key"],key)
+        self.assertEqual(one["pages"][0]["hits"],one["pages"][1]["hits"])
+        self.assertTrue(one["hits"])
+        self.assertNotIn(chr(0x202e),raw)
+        self.assertIn("Пётр",one["hits"][0]["excerpt"])
+        self.assertTrue(one["hits"][0]["clipped"])
+        self.assertEqual(one["pages"][0]["next_offset"],len(one["hits"]))
+        offset=0
+        actual=[]
+        while offset is not None:
+            data=json.dumps(dict(term="Пётр",brief=True,offset=offset,limit=20,reply_bytes=2048))+"\n"
+            response=self.cli("store","search-session",profile=True,data=data)
+            self.assertLessEqual(len(response.encode()),2048)
+            result=json.loads(response)
+            page=result["pages"][0]
+            actual.extend(result["hits"][i]["line"] for i in page["hits"])
+            offset=page["next_offset"]
+            self.assertEqual(result["incomplete"],offset is not None)
+        self.assertEqual(actual,list(range(1,21)))
+        self.assertEqual(self.cli(*args,"--reply-bytes","128",rc=2),"")
+        for fields in [dict(brief=1),dict(reply_bytes=1024),dict(brief=True,reply_bytes=True),
+                       dict(brief=True,reply_bytes=None),dict(brief=True,reply_bytes=1023)]:
+            data=json.dumps(dict(term="x",**fields))+"\n"
+            self.assertEqual(self.cli("store","search-session",data=data,rc=1),"")
+
+    def test_batch_literal_matches_single_and_ignores_old_versions(self):
+        key="test.md"
+        (self.work/key).write_bytes("Пётр old".encode())
+        self.cli(*self.manifest(self.report()))
+        (self.work/key).write_bytes("петр\r\n\nПЕТР и Елена\nПётр Елена\nß".encode())
+        self.cli(*self.manifest(self.report()))
+        terms=["пётр","елена","old","SS","пётр"]
+        for offset in (0,1,2):
+            args=["--path",key,"--literal","--json","--limit","1","--offset",str(offset)]
+            expected=[json.loads(self.cli("store","search",t,*args)) for t in terms]
+            req=dict(term=terms[0],also=terms[1:],literal=True,path=key,offset=offset,limit=1)
+            session=json.loads(self.cli("store","search-session",data=json.dumps(req)+"\n"))
+            for actual,one in zip(session["pages"],expected,strict=True):
+                for k,v in actual.items():
+                    self.assertEqual(v,one[k])
+            self.assertFalse(session["pages"][2]["rows"])
+
+    def test_search_json_keeps_unicode_and_escapes_controls(self):
+        value="Проверка"+chr(0x202e)+" \x7f "
+        (self.work/"тест.md").write_text(value+"\n",encoding="utf-8")
+        self.cli(*self.manifest(self.report()))
+        for raw in (self.cli("store","search","Проверка","--json"),
+                    self.cli("store","search-session",data=json.dumps(dict(term="Проверка"))+"\n")):
+            self.assertIn("Проверка",raw)
+            self.assertNotIn(chr(0x202e),raw)
+            self.assertNotIn(chr(127),raw)
+            self.assertEqual(json.loads(raw)["rows"][0]["text"],value)
+
     def test_verified_search_session(self):
         key="file.md"
         (self.work/key).write_bytes("Пётр\nПётр\nМария\n".encode())

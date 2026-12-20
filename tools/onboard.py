@@ -373,6 +373,8 @@ def find(r, a):
 
 def checked_output(path,r,app):
     path = app.load("materials",r.ROOT).external(path,r,app,new=True)
+    if app.load("skill_changes",r.ROOT).protected_output(path,app):
+        raise ValueError("keep output outside skill installation")
     if any(os.path.lexists(d/name) for d in path.parents for name in (".local-index",".research-archive")):
         raise ValueError("keep output outside incomplete workspaces")
     return path, path.parent.lstat()
@@ -472,6 +474,9 @@ def main(args, r, app, recheck, *, isolate=False):
         data = inventory(r,app,a,isolate=isolate)
         recheck()
         return data
+    move = a.collect or a.auto or a.draft or a.start or a.migrate
+    if move and app.load("skill_changes",r.ROOT).protected_output(app.checked_path(move[0]),app):
+        raise ValueError("keep output outside skill installation")
     output = checked_output(a.save,r,app) if a.save else None
     data = rescan()
     if a.catalog and not a.start:

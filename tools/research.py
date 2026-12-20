@@ -1000,7 +1000,21 @@ def projection(db,a):
         decision = result["decision"]
         code = 0 if decision=="new" else 10 if decision.startswith("repeat_") else 11
     elif a.cmd == "person":
-        result = review["person"](db,reg,a.term,a.brief)
+        if getattr(a,"counts",False):
+            found = a.term in review["persons"](reg)
+            result = dict(exact_id=found,details_omitted=True,coverage_complete=False,
+                          gedcom_mapped=False,next_action="check_person_id")
+            if found:
+                data = review["person"](db,reg,a.term,True)
+                counts = {key:len(data[key]) for key in
+                          ("claims","artifacts","searches","records","unconfirmed","logs","gaps")}
+                holds = any(row.get("scan_reviews") for key in ("searches","unconfirmed") for row in data[key])
+                result.update(counts=counts,human_scan_review=holds,
+                              next_action="human_scan_review" if holds else "review_person_and_coverage")
+            else:
+                code = 2
+        else:
+            result = review["person"](db,reg,a.term,a.brief)
     elif a.cmd == "summary":
         if not 0 <= a.since <= rev:
             raise ValueError("unknown revision")
@@ -1019,7 +1033,7 @@ def projection(db,a):
     return code
 
 
-def structured_search(db,a,rev,retired,*,batch=False):
+def structured_search(db,a,rev,retired,*,batch=False,checked=None):
     params = []
     if a.unordered:
         tokens = review["words"](a.term)
@@ -1045,7 +1059,8 @@ def structured_search(db,a,rev,retired,*,batch=False):
         join current c on c.id=lines.vid join versions v on v.id=c.id where """+condition+
         " order by v.id desc,lines.num limit ? offset ?",[*params,a.limit+1,a.offset]).fetchall()
     results = []
-    checked = {}
+    if checked is None:
+        checked = {}
     for key,vid,num,text in rows[:a.limit]:
         if vid not in checked:
             body,digest = db.execute("select body,digest from versions where id=?",(vid,)).fetchone()
@@ -1057,7 +1072,7 @@ def structured_search(db,a,rev,retired,*,batch=False):
     if batch:
         return dict(rows=results,offset=a.offset,limit=a.limit,next_offset=more)
     if a.json:
-        print(json.dumps(dict(schema=1,revision=rev,scope="current stored lines",rows=results,
+        print(search_json(dict(schema=1,revision=rev,scope="current stored lines",rows=results,
                               offset=a.offset,limit=a.limit,next_offset=more)))
     else:
         print("revision",rev,"stored snapshot, live unchecked")
@@ -1087,23 +1102,209 @@ def session_stamp(source):
     return stamp
 
 
-def structured_batch(db, args, rev, retired):
-    pages = []
-    for term in (args.term, *args.also):
-        query = argparse.Namespace(**{**vars(args), "term":term})
-        pages.append(structured_search(db, query, rev, retired, batch=True))
+def search_json(value,*,compact=True):
+    # JSONL must remain one physical line even for non-ASCII line separators.
+    text = json.dumps(value,ensure_ascii=False,separators=(",",":") if compact else None)
+    return boundary["safe"](text,json_output=True).replace("\u2028","\\u2028").replace("\u2029","\\u2029")
+
+
+def search_options(q):
+    budget = getattr(q,"reply_bytes",None)
+    if type(q.brief) is not bool or (budget is not None and
+            (not q.brief or type(budget) is not int or not 1024 <= budget <= 1048576)):
+        raise ValueError("brief search requires a reply budget of 1024 to 1048576 bytes")
+    if q.brief and isinstance(q.also,(list,tuple)) and len(q.also) >= 32:
+        raise ValueError("split brief search into batches of up to 32 terms")
+
+
+def excerpt(text,term):
+    # Folded offsets need not be original offsets (e.g. sharp s).
+    width = 128
+    if len(text) <= width:
+        return text
+    folded = fold(text)
+    pos = folded.find(fold(term))
+    if pos < 0:
+        pos = next((folded.index(t) for t in fold(term).split() if t in folded),0)
+    if len(folded) != len(text) and pos:
+        used = 0
+        for n,ch in enumerate(text):
+            used += len(fold(ch))
+            if used > pos:
+                pos = n
+                break
+    start = min(len(text)-width,max(0,pos-40))
+    return text[start:start+width]
+
+
+def brief_search(db,q,header,retired):
+    """Emit complete locators and one excerpt per line, shared across query pages."""
+    budget = q.reply_bytes or 4096
+    # Cap the SQL window too. The wire envelope cannot fit more hit objects.
+    query = argparse.Namespace(**{**vars(q),"limit":min(q.limit,budget//40,256)})
+    pages = structured_batch(db,query,header["revision"],retired)["pages"]
+    terms = [q.term,*q.also]
+    docs, hits, refs = [], [], [dict(hits=[],next_offset=None) for _ in pages]
+    doc_index, hit_index = {}, {}
+    result = dict(**header,excerpts_only=True,offset=q.offset,documents=docs,hits=hits,pages=refs)
+    # Reserve the longest possible cursor for each page, plus the line ending.
+    # Count additions once rather than re-encoding all previous hits per row.
+    def size(value):
+        return len(search_json(value).encode("utf-8"))
+    for ref in refs:
+        ref["next_offset"] = max(1000,q.offset+query.limit)
+    result["incomplete"] = False
+    remaining = budget-size(result)-len(os.linesep)
+    def render():
+        for page,ref in zip(pages,refs):
+            used = len(ref["hits"])
+            ref["next_offset"] = q.offset+used if used<len(page["rows"]) else page["next_offset"]
+        result["incomplete"] = any(ref["next_offset"] is not None for ref in refs)
+        return search_json(result)
+    # Round-robin allocation keeps common terms from hiding rare ones.
+    stopped = set()
+    for n in range(max(len(p["rows"]) for p in pages)):
+        for i,page in enumerate(pages):
+            if i in stopped or n>=len(page["rows"]):
+                continue
+            row = page["rows"][n]
+            vid = row["version"]
+            key = (vid,row["line"])
+            new_doc, new_hit = vid not in doc_index, key not in hit_index
+            ref = refs[i]["hits"]
+            index = hit_index.get(key,len(hits))
+            cost = len(str(index))+bool(ref)
+            if new_doc:
+                doc = {k:row[k] for k in ("key","version","live")}
+                cost += size(doc)+bool(docs)
+            if new_hit:
+                snippet = excerpt(row["text"],terms[i])
+                hit = dict(doc=doc_index.get(vid,len(docs)),line=row["line"],excerpt=snippet,
+                           clipped=snippet!=row["text"])
+                cost += size(hit)+bool(hits)
+            if cost > remaining:
+                stopped.add(i)
+                continue
+            remaining -= cost
+            if new_doc:
+                doc_index[vid] = len(docs)
+                docs.append(doc)
+            if new_hit:
+                hit_index[key] = index
+                hits.append(hit)
+            ref.append(index)
+    text = render()
+    if len(text.encode("utf-8"))+len(os.linesep)>budget or (not hits and result["incomplete"]):
+        raise ValueError("reply budget too small for locators; raise reply bytes or split terms")
+    return text
+
+
+def literal_pages(db,args,retired):
+    """After check_rows, current source lines equal the verified index, including line numbers."""
+    terms = list(map(fold,[args.term,*args.also]))
+    allowed = review["participant_lines"](db,args.person) if args.person is not None else None
+    pages = [dict(rows=[],offset=args.offset,limit=args.limit,next_offset=None) for _ in terms]
+    remaining = [args.offset]*len(terms)
+    active = set(range(len(terms)))
+    sql = "select v.path,v.id,v.body,v.digest from versions v join current c on c.id=v.id"
+    params = ()
+    if args.path:
+        sql += " where v.path=?"
+        params = (args.path,)
+    for key,vid,body,digest in db.execute(sql+" order by v.id desc",params):
+        live = None
+        for num,text in enumerate(body.decode("utf-8-sig","replace").splitlines(),1):
+            if not text.strip() or (allowed is not None and (vid,num) not in allowed):
+                continue
+            line = fold(text)
+            for i in [i for i in active if terms[i] in line]:
+                if remaining[i]:
+                    remaining[i] -= 1
+                    continue
+                page = pages[i]
+                if len(page["rows"]) == args.limit:
+                    page["next_offset"] = args.offset+args.limit
+                    active.remove(i)
+                    if not active:
+                        return dict(pages=pages)
+                    continue
+                if live is None:
+                    if sha(body)!=digest:
+                        raise ValueError("damaged search source")
+                    live = freshness(key,digest,retired)
+                page["rows"].append(dict(key=key,version=vid,line=num,text=text,live=live))
     return dict(pages=pages)
 
 
-def session_query(line):
+def structured_batch(db, args, rev, retired):
+    if args.literal and (args.also or getattr(args,"brief",False)):
+        return literal_pages(db,args,retired)
+    pages = []
+    checked = {}
+    for term in (args.term, *args.also):
+        query = argparse.Namespace(**{**vars(args), "term":term})
+        pages.append(structured_search(db, query, rev, retired, batch=True, checked=checked))
+    return dict(pages=pages)
+
+
+def session_line(db,q,header,retired):
+    """Expand one exact current locator inside the same verified snapshot."""
+    loc = q.read
+    if (not isinstance(loc,dict) or set(loc)!={"key","version","line"}
+            or not isinstance(loc["key"],str) or not loc["key"]
+            or any(type(loc[k]) is not int or not 1<=loc[k]<2**63 for k in ("version","line"))
+            or type(q.offset) is not int or q.offset<0
+            or type(q.reply_bytes) is not int or not 1024<=q.reply_bytes<=1048576):
+        raise ValueError("invalid line locator or budget")
+    row = db.execute("""select v.body,v.digest from versions v join current c using(id)
+        where v.id=? and v.path=?""",(loc["version"],loc["key"])).fetchone()
+    if not row or sha(row[0])!=row[1]:
+        raise ValueError("unknown or damaged current version")
+    try:
+        lines = row[0].decode("utf-8-sig").splitlines()
+    except UnicodeError:
+        raise ValueError("invalid UTF-8, inspect the original bytes privately") from None
+    if loc["line"]>len(lines):
+        raise ValueError("unknown line")
+    text = lines[loc["line"]-1]
+    if not text.strip() or q.offset>=len(text):
+        raise ValueError("invalid line offset")
+    live = freshness(loc["key"],row[1],retired)
+    low,high = q.offset+1,min(len(text),q.offset+q.reply_bytes)
+    best = None
+    while low<=high:
+        end = (low+high)//2
+        more = end<len(text)
+        page = search_json(dict(**header,read=loc,live=live,offset=q.offset,
+                                text=text[q.offset:end],incomplete=more,next_offset=end if more else None))
+        if len(page.encode("utf-8"))+len(os.linesep)<=q.reply_bytes:
+            best = page
+            low = end+1
+        else:
+            high = end-1
+    if best is None:
+        raise ValueError("increase reply_bytes for this locator")
+    return best
+
+
+def session_query(line, *, brief=False):
     try:
         obj = json.loads(line,object_pairs_hook=unique_object)
     except (ValueError,RecursionError):
         raise ValueError("invalid session JSON") from None
-    fields = dict(term=None, also=(), path=None, person=None, literal=False, unordered=False, limit=8, offset=0)
+    if isinstance(obj,dict) and "read" in obj:
+        if obj.keys()-{"read","offset","reply_bytes"}:
+            raise ValueError("expected line locator only")
+        return argparse.Namespace(**({"offset":0,"reply_bytes":4096}|obj))
+    fields = dict(term=None, also=(), path=None, person=None, literal=False, unordered=False, limit=8, offset=0, brief=brief, reply_bytes=None)
     if not isinstance(obj,dict) or obj.keys()-fields.keys():
         raise ValueError("expected search fields only")
     q = argparse.Namespace(**(fields | obj))
+    search_options(q)
+    if brief and not q.brief:
+        raise ValueError("brief session requires bounded replies")
+    if "reply_bytes" in obj and q.reply_bytes is None:
+        raise ValueError("invalid reply budget")
     if "also" in obj:
         if not isinstance(q.also, list) or not q.also:
             raise ValueError("expected additional search terms")
@@ -1233,7 +1434,7 @@ def session_snapshot(source, max_mib):
         yield copy, retired
 
 
-def search_session(source, recheck, requests, *, max_scratch_mib=SESSION_SHARED_MIB, ready=False):
+def search_session(source, recheck, requests, *, max_scratch_mib=SESSION_SHARED_MIB, ready=False, brief=False):
     """One verified, process-local copy. Never hold a disk read transaction while waiting."""
     if recheck is None:
         raise ValueError("workspace guard required")
@@ -1248,16 +1449,22 @@ def search_session(source, recheck, requests, *, max_scratch_mib=SESSION_SHARED_
         if ready:
             print(json.dumps(dict(**header, ready=True)), flush=True)
         for line in requests:
-            q = session_query(line)
+            q = session_query(line,brief=brief)
             recheck()
             if session_stamp(source) != initial:
                 raise ValueError("source changed; end search session")
-            page = (structured_batch(copy,q,rev,retired) if q.also else
-                    structured_search(copy,q,rev,retired,batch=True))
+            if hasattr(q,"read"):
+                text = session_line(copy,q,header,retired)
+            elif q.brief:
+                text = brief_search(copy,q,header,retired)
+            else:
+                page = (structured_batch(copy,q,rev,retired) if q.also else
+                        structured_search(copy,q,rev,retired,batch=True))
+                text = search_json(dict(**header, **page),compact=False)
             recheck()
             if session_stamp(source) != initial:
                 raise ValueError("source changed during search")
-            print(json.dumps(dict(**header, **page)),flush=True)
+            print(text,flush=True)
 
 
 def output(db,a):
@@ -1335,14 +1542,16 @@ def output(db,a):
             print(path,vid,obj['status'],obj['summary'],obj['source'],obj['next'])
         return
     if a.cmd=='search':
+        if getattr(a,"brief",False):
+            header = dict(schema=1,revision=rev,scope="current stored lines")
+            print(brief_search(db,a,header,retired))
+            return
         if getattr(a,"person",None) is not None or any(getattr(a,k,False) for k in ("json","unordered")):
             if len(terms)!=1:
                 if not a.json:
                     raise ValueError("multiple structured queries require --json")
-                text = json.dumps(dict(schema=1,revision=rev,scope="current stored lines",
-                                       **structured_batch(db,a,rev,retired)),ensure_ascii=False)
-                # Terminal.safe uses Python escapes for controls, which can break JSON.
-                print(boundary["safe"](text, json_output=True))
+                print(search_json(dict(schema=1,revision=rev,scope="current stored lines",
+                                       **structured_batch(db,a,rev,retired))))
                 return
             return structured_search(db,a,rev,retired)
         # Keep the entire batch private until every page has been verified.
@@ -1496,6 +1705,7 @@ def main(scan=None, *, recheck=None, app=None):
     outcome.add_argument("--result",nargs=2,metavar=("CARD","VERSION"))
     session = sub.add_parser("search-session", allow_abbrev=False,
                              help="read JSON search requests, one per line, on one verified snapshot")
+    session.add_argument("--brief",action="store_true",help="default to bounded excerpts for each request")
     session.add_argument("--ready", action="store_true", help="emit one readiness record before reading requests")
     session.add_argument("--max-scratch-mib", type=scratch_mib, default=SESSION_SHARED_MIB,
                          help="parallel snapshot size ceiling in MiB (default and maximum %(default)s, 0 for serial checks)")
@@ -1528,6 +1738,7 @@ def main(scan=None, *, recheck=None, app=None):
             p.add_argument("--since", type=positive, required=True)
         if cmd=="person":
             p.add_argument("term")
+            p.add_argument("--counts",action="store_true",help="exact ID only, omit personal details")
             p.add_argument("--brief",action="store_true")
         if cmd=="person-backfill":
             p.add_argument("--dry-run",required=True,action="store_true")
@@ -1555,6 +1766,8 @@ def main(scan=None, *, recheck=None, app=None):
             p.add_argument("--person")
             p.add_argument('--path')
             p.add_argument('--full',action='store_true')
+            p.add_argument('--brief',action='store_true',help='deduplicated JSON excerpts with per-term continuation')
+            p.add_argument('--reply-bytes',type=positive,help='brief JSON envelope size, default 4096')
         if cmd=='context':
             p.add_argument('branch')
             p.add_argument('--no-handoff',action='store_true')
@@ -1565,6 +1778,13 @@ def main(scan=None, *, recheck=None, app=None):
             p.add_argument('--offset',type=int,default=0)
     a=parser.parse_args()
     budget = getattr(a, "max_bytes", None)
+    if a.cmd == "search":
+        try:
+            search_options(a)
+        except ValueError as exc:
+            parser.error(str(exc))
+        if a.brief and (not a.json or budget is not None or a.full):
+            parser.error("--brief requires --json without --full or --max-bytes")
     if budget is not None and budget < 256:
         parser.error("--max-bytes requires at least 256")
     if budget is not None and a.cmd == "search" and not a.json:
@@ -1582,7 +1802,7 @@ def main(scan=None, *, recheck=None, app=None):
             api = runpy.run_path(str(Path(__file__).with_name("dispatch.py")))
             return api["run"](db,a,SimpleNamespace(**globals(),catalog_app=app),recheck)
         if a.cmd=="search-session":
-            return search_session(db, recheck, sys.stdin, max_scratch_mib=a.max_scratch_mib, ready=a.ready)
+            return search_session(db, recheck, sys.stdin, max_scratch_mib=a.max_scratch_mib, ready=a.ready, brief=a.brief)
         if budget is not None:
             with contextlib.redirect_stdout(io.StringIO()) as pending:
                 if a.cmd in ("context","search"):

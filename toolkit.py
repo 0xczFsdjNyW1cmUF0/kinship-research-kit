@@ -301,7 +301,7 @@ def doctor(args):
             db.execute("CREATE VIRTUAL TABLE probe USING fts5(body)")
     except sqlite3.Error:
         problems.append("fts5")
-    available = ["project", "research", "start", "local-first", "onboard", "sync-registers", "skill-db", "search-once", "case", "init", "restore", "store", "index", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "normalize-search", "preflight", "versions"]
+    available = ["lookup", "project", "research", "start", "local-first", "onboard", "sync-registers", "skill-db", "search-once", "case", "init", "restore", "store", "index", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "normalize-search", "preflight", "versions"]
     if not windows:
         available += ["pace", "library", "transfer", "disk"]
     report = dict(schema=1, platform=sys.platform, python=sys.version.split()[0],
@@ -329,8 +329,11 @@ def doctor(args):
     report["commands"] = [] if problems else available
     if "store" in report["commands"]:
         report["search_session"] = "store search-session"
-        report["search_session_options"] = ["--max-scratch-mib", "--ready"]
+        report["search_session_options"] = ["--max-scratch-mib", "--ready", "--brief"]
         report["search_session_batch"] = True
+        report["search_session_read"] = ["key","version","line"]
+        report["search_brief"] = dict(schema=1,reply_bytes=4096,terms=32,excerpts_only=True)
+        report["lookup"] = dict(terms="batch",follow="jsonl",typed=["claim","person","file","event"])
         report["search_coverage_brief"] = True
         report["dispatch"] = 1
         report["catalog"] = 1
@@ -338,11 +341,11 @@ def doctor(args):
         report["project_open_argv"] = ["project","open","--json"]
         report["optional_skills_argv"] = ["project","helpers","--json"]
         report["skill_update_check"] = ["project","compat","--json"]
-        report["first_run"] = "start --json"
-        report["first_run_argv"] = ["start","--json"]
-        report["isolated_migration_argv"] = ["start","--json","--into","NEW_DIRECTORY"]
+        report["first_run"] = "project open --json"
+        report["first_run_argv"] = ["project","open","--json"]
+        report["isolated_migration_argv"] = ["project","open","--json","--into","NEW_DIRECTORY"]
         report["private_summary"] = {"start":"--brief","local-first":"--brief"}
-        report["before_external_search"] = ["local-first","--claim","CLAIM_ID","--json"]
+        report["before_external_search"] = ["research","prepare","--claim","CLAIM_ID","--plan-stdin","--json"]
         report["case_columns"] = True
         report["import_preview"] = True
         report["evidence_reports"] = ["store claim", "store impact"]
@@ -350,14 +353,68 @@ def doctor(args):
     return int(bool(problems))
 
 
+def lookup(argv):
+    """Select a read-only operation from the evidence supplied, never infer an identity."""
+    p = argparse.ArgumentParser(prog="lookup",allow_abbrev=False,
+        description="Compact local JSON. Supply terms together, or --follow for JSONL.")
+    p.add_argument("terms",nargs="*")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--person")
+    mode.add_argument("--claim",action="append")
+    mode.add_argument("--file",nargs=2,metavar=("FILE","SHA256"))
+    mode.add_argument("--event",action="append",nargs=2,metavar=("XREF","TAG"))
+    mode.add_argument("--follow",action="store_true")
+    p.add_argument("--catalog",nargs=2,metavar=("CATALOG","SHA256"))
+    p.add_argument("--literal",action="store_true")
+    p.add_argument("--reply-bytes")
+    p.add_argument("--offset")
+    p.add_argument("--limit")
+    p.add_argument("--json",action="store_true",help="JSON is the default")
+    a = p.parse_args(argv)
+    if bool(a.catalog)!=bool(a.event or a.file):
+        p.error("use --catalog with --event or --file")
+    if a.terms and (a.person is not None or a.claim or a.file or a.event or a.follow):
+        p.error("keep text terms separate from typed lookups")
+    if not a.terms and (a.literal or any(v is not None for v in (a.reply_bytes,a.offset,a.limit))):
+        p.error("text options require terms; for follow-ups supply them in each request")
+    brief = ["--json","--brief"]
+    if a.claim:
+        return "research",["prepare","--claim",a.claim[0],*brief,
+                           *(v for key in a.claim[1:] for v in ("--also",key))]
+    if a.person is not None:
+        if not a.person.strip():
+            p.error("missing person ID")
+        return "store",["person",a.person,"--counts",*brief]
+    if a.file:
+        return "duplicates",[*a.catalog,*a.file,*brief]
+    if a.event:
+        return "fact",[*a.catalog,*a.event[0],*brief,
+                       *(v for pair in a.event[1:] for v in ("--also",*pair))]
+    if a.follow:
+        return "store",["search-session","--brief"]
+    if not a.terms or any(term.startswith("-") for term in a.terms):
+        p.error("supply text terms or a typed lookup")
+    args = ["search",a.terms[0],*brief]
+    for term in a.terms[1:]:
+        args.extend(["--also",term])
+    if a.literal:
+        args.append("--literal")
+    for key in ("reply_bytes","offset","limit"):
+        if getattr(a,key) is not None:
+            args.extend(["--"+key.replace("_","-"),getattr(a,key)])
+    return "store",args
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     location=parser.add_mutually_exclusive_group()
     location.add_argument("--workspace", type=checked_path)
     location.add_argument("--profile", type=checked_path)
-    parser.add_argument("command", choices=["doctor", "versions", "project", "research", "start", "local-first", "onboard", "sync-registers", "skill-db", "search-once", "case", "init", "restore", "store", "index", "pace", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "preflight", "transfer", "disk", "library", "normalize-search"])
+    parser.add_argument("command", choices=["lookup", "doctor", "versions", "project", "research", "start", "local-first", "onboard", "sync-registers", "skill-db", "search-once", "case", "init", "restore", "store", "index", "pace", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "preflight", "transfer", "disk", "library", "normalize-search"])
     parser.add_argument("args", nargs=argparse.REMAINDER)
     a = parser.parse_args()
+    if a.command == "lookup":
+        a.command,a.args = lookup(a.args)
     if a.command in ("doctor","versions"):
         if a.workspace or a.profile:
             parser.error(a.command+" does not use a workspace")
@@ -503,7 +560,7 @@ def main():
                 raise ValueError("archive changed")
         elif manifest(r) != baseline:
             raise ValueError("baseline changed")
-    app = SimpleNamespace(load=load,version=KIT_VERSION,recheck=recheck,checked_path=checked_path,check_folder=check_folder,write_new=write_new)
+    app = SimpleNamespace(load=load,version=KIT_VERSION,RESEARCH_SKILL=RESEARCH_SKILL,recheck=recheck,checked_path=checked_path,check_folder=check_folder,write_new=write_new)
     if a.command in ("skill-db","search-once"):
         return load(a.command.replace("-","_"),root).main(a.args,r,app,recheck)
     extensions = {"local-first":"local_first","scan-review":"scan_review","branch":"branch_plan","mcp":"local_mcp"}
@@ -531,7 +588,10 @@ if __name__ == "__main__":
             stream.reconfigure(encoding="utf-8")
     if boundary:
         boundary["protect_output"]()
-    private_summary = "--brief" in sys.argv and any(cmd in sys.argv for cmd in ("project","research","start","local-first"))
+    private_summary = (("lookup" in sys.argv and any(arg.partition("=")[0] in ("--claim","--person","--file","--event") for arg in sys.argv))
+                       or "--counts" in sys.argv
+                       or ("--brief" in sys.argv and any(cmd in sys.argv for cmd in
+                           ("project","research","start","local-first","fact","duplicates"))))
     try:
         if private_summary:
             try:

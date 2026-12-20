@@ -164,10 +164,15 @@ def main(args, r, app):
     parser.add_argument("--json", action="store_true", required=True)
     parser.add_argument("--limit", type=int, default=20)
     parser.add_argument("--offset", type=int, default=0)
+    parser.add_argument("--brief",action="store_true")
     a = parser.parse_args(args)
     try:
         with r._sqlite_guard["directory_lock"](r.ROOT/"evidence-v1", r.ROOT.lstat()):
             result = lookup(a, r, app)
     except (TypeError, KeyError, IndexError, AttributeError, RecursionError):
         raise ValueError("invalid catalog or receipt") from None
+    if a.brief:
+        for field in ("sha256","matches","next_offset"):
+            del result[field]
+        result["details_omitted"] = True
     print(json.dumps(result, sort_keys=True, separators=(",",":")))

@@ -141,6 +141,23 @@ class AgentLink(unittest.TestCase):
         self.assertFalse(self.path.exists())
         self.assertFalse(marker.exists())
 
+    def test_alternate_launcher(self):
+        launcher = self.src/"krk.sh"
+        launcher.write_bytes(b"#!/bin/sh\nexit 1\n")
+        launcher.chmod(0o700)
+        plan = self.link()
+        self.assertTrue(plan["instruction_review"]["launcher_present"])
+        launcher.write_bytes(b"#!/bin/sh\nexit 2\n")
+        self.assertEqual(self.link("--apply",plan["plan_sha256"],ok=False)["next_action"],"stale_plan")
+        self.path.write_bytes(b"Run only krk.sh. Never call the Python entry point directly.")
+        self.assertIn("local_launcher_instructions",self.link(ok=False)["instruction_review"]["conflicts"])
+        self.path.write_bytes(b"Run only ./krk.sh")
+        review = self.link(ok=False)["instruction_review"]
+        self.assertIn("local_launcher_instructions",review["conflicts"])
+        self.assertNotIn("launcher_missing",review["conflicts"])
+        self.assertFalse(review["launcher_executed"])
+        self.assertEqual(self.path.read_bytes(),b"Run only ./krk.sh")
+
     def test_other_instruction_pins(self):
         other = self.src / "GEMINI.md"
         other.write_bytes(b"Preserve the original.")

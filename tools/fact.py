@@ -158,12 +158,17 @@ def person_context(db,r,pid,reg,snapshot,artifacts,sections,gaps):
     return holds
 
 
-def scan_context(db,r,sections,holds,gaps):
+def scan_snapshot(db,r):
     legacy = []
+    return list(r.review["scan_rows"](db,legacy)),legacy
+
+
+def scan_context(scans,r,sections,holds,gaps):
+    rows,legacy = scans
     def attached(row,key):
         return any(row["file"]==x["file"] or row["sha256"]==x["sha256"] for x in sections[key])
     fields = [f for e in sections["events"] for f in e["fields"]]
-    for row in r.review["scan_rows"](db,legacy):
+    for row in rows:
         copy = attached(row,"copies")
         source = attached(row,"source_files") or attached(row,"hash_matches")
         overlap = page_overlap(r.review,row["locator"],row["range"],fields)
@@ -197,36 +202,67 @@ def locked(a,r,app,db):
     page = argparse.Namespace(**vars(a))
     # The output cursor is independent of evidence verification. Check the
     # whole candidate set in one lookup using a single catalog snapshot.
-    page.offset,page.limit = 0,sys.maxsize
-    found,cat = catalog.find(page,r,index,gate,app,return_catalog=True)
-    if found["next_offset"] is not None or len(found["candidates"])!=found["candidate_count"]:
+    page.offset,page.limit,page.brief = 0,sys.maxsize,False
+    batch,cat = catalog.find(page,r,index,gate,app,return_catalog=True)
+    rows = batch["results"] if a.also else [batch]
+    if len(rows)!=1+len(a.also) or any(row["next_offset"] is not None or
+            len(row["candidates"])!=row["candidate_count"] for row in rows):
         raise ValueError("incomplete catalog")
     tree_path,tree_digest = cat["tree"],cat["sha256"]
     del cat
     history = api.history(r,app)
     states = api.live_states(tree_path,r,app,history)
-    ids = [p for (x,p),state in states.items() if x==a.xref and state=="confirm"]
-    pid = ids[0] if len(ids)==1 else None
-    sections = {k:[] for k in ("events","copies","source_files","claims","searches","conflicts","scan_reviews")}
-    gaps = set()
+    confirmed = {}
+    for (xref,pid),state in states.items():
+        if state=="confirm":
+            confirmed.setdefault(xref,[]).append(pid)
     tree = r.read(tree_path,exact=True)
     if r.sha(tree)!=tree_digest:
         raise ValueError("changed tree")
-    artifacts = event_data(found,sections,gaps,direct_files(tree,r,app))
+    direct = direct_files(tree,r,app)
     with redirect_stdout(io.StringIO()):
-        r.verify_snapshot(db,True)
+        _,retired = r.verify_snapshot(db,True)
     revision = r.revision(db)
-    holds = set()
-    reg = r.review["registers"](db,r.boundary,r.REGISTERS) if pid or found.get("captures") else {}
+    people = []
+    for row in rows:
+        ids = confirmed.get(row["xref"],[])
+        people.append(ids[0] if len(ids)==1 else None)
+    needed = any(people) or any(row.get("captures") for row in rows)
+    reg = r.review["registers"](db,r.boundary,r.REGISTERS) if needed else {}
     snapshot = None
-    if pid or reg.get("artifacts"):
+    if any(people) or reg.get("artifacts"):
         snapshot = app.load("evidence",r.ROOT).Snapshot(db,revision,r.case_format,r.boundary)
+    scans = scan_snapshot(db,r)
+    results = [event_report(a,r,db,revision,found,pid,reg,snapshot,direct,scans)
+               for found,pid in zip(rows,people)]
+    if a.also:
+        # Recheck the entire union, including off-page candidates, origin
+        # registers, current receipts and live identity dependencies.
+        current = catalog.find(page,r,index,gate,app,return_catalog=True)[0]
+        if (current!=batch or api.live_states(tree_path,r,app,history)!=states
+                or scan_snapshot(db,r)!=scans):
+            raise ValueError("changed batch dependencies")
+        r.verify_documents(db,retired,True)
+    app.recheck()
+    if api.history(r,app)!=history or r.sha(r.read(tree_path,exact=True))!=tree_digest:
+        raise ValueError("changed inputs")
+    if a.also:
+        return dict(schema=1,revision=revision,results=results,verified_fact=False,
+                    coverage_complete=False,authorized=False)
+    return results[0]
+
+
+def event_report(a,r,db,revision,found,pid,reg,snapshot,direct,scans):
+    sections = {k:[] for k in ("events","copies","source_files","claims","searches","conflicts","scan_reviews")}
+    gaps = set()
+    artifacts = event_data(found,sections,gaps,direct)
+    holds = set()
     reviewed_artifacts(found,snapshot,artifacts,sections,gaps)
     if pid:
         holds = person_context(db,r,pid,reg,snapshot,artifacts,sections,gaps)
     else:
         gaps.add("no_current_identity")
-    scan_context(db,r,sections,holds,gaps)
+    scan_context(scans,r,sections,holds,gaps)
     if gaps.intersection({"human_scan_review","invalid_scan_cards"}):
         step = "human_scan_review"
     elif sections["hash_mismatches"]:
@@ -243,12 +279,15 @@ def locked(a,r,app,db):
         step = "locate_original"
     else:
         step = "inspect_original_and_locator"
-    app.recheck()
-    if api.history(r,app)!=history or r.sha(r.read(tree_path,exact=True))!=tree_digest:
-        raise ValueError("changed inputs")
     counts = {key:len(rows) for key,rows in sections.items()}
+    if a.brief:
+        return dict(schema=1,revision=revision,identity_confirmed=pid is not None,
+                    candidate_count=found["candidate_count"],counts=counts,gaps=sorted(gaps),
+                    conflict_kinds=sorted({row["kind"] for row in sections["conflicts"]}),
+                    next_step=step,details_omitted=True,verified_fact=False,
+                    coverage_complete=False,authorized=False)
     end = a.offset+a.limit
-    return dict(schema=1,revision=revision,xref=a.xref,event=a.event,tree_sha256=tree_digest,
+    return dict(schema=1,revision=revision,xref=found["xref"],event=found["event"],tree_sha256=found["tree_sha256"],
                 candidate_count=found["candidate_count"],person_id=pid,counts=counts,gaps=sorted(gaps),next_step=step,
                 next_offset=end if max(counts.values())>end else None,
                 verified_fact=False,coverage_complete=False,authorized=False,
@@ -262,8 +301,11 @@ def main(args,r,app):
     parser.add_argument("--json",action="store_true",required=True)
     parser.add_argument("--limit",type=int,default=5)
     parser.add_argument("--offset",type=int,default=0)
-    parser.set_defaults(also=[],brief=False)
+    parser.add_argument("--also",nargs=2,action="append",default=[],metavar=("XREF","EVENT"))
+    parser.add_argument("--brief",action="store_true")
     a = parser.parse_args(args)
+    if len(a.also)>=32:
+        raise ValueError("use up to 32 events per batch")
     if not 1<=a.limit<=100 or a.offset<0:
         raise ValueError("invalid fact page")
     try:

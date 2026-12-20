@@ -116,6 +116,11 @@ class Platforms(unittest.TestCase):
         self.assertTrue(result["fts5"])
         self.assertIn("--max-scratch-mib", result["search_session_options"])
         self.assertIn("--ready", result["search_session_options"])
+        self.assertIn("--brief", result["search_session_options"])
+        self.assertIn("lookup",result["commands"])
+        self.assertEqual(result["first_run_argv"],["project","open","--json"])
+        self.assertEqual(result["before_external_search"],
+                         ["research","prepare","--claim","CLAIM_ID","--plan-stdin","--json"])
         self.assertIs(result["search_session_batch"], True)
         self.assertFalse(result["network_authorized"])
         self.assertIn("case",result["commands"])

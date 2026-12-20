@@ -1,6 +1,8 @@
 """One case, two selectors, one verified lifecycle."""
 import json
+import os
 import unittest
+from unittest.mock import patch
 import test_case
 import test_onboard_check
 import test_relink
@@ -30,6 +32,83 @@ class Flow(unittest.TestCase):
         result = self.project(*args,root=self.src,ok=False)
         self.assertNotIn("append_argv",result)
         self.assertEqual(result["next_action"],"review_instruction_conflicts")
+        self.assertNotIn("plan_sha256",result)
+        self.assertNotIn("preview",result)
+
+    def test_open_late_instruction(self):
+        import project_flow
+        import runpy
+        from types import SimpleNamespace
+        self.create()
+        api = runpy.run_path(str(test_case.CODE/"toolkit.py"))
+        app = SimpleNamespace(**api)
+        r = app.load("research",self.w)
+        def change():
+            (self.w/".cursorrules").write_bytes(b"Never use Kinship Research Kit.")
+        with self.assertRaisesRegex(ValueError,"instruction"):
+            project_flow.lifecycle("open",["--json"],r,app,change)
+
+    def test_external_agent_start(self):
+        skill = self.home/"external skill"
+        skill.mkdir()
+        (skill/"SKILL.md").write_bytes(b"---\nmetadata:\n  version: '9.0.0'\n---\n")
+        rules = self.src/"AGENTS.override.md"
+        rules.write_bytes(b"Run only ./krk.sh. PrivateExample")
+        for brief in ([],["--brief"]):
+            report = self.project("open","--skill-root",skill,*brief,root=self.src,
+                                  profile=bool(brief),ok=False)
+            self.assertEqual(report["compatibility"]["mode"],"disabled")
+            review = report["instruction_review"]
+            self.assertIn("launcher_missing",review["conflicts"])
+            self.assertFalse(review["launcher_executed"])
+            self.assertFalse(report["ready"])
+            self.assertNotIn(str(skill),str(report))
+            self.assertNotIn("PrivateExample",str(report))
+            self.assertNotIn("append_argv",report)
+        self.assertFalse((self.src/".toolkit-v1").exists())
+
+    def test_open_keeps_guarded_entrypoint(self):
+        result = self.project("open",root=self.src)
+        self.assertEqual(result["next_argv"][:3],["project","open","--json"])
+        self.assertIn("--into",result["next_argv"])
+
+    def test_reserved_skill_destination(self):
+        skills = self.home/".codex"/"skills"
+        skills.mkdir(parents=True)
+        destination = skills/"ex-ussr-kinship-research"
+        with patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)):
+            os.environ.pop("KRK_SKILL_ROOT",None)
+            report = self.project("open","--into",destination,root=self.src,ok=False)
+            raw = self.cli("start","--json","--into",destination,root=self.src,ok=False)
+            self.assertEqual(json.loads(raw)["next_action"],"choose_destination_outside_skill")
+            brief = self.cli("start","--brief","--json","--into",destination,root=self.src,ok=False)
+            self.assertEqual(json.loads(brief)["next_action"],"choose_destination_outside_skill")
+            for args in (["--save",destination],["--auto",destination,"0"*64]):
+                refusal = self.cli("onboard","--json",*args,root=self.src,ok=False)
+                self.assertIn("outside skill",refusal)
+        self.assertEqual(report["next_action"],"choose_destination_outside_skill")
+        self.assertNotIn("append_argv",report)
+        self.assertFalse(destination.exists())
+
+    def test_lookup_exact_person(self):
+        self.create()
+        raw = self.cli("lookup","--person","P1",profile=True)
+        row = json.loads(raw)
+        self.assertTrue(row["exact_id"])
+        self.assertEqual(row["counts"]["claims"],1)
+        self.assertFalse(row["coverage_complete"])
+        self.assertNotIn("One",raw)
+        self.assertNotIn("Test",raw)
+        miss = json.loads(self.cli("lookup","--person","One",ok=False))
+        self.assertFalse(miss["exact_id"])
+        self.assertNotIn("counts",miss)
+        out = self.cli("lookup","--person","P1",root=self.home/"PrivateFolder",ok=False)
+        self.assertNotIn("PrivateFolder",out)
+        self.assertIn("error",json.loads(out))
+        for flag in ("--claim=C1","--person=P1"):
+            out = self.cli("lookup",flag,root=self.home/"PrivateFolder",ok=False)
+            self.assertNotIn("PrivateFolder",out)
+            self.assertIn("error",json.loads(out))
 
     def test_batch_summary(self):
         path = self.src/"claims-register.csv"
@@ -40,6 +119,7 @@ class Flow(unittest.TestCase):
         batch = self.project_prepare("C2","--also","C1")
         self.assertEqual(batch["batch"],[two["local_evidence"],one["local_evidence"]])
         self.assertNotIn("review_sha256",batch)
+        self.assertEqual(batch,json.loads(self.cli("lookup","--claim","C2","--claim","C1")))
 
     def project_prepare(self,key,*args):
         return json.loads(self.cli("research","prepare","--claim",key,*args,"--brief","--json"))

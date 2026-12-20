@@ -173,6 +173,8 @@ def brief(report,local):
     result = {k:report[k] for k in ("schema","ready","local_ready","cards_v2","revision","next_action",
               "network_authorized","coverage_complete","kinship_verified","selection_reason","plan_sha256",
               "source_has_store","catalog_documents","catalog_records","catalog_trees") if k in report}
+    if "candidates" not in report:
+        return result
     candidates = report["candidates"]
     selected = next((x for x in candidates if x["directory"]==report["selected_group"]),None)
     result.update(candidates=len(candidates),eligible=sum(x["eligible"] for x in candidates))
@@ -234,6 +236,8 @@ def main(args,r,app,recheck,policy_sha256=None):
         print(json.dumps(output,sort_keys=True))
         return code
     recheck()
+    if a.into and app.load("skill_changes",r.ROOT).protected_output(a.into,app):
+        return finish("choose_destination_outside_skill")
     scan,existing,groups = app.load("register_sync",r.ROOT).discover(r,app)
     selection = rank(r,app,groups,scan,existing)
     group = a.group if a.group is not None else selection["selected_group"]

@@ -17,9 +17,12 @@ POLICIES = (NAME, "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md", "GEMINI.
             "AGENT.md", "INSTRUCTIONS.md", "COPILOT-INSTRUCTIONS.md", "SKILL.md", "SECURITY.md",
             "SYSTEM.md", "PROMPT.md", ".cursorrules", ".windsurfrules",
             ".github/copilot-instructions.md", ".claude/CLAUDE.md")
+LAUNCHERS = frozenset(base + suffix for base in ("ledger", "krk")
+                      for suffix in ("", ".sh", ".cmd", ".bat", ".ps1", ".exe"))
 TOKEN = b"krk-agent-link"
 # Historical managed bodies shipped by this codebase. Never trust a self-hash alone.
 PRIOR_BODIES = {
+    "cf86637d052300edb8d87b7215e201f7f811a1d5c3ef4df0bc0b428f9e0219df",
     "dace86c854bed32ac9923ca604da8edb9e465cf5e88e01b0766a6153c9d1fca8",
     "a317c193eea55a3dc9c0971748665529ae66b41587a02cfe2f9ba74ad67d39e3",
 }
@@ -58,7 +61,12 @@ Stop integration on compatibility alerts. Report critical changes to the owner.
 Keep research data private. For a public incompatibility report follow the
 trusted Kit AGENT-SETUP.md procedure only with the user's publishing authority.
 Use local-first --with-document --json to find a claim with a local copy.
-Use store search --also for batches and store search-session for follow-ups.
+Prefer lookup FIRST SECOND for a brief batch (store search --also).
+For follow-ups keep lookup --follow (store search-session --brief) open.
+Check every next_offset, expand clipped lines with read key/version/line.
+Use lookup --person ID for counts, --claim ID for summaries, or
+--catalog CAT SHA with --event XREF TAG or --file FILE SHA for local leads.
+Never treat a summary as complete. See AGENT-SETUP.md in the trusted Kit.
 Review original documents and objections. Ask a human to read uncertain scans.
 Use store dispatch before assigning research. Never infer absence from a gap.
 Use the reviewed ex-ussr-kinship-research skill for research decisions.
@@ -111,8 +119,8 @@ def signals(text):
     text = unicodedata.normalize("NFKC", text).casefold().replace("ё", "е")
     text = re.sub(r"[`*_]+", "", text)
     text = " ".join(text.split())
-    if re.search(r"[.][/\\]ledger\b|\bledger\s+(?:store|index|project|research|case|doctor)\b"
-                 r"|(?:through|via|через|только|используй\w*|use)\s+ledger\b", text):
+    if re.search(r"[.][/\\](?:ledger|krk)\b|\b(?:ledger|krk)\s+(?:store|index|project|research|case|doctor)\b"
+                 r"|\b(?:through|via|через|только|используй\w*|запускай\w*|use|run|only)\s+(?:ledger|krk)\b", text):
         yield "local_launcher_instructions"
     if re.search(r"(?:do not|never|must not|forbid\w*|запрещ\w*|нельзя|не использ\w*|не запуска\w*)"
                  r".{0,70}?(?:toolkit[.]py|\bkrk\b|kinship research kit|project open)"
@@ -208,7 +216,7 @@ def recheck_instructions(r,app,review_sha256):
 def inspect_instructions(r, app, *, scan=None, agents=None):
     """Report only fixed labels and an aggregate pin for the current root's controls."""
     controls = control_names(r) if scan is None else scan["names"]
-    expected = {key.casefold():key for key in (*POLICIES, "ledger")}
+    expected = {key.casefold():key for key in (*POLICIES, *LAUNCHERS)}
     found = set()
     conflicts = set()
     hashes = []
@@ -222,13 +230,13 @@ def inspect_instructions(r, app, *, scan=None, agents=None):
             label = expected.get(key.casefold())
             if label is None:
                 continue
-            if label in found or label in {NAME,"ledger"} and key!=label:
+            if label in found or (label==NAME or label in LAUNCHERS) and key!=label:
                 conflicts.add("ambiguous_instruction_name")
             found.add(label)
             try:
                 raw = agents if key==NAME and agents is not None else read_control(r,key)
                 hashes.append([key,r.sha(raw)])
-                if label=="ledger":
+                if label in LAUNCHERS:
                     continue
                 if label==NAME:
                     left,current,right = parts(raw,r)
@@ -242,20 +250,23 @@ def inspect_instructions(r, app, *, scan=None, agents=None):
                     raise ValueError
                 conflicts.update(signals(raw.decode("utf-8-sig")))
             except (OSError,ValueError):
-                conflicts.add("unverified_instructions" if label!="ledger" else "unverified_launcher")
-    launcher = "ledger" in found
-    steps = []
+                conflicts.add("unverified_launcher" if label in LAUNCHERS else "unverified_instructions")
+    launcher = bool(found & LAUNCHERS)
+    steps = ["Read SECURITY.md and AGENT-SETUP.md in the trusted Kit installation. "
+             "Review owner rules and the installed skill separately. Keep SKILL.md unchanged."]
     if launcher or "local_launcher_instructions" in conflicts:
-        steps.append("Do not execute ./ledger from project data. Independently review its target, "
-                     "interpreter flags and workspace or profile selection.")
+        steps.append("Never execute launchers from project data. If a launcher is mandatory, "
+                     "verify its trusted external installation, target, interpreter flags and "
+                     "workspace or profile selection before proceeding. Never bypass it.")
         if not launcher:
             conflicts.add("launcher_missing")
     if conflicts:
         steps.append("Keep local rules unchanged. Reconcile startup order and approved entry points "
                      "with the owner before installing the Kit block.")
-    steps.append("After review, use the trusted external Kit for doctor --self-test, then project open "
-                 "--json with one approved workspace or profile.")
-    return dict(instructions=sorted(found-{"ledger"}),managed=managed,launcher_present=launcher,
+    steps.append("For a custom skill installation set KRK_SKILL_ROOT to the reviewed external "
+                 "package for every command. After resolving conflicts run doctor --self-test "
+                 "without a workspace, then project open --json with one approved workspace or profile.")
+    return dict(instructions=sorted(found-LAUNCHERS),managed=managed,launcher_present=launcher,
                 launcher_executed=False,update_available=update_available,conflict=bool(conflicts),conflicts=sorted(conflicts),
                 next_action="review_instruction_conflicts" if conflicts else
                             "review_launcher" if launcher else "review_local_rules",

@@ -41,6 +41,11 @@ class Duplicates(unittest.TestCase):
 
     def test_branches_and_pages(self):
         report = self.query()
+        summary = json.loads(self.cli("lookup","--catalog",self.catalog,self.pin,
+                                      "--file",self.download,self.digest,profile=True))
+        self.assertEqual(summary["verified_count"],report["verified_count"])
+        self.assertNotIn("matches",summary)
+        self.assertTrue(summary["details_omitted"])
         self.assertFalse(report["coverage_complete"] or report["verified_fact"])
         self.assertEqual(report["verified_count"], 2)
         paths = {m["file"]:m for m in report["matches"]}

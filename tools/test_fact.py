@@ -20,6 +20,29 @@ class Fact(unittest.TestCase):
         if not rc:
             return json.loads(raw)
 
+    def test_brief_batch(self):
+        self.decide(self.identity("queue")["head"])
+        full = [self.fact(event=event) for event in ("BIRT","DEAT")]
+        args = ("--also","I1","DEAT")
+        self.assertEqual(self.fact(*args)["results"],full)
+        brief = self.fact(*args,"--brief",profile=True)
+        self.assertEqual(len(brief["results"]),2)
+        lookup = json.loads(self.cli("lookup","--catalog",*self.args,"--event","I1","BIRT",
+                                     "--event","I1","DEAT"))
+        self.assertEqual(brief,lookup)
+        self.fact(*args*32,rc=1)
+        self.assertEqual(self.fact("--brief"),brief["results"][0])
+        for item, expected in zip(brief["results"],full):
+            self.assertTrue(item["identity_confirmed"])
+            for key in ("counts","gaps","candidate_count","revision","next_step",
+                        "verified_fact","authorized","coverage_complete"):
+                self.assertEqual(item[key],expected[key])
+            for key in ("xref","person_id","event","tree_sha256",*expected["counts"]):
+                self.assertNotIn(key,item)
+        self.assertNotIn("Book 1",json.dumps(brief))
+        self.fact("--brief","--also","unknown","BIRT",rc=1)
+        self.fact("--brief","--also","I1","invalid",rc=1)
+
     def test_isolation(self):
         report = self.fact()
         self.assertIsNone(report["person_id"])
@@ -56,7 +79,11 @@ class Fact(unittest.TestCase):
         self.assertEqual(report["next_step"],"human_scan_review")
         self.assertFalse(report["coverage_complete"])
         self.assertFalse(report["verified_fact"])
+        brief = self.fact("--brief","--also","I1","BIRT",event="DEAT")["results"]
+        self.assertEqual(brief[1]["next_step"],"human_scan_review")
+        self.assertEqual(brief[1]["gaps"],report["gaps"])
         (self.work/copy["file"]).write_bytes(b"%PDF-Edited")
+        self.fact("--brief","--also","I1","BIRT",event="DEAT",rc=1)
         self.fact(rc=1)
 
     def test_pagination(self):
@@ -109,6 +136,9 @@ class Fact(unittest.TestCase):
         self.assertEqual(result["claims"][0]["scope"],"person_context")
         self.assertGreater(result["candidate_count"],1)
         self.assertEqual(result["counts"]["hash_mismatches"],2)
+        brief = self.fact("--brief","--offset","10","--limit","1")
+        self.assertEqual(brief["next_step"],"verify_artifact_hash")
+        self.assertEqual(brief["counts"],result["counts"])
         other = self.fact("--limit","1","--offset","1")
         self.assertEqual(other["hash_mismatches"],[["A-0002","images/record.png"]])
         self.assertEqual(other["gaps"],result["gaps"])
@@ -254,6 +284,29 @@ class SiblingChecks(unittest.TestCase):
 
 
 class EventScope(unittest.TestCase):
+    def test_batch_refuses_late_change(self):
+        import argparse
+        import fact
+        from unittest.mock import Mock, patch
+        args = argparse.Namespace(also=[("I1","DEAT")],brief=True)
+        rows = [dict(xref="I1",event=tag,next_offset=None,candidates=[],candidate_count=0)
+                for tag in ("BIRT","DEAT")]
+        catalog = dict(tree="tree.ged",sha256="digest")
+        app,r,db = Mock(),Mock(),Mock()
+        r.sha.return_value = "digest"
+        r.verify_snapshot.return_value = ({},set())
+        r.review = {"scan_rows":lambda db,legacy: []}
+        api = app.load.return_value
+        api.live_states.return_value = {}
+        api.find.side_effect = [({"results":rows},catalog),
+                                ({"results":[rows[0],dict(rows[1],other_captures=1)]},catalog)]
+        with patch.object(fact,"direct_files",return_value=set()), patch.object(fact,"event_report") as report:
+            with self.assertRaisesRegex(ValueError,"changed batch dependencies"):
+                fact.locked(args,r,app,db)
+        self.assertEqual(report.call_count,2)
+        r.verify_snapshot.assert_called_once_with(db,True)
+        self.assertEqual(api.find.call_count,2)
+
     def test_unrelated_mismatch(self):
         import runpy
         from pathlib import Path

@@ -208,7 +208,7 @@ def lifecycle(action,args,r,app,recheck):
         print(json.dumps(report,sort_keys=True))
         return code
     def recheck_policy():
-        if action in ("record","prepare","close") or action=="open" and (a.apply or a.catalog):
+        if action in ("record","prepare","close","open"):
             app.load("agent_link",r.ROOT).recheck_instructions(r,app,policy["review_sha256"])
     def check():
         recheck()
@@ -226,17 +226,22 @@ def lifecycle(action,args,r,app,recheck):
         if state["ready"] and not report["ready"]:
             return finish(info["next_action"],2)
         return finish(state["next_action"],0 if state["ready"] else 2)
-    if info["mode"] in ("disabled","review"):
-        return finish(info["next_action"],2)
     policy = app.load("agent_link",r.ROOT).inspect_instructions(r,app)
-    if action!="open" and policy["conflict"]:
-        report["instruction_conflicts"] = policy["conflicts"]
-        return finish("review_instruction_conflicts",2)
     if action=="open":
         report["instruction_review"] = policy if not a.brief else {
-            k:policy[k] for k in ("managed","conflict","conflicts","launcher_present","next_action","update_available")}
-        if policy["conflict"] and (a.apply or a.catalog):
-            return finish("review_instruction_conflicts",2)
+            k:policy[k] for k in ("managed","conflict","conflicts","launcher_present","launcher_executed",
+                                   "next_action","update_available")}
+    if info["mode"] in ("disabled","review"):
+        return finish(info["next_action"],2)
+    if policy["conflict"]:
+        if action!="open":
+            report["instruction_conflicts"] = policy["conflicts"]
+        return finish("review_instruction_conflicts",2)
+    if action in ("open","close"):
+        destination = a.export if action=="close" else a.into or (app.checked_path(a.catalog[2]) if a.catalog else None)
+        if destination and compat.protected_output(destination,app,a.skill_root):
+            return finish("choose_destination_outside_skill",2)
+    if action=="open":
         report["optional_skills_argv"] = ["project","helpers","--json"]
     if action=="open" and (a.into or not os.path.lexists(r.ROOT/app.MARK)):
         if not a.into and (a.apply or a.catalog or a.snapshot or a.snapshot_dir):
@@ -258,14 +263,21 @@ def lifecycle(action,args,r,app,recheck):
             report["optional_skills_after_full_preview"] = True
         elif result.get("selected_group") is not None:
             report["optional_skills_argv"].extend(["--group",result["selected_group"]])
-        if policy["conflict"]:
-            report.pop("before_apply",None)
-            report.pop("append_argv",None)
-            report.pop("next_argv",None)
-            return finish("review_instruction_conflicts",2)
+        # Keep follow-up previews under the same instruction and skill checks.
+        def guarded_preview(argv):
+            if not argv or argv[0]!="start":
+                return argv
+            options = argv[1:]
+            if "--into" not in options:
+                options = ["--into","NEW_DIRECTORY",*options]
+            return ["project","open",*options]
         if result["next_action"]=="review_then_apply":
             report.pop("next_argv",None)
             report["append_argv"] = ["--apply",result["plan_sha256"]]
+        elif report.get("next_argv"):
+            report["next_argv"] = guarded_preview(report["next_argv"])
+        if report.get("tree_options"):
+            report["tree_options"] = [guarded_preview(argv) for argv in report["tree_options"]]
         return finish(result["next_action"],code)
     check()
     if action in ("prepare","record"):
@@ -274,7 +286,7 @@ def lifecycle(action,args,r,app,recheck):
     scan,existing,groups = sync.discover(r,app)
     report.update(register_sets=len(groups),active_case="registers" in groups)
     if not r.case_format["REQUIRED"].issubset(groups.get("registers",())):
-        report["next_argv"] = ["start","--json","--into","NEW_DIRECTORY"]
+        report["next_argv"] = ["project","open","--json","--into","NEW_DIRECTORY"]
         return finish("select_complete_case",2)
     sync_args = ["--group","registers","--json"]
     if action=="open" and a.apply:
@@ -282,8 +294,6 @@ def lifecycle(action,args,r,app,recheck):
     code,state = capture(sync.main,sync_args,r,app,check,policy["review_sha256"] if action=="open" else None)
     if code or not state["ready"]:
         report["sync"] = {k:state[k] for k in ("next_action","plan_sha256","revision","drift") if k in state}
-        if action=="open" and policy["conflict"]:
-            return finish("review_instruction_conflicts",2)
         if state["plan_sha256"] and not code:
             report["append_argv"] = ["--apply",state["plan_sha256"]]
         return finish(state["next_action"],2)
@@ -375,10 +385,8 @@ def lifecycle(action,args,r,app,recheck):
     report["migration_receipt_present"] = os.path.lexists(r.ROOT/".krk-migration.json")
     report.update(snapshot_status="verified" if report.get("snapshot_verified") else "not_selected",
                   catalog_refreshed=bool(a.catalog),
-                  before_search_argv=["research","prepare","--claim","CLAIM_ID","--json"],
+                  before_search_argv=["research","prepare","--claim","CLAIM_ID","--plan-stdin","--json"],
                   close_argv=["project","close","--json"])
-    if policy["conflict"]:
-        return finish("review_instruction_conflicts",2)
     if pending:
         return finish("reconcile_export",2)
     if counts["artifacts"]>counts["exact"]:

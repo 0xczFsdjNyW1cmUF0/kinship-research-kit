@@ -9,6 +9,45 @@ r=fixture['r']
 class FTS(unittest.TestCase):
     setUp=fixture['Test'].setUp
 
+    def test_line_read_refuses_lossy_utf8(self):
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaisesRegex(ValueError,"UTF-8"):
+            r.search_session(self.db,lambda:None,['{"read":{"key":"WORKLOG.md","version":1,"line":1}}'])
+        self.assertEqual(out.getvalue(),"")
+
+    def test_exact_session_line(self):
+        import json
+        line = "Match"+"ß\t𐍈Я\u202e"*400
+        v = r.add(self.db,"note.md",("one\n"+line+"\n").encode())
+        self.db.commit()
+        pos = 0
+        parts = []
+        where = dict(key="note.md",version=v,line=2)
+        out = io.StringIO()
+        def requests():
+            nonlocal pos
+            while pos is not None:
+                yield json.dumps(dict(read=where,offset=pos,reply_bytes=1024))
+                raw = out.getvalue().splitlines()[-1]
+                self.assertLessEqual(len(raw.encode())+len(r.os.linesep),1024)
+                obj = json.loads(raw)
+                self.assertEqual(obj["read"],where)
+                self.assertEqual(obj["offset"],pos)
+                self.assertTrue(obj["text"])
+                parts.append(obj["text"])
+                pos = obj["next_offset"]
+                self.assertEqual(obj["incomplete"],pos is not None)
+        with contextlib.redirect_stdout(out):
+            r.search_session(self.db,lambda:None,requests())
+        self.assertEqual("".join(parts),line)
+        for obj in [dict(read=where,term="x"),dict(read=where,offset=len(line)),dict(read=where,reply_bytes=16),
+                    dict(read=where|{"line":True}),dict(read=where|{"version":v+1}),
+                    dict(read=where|{"key":"../note.md"}),dict(read=where|{"line":3})]:
+            out=io.StringIO()
+            with contextlib.redirect_stdout(out), self.assertRaises(ValueError):
+                r.search_session(self.db,lambda:None,[json.dumps(obj)])
+            self.assertEqual(out.getvalue(),"")
+
     def test_session_memory_pairs_are_isolated(self):
         if not sqlite3.threadsafety or not r.shared_memory_supported():
             self.skipTest("requires shared memory VFS")
