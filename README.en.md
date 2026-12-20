@@ -1,39 +1,91 @@
 # Kinship Research Kit
 
-[Connect an AI agent](AGENT-SETUP.md) · [Русский](README.md) · [Agent contract](AGENTS.md) · [Security](SECURITY.md)
+**Search thousands of genealogy documents. Give your AI agent just the passages it needs.**
 
-**Kinship Research Kit (KRK) is a local-first toolkit for persistent, verifiable genealogy research with AI agents.**
+Kinship Research Kit (KRK) is a local-first toolkit for genealogy research with AI agents. It helps you spend fewer tokens rereading transcripts, logs and reports. Searches run on your computer. An agent can follow a match to the surrounding lines, check the source or trace a correction through earlier versions.
 
-Use it to keep document versions, check registers and coordinate work across agents. Your research history stays on your computer. Even in a new chat, a different agent can show what was checked, which conclusions changed and where to pick up the search.
+[Download ZIP](https://github.com/0xczFsdjNyW1cmUF0/kinship-research-kit/releases) · [Try 1,000 files](#example-with-1000-files) · [Connect an agent](AGENT-SETUP.md) · [Русский](README.md)
 
-Suppose you’re looking for Pyotr Ivanov’s birth record. Last month an agent checked leaves 1–20 of a parish register and found no entry. Today another agent proposes checking leaves 10–30. The skill directs the agent to consult the search log first. If the first search was saved on a Kit card, the agent can see before opening the register that leaves 10–20 overlap and **leaves 21–30 fall outside the earlier search**. If a clearer scan has become available, the agent can revisit the first leaves and record why.
+## How much text reaches the agent?
 
-## Why use Kit with the skill?
+> Which transcripts mention Pyotr Testov (Пётр Тестов)? Show the lines and where they came from.
 
-[ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research) gives agents a research method, guidance on weighing evidence and a case format. Kit uses the same registers. You can start with the skill, add Kit to a copy of an existing case and share standard case files with a colleague who doesn’t have Kit installed.
-
-**Kit is especially useful when research spans months or involves several contributors.** Ask your agent “What changed for Pyotr Ivanov since we last met?” It can use the revision saved at that meeting to trace corrections, even if the original conversation is gone.
-
-| Task | With the skill | What Kit adds |
+| Local collection | Query | What the agent received |
 |---|---|---|
-| Resume after a break | The agent reads the case notes, registers and search log. | Shows what changed since a saved revision and assembles a brief for one person. |
-| Decide whether to repeat a search | The agent selects relevant log entries and assesses coverage. | Compares a proposed search with recorded events and flags exact repeats and partial matches, including searches that found nothing. |
-| Review a correction | The agent checks a claim against sources and the history in the registers. | Retains earlier versions of cards and documents. When two agents edit the same card, Kit rejects a write based on a stale version. |
-| Hand over to another agent | The agent updates the case files and reviews the evidence behind the conclusions. | Compares stored versions with files on disk and flags changes that need review before handoff. |
+| 1,000 files, 40,000 lines, 5.74 MB | `store search "Пётр Тестов"` | **4 matches, 697 bytes** including source references |
 
-See the synthetic tests for [comparing searches](tools/test_review.py) and [moving a case through backup and restore](tools/test_case.py).
+One match points to line 20 of `test0750.md`. To check the identity, the agent can read lines 19–21 of that document version. The other transcripts stay on disk.
 
-## Other features available today
+This [synthetic example](#example-with-1000-files) measures the output of one command. Token savings depend on the model, the number of matches and how much the agent would otherwise read.
 
-- **Case exchange.** Compatibility has been tested with the skill’s v1.80.0 case format. Preview included and excluded files before importing. Kit checks references across five registers and preserves original bytes, extra columns and optional claim history. [Import and export a case](#exchange-with-ex-ussr-kinship-research-v1800).
-- **Search your collection.** Agents can look up a phrase in a local index, recognize printed Russian and English text and reuse saved results. [OCR capabilities and limits](#local-ocr-for-agents).
-- **Recovery.** A snapshot covers cards, managed documents and registers. Verify its checksum and restore it to a separate directory while keeping the current case intact. Back up scans, photos and your GEDCOM tree separately.
+## Why pair Kit with the skill?
 
-Kit runs locally, sends no research materials over the network and never edits your family tree. Use an encrypted disk because Kit stores data unencrypted. Reference checks can catch errors in a case. Establishing kinship still requires evidence.
+[ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research) gives agents a research method, guidance on weighing evidence and a case format. Kit adds local search across accumulated records and revision history. Start with a copy of an existing case and share standard registers with colleagues who use the skill alone.
 
-**Try it.** Choose a [release](https://github.com/0xczFsdjNyW1cmUF0/kinship-research-kit/releases) and give your agent the [setup guide](AGENT-SETUP.md). You need an agent that can run local commands safely. No dedicated server or particular AI model is required.
+| Research question | How the skill helps | What Kit adds |
+|---|---|---|
+| What do we know about this person? | Connects people, claims and sources through registers. | Assembles a brief by ID. Retrieve specific lines and distinguish confirmed search links from uncertain ones. |
+| Where have we looked already? | Logs queries, conditions and outcomes, including searches that found nothing. | Compares a proposed query with recorded events before opening a source. Flags repeats and partial matches. |
+| What did other agents change? | Sets rules for maintaining case files and justifying conclusions. | Shows changes since a chosen revision and rejects a write based on a stale card version. |
 
-> Check the installation offline without opening my case. Use a fictional example to show how you would spot a repeated search and retrieve an earlier version of a record.
+**A parish register example.** Following the skill, an agent notes that a search of leaves 1–20 found no entry. If the search was saved on a Kit card, a new request for leaves 10–30 will flag the overlap. The agent can start with **leaves 21–30** or document why an earlier section warrants a second look, such as a clearer scan. [See the search comparison tests](tools/test_review.py).
+
+## Three more reasons to try Kit
+
+- **Keep your case format.** Kit checks links across the five registers in the skill’s v1.80.0 format and preserves original bytes, extra columns and optional claim history. [Import and export](#exchange-with-ex-ussr-kinship-research-v1800).
+- **Reuse recognized text.** Kit caches local OCR results for printed Russian and English pages. Review manuscripts visually. [OCR requirements](#local-ocr-for-agents).
+- **Check changes before handoff.** Compare stored versions with files on disk and restore a snapshot to a separate directory. Back up scans, photos and GEDCOM files separately. [Recovery and export test](tools/test_case.py).
+
+## Try it without family data
+
+Give your agent the [setup guide](AGENT-SETUP.md) and this task. You need an agent that can run local commands safely. No dedicated server or particular model is required.
+
+> Check the installation offline. Run the 1,000-file example in the README. Show the matching lines, their sources and the response size. Keep my case closed.
+
+Kit sends no research materials over the network and never edits your tree. Check your agent’s privacy settings and use an encrypted disk before working with personal data. [Security](SECURITY.md) · [Agent contract](AGENTS.md)
+
+If Kit helps your research, star the project on GitHub and [tell us which task got easier](https://github.com/0xczFsdjNyW1cmUF0/kinship-research-kit/issues/new?template=feedback.yml). Use fictional examples in public discussions.
+
+## Example with 1000 files
+
+<details>
+<summary>Run on macOS or Linux from a trusted copy with Python 3.11+ and private temporary storage</summary>
+
+```sh
+python3 -IB -X utf8 - <<'PY'
+import hashlib, json, os, subprocess, sys, tempfile
+from pathlib import Path
+
+os.umask(0o077)
+kit = [sys.executable, "-IB", "-X", "utf8", "toolkit.py"]
+info = json.loads(subprocess.check_output(kit + ["doctor", "--self-test"]))
+if info["schema"] != 1 or info["problems"] or info["self_test"] != "passed":
+    raise SystemExit("Check doctor output")
+with tempfile.TemporaryDirectory() as tmp:
+    case = Path(tmp).resolve() / "demo"
+    def run(*args):
+        return subprocess.check_output(kit + ["--workspace", str(case), *args])
+    run("init")
+    rev = run("store", "status").decode().split()[1]
+    files, size = [], 0
+    for i in range(1000):
+        name = f"test{i:04}.md"
+        rows = []
+        for j in range(40):
+            person = "Пётр Тестов" if i % 250 == 0 and j == 19 else "Иван Примеров"
+            rows.append(f"Документ {i}, лист {j}. {person}. Проверена запись за {1800+i%100} год в учебной описи {i%77}.\n")
+        data = "".join(rows).encode("utf-8")
+        (case / name).write_bytes(data)
+        size += len(data)
+        files.extend(["--file", name, hashlib.sha256(data).hexdigest()])
+    run("store", "import", "--author", "tester", "--base", rev, *files)
+    result = run("store", "search", "Пётр Тестов")
+    print(result.decode("utf-8"))
+    print(size, "bytes in documents /", len(result), "bytes in search output")
+PY
+```
+
+</details>
 
 ## Agent startup
 
