@@ -8,7 +8,7 @@ Kinship Research Kit (KRK) is a local-first toolkit for genealogy research with 
 
 [Download ZIP](https://github.com/0xczFsdjNyW1cmUF0/kinship-research-kit/releases) · [Try 1,000 files](#example-with-1000-files) · [Connect an agent](AGENT-SETUP.md) · [Русский](README.md)
 
-On a copy of a real collection, the median follow-up took **108 ms in beta.6 versus 759 ms in beta.5**. [Choose a search mode](#interactive-search).
+On a full copy of a working collection, **the median follow-up took 351 ms instead of 565 ms**. [Choose a search mode](#interactive-search).
 
 ## How much text reaches the agent?
 
@@ -42,24 +42,27 @@ We counted tool response text with `o200k_base`. Instructions, chat history, rea
 2. **Each answer suggests the next question.** Keep one `store search-session` open. Look up a surname, spot a spelling variant and check that variant in one transcript.
 3. **One lookup.** Use plain `store search`.
 
-### What got faster in beta.6
+### What got faster in beta.7
 
-We compared the same queries across versions on macOS. The table shows medians. Session time includes startup, seven queries and shutdown.
+On macOS and Linux, Kit checks directories before each session query and again before returning the reply. Even unindexed files contribute to traversal time. In beta.7, Kit streams directory entries, keeps parent directories open and stops if it detects replacement or changes to directory entries during a check. It walks the tree afresh for every reply. The Windows algorithm is unchanged.
 
-| Collection | Seven queries in one session, beta.5 → beta.6 | Follow-up reply, beta.5 → beta.6 |
+We compared both versions on macOS using the same full copy of a real working folder. Restoring the database alone omits additional materials and changes the workload.
+
+| Mode | beta.6 | beta.7 |
 |---|---:|---:|
-| Synthetic, 2,238 files | 6.14 → 2.64 s | 556 → 82 ms |
-| Isolated copy of a real collection | 11.14 → 6.45 s | 759 → 108 ms |
+| Seven planned queries in one `--also` batch | 4.03 s | 3.92 s |
+| Seven queries in one `search-session` | 9.99 s | **8.30 s** |
+| First reply in a session | 6.48 s | 6.11 s |
+| Follow-up reply in a session | 565 ms | **351 ms** |
 
-On real data, **session time fell by 42%**. The first reply took 5.69 s. When all seven queries were known in advance, a single `--also` batch was faster at 3.81 s. We saw no convincing change in batch or standalone performance between versions.
+In this example, follow-up time fell by **38%** and total session time fell by **17%**. Batching remained fastest for known queries. The difference in batch times between versions was small.
 
-We varied the run order across four synthetic rounds and three real rounds. On real data we compared first pages of up to eight rows. Rows, order, versions, freshness flags and continuation offsets matched. Six queries had additional pages outside the timing.
-
+Medians cover three rounds in varying order, including 18 follow-ups per version. Session time includes startup and shutdown. We compared first pages of up to eight rows. Rows, order, versions, freshness flags and continuation offsets matched. Six queries had additional pages outside the timing.
 Kit verifies the contents of the initial ZIP when opening a session. For ZIPs up to 64 MiB, it keeps the SHA-256 digest of the verified bytes in memory and hashes the entire file before and after each search. This avoids repeated decompression. Larger ZIPs retain full content checks. During verification, Kit temporarily loads compressed ZIPs up to 64 MiB into memory.
 
 ### How document count affects search
 
-A separate [reproducible benchmark](tools/benchmark.py) in beta.5 measured the effect of index size using documents added after initialization. In the version comparison above, the synthetic documents were already in the initial ZIP (8.64 MB compressed, 26.79 MB unpacked).
+In a separate [reproducible benchmark](tools/benchmark.py) in beta.5, synthetic documents were added after initialization. The table shows how search time changed as that index grew.
 
 | Documents | Standalone | First reply | Subsequent reply | 14 separate calls → 2 sessions of 7 |
 |---:|---:|---:|---:|---:|

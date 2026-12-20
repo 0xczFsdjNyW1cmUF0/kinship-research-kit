@@ -113,8 +113,15 @@ class Workspace(unittest.TestCase):
             return subprocess.run([sys.executable,"-IB",CODE/"toolkit.py","--workspace",self.w,
                                    "store","record","--author",label],input=DEMO,text=True,
                                   capture_output=True)
-        with ThreadPoolExecutor(2) as pool:
-            outcomes=list(pool.map(write,["a","b"]))
+        # Keep WAL sidecars present so both writers reach the record conflict
+        # rather than racing a directory change during the workspace check.
+        import runpy
+        from contextlib import closing
+        research = runpy.run_path(str(CODE/"tools/research.py"), init_globals={"WORKSPACE": self.w})
+        with closing(research["connect"](research["DB"], True)) as connection:
+            self.assertEqual(connection.execute("pragma journal_mode").fetchone(), ("wal",))
+            with ThreadPoolExecutor(2) as pool:
+                outcomes=list(pool.map(write,["a","b"]))
         self.assertEqual(sum(r.returncode==0 for r in outcomes),1)
         self.assertTrue(any("record conflict" in r.stderr for r in outcomes))
         self.store("verify","--live")
@@ -412,3 +419,60 @@ class Workspace(unittest.TestCase):
         for r in results:
             self.assertNotIn(b'Traceback',r.stderr)
         self.call('index','refresh')
+
+    @unittest.skipUnless(os.name == "posix", "POSIX directory descriptors")
+    def test_workspace_directory_replaced_during_scan(self):
+        import runpy
+        from unittest.mock import patch
+        guard = runpy.run_path(str(CODE/"tools/boundary.py"))["workspace"]
+        folder = self.w/"notes"
+        folder.mkdir()
+        original = folder.stat()
+        scan = os.scandir
+
+        def replace(path):
+            iterator = scan(path)
+            if os.path.samestat(os.stat(path), original):
+                folder.rename(self.home/"detached")
+                folder.mkdir()
+                (folder/".git").touch()
+            return iterator
+
+        with patch.object(os, "scandir", replace), self.assertRaises(ValueError):
+            guard(self.w)
+        self.assertTrue((folder/".git").exists())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX directory descriptors")
+    def test_workspace_deep_marker_and_link(self):
+        import runpy
+        guard = runpy.run_path(str(CODE/"tools/boundary.py"))["workspace"]
+        leaf = self.w/"library"/"Каталог 1"/".private"/"more"
+        leaf.mkdir(parents=True)
+        (leaf/"cycle").symlink_to(self.w, target_is_directory=True)
+        guard(self.w)
+        (leaf/".GiT").symlink_to(self.home/"absent")
+        with self.assertRaisesRegex(ValueError, "nested repository"):
+            guard(self.w)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX directory descriptors")
+    def test_workspace_directory_mutated_during_scan(self):
+        import runpy
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        guard = runpy.run_path(str(CODE/"tools/boundary.py"))["workspace"]
+        folder = self.w/"notes"
+        folder.mkdir()
+        original = folder.stat()
+        scan = os.scandir
+
+        @contextmanager
+        def mutate(path):
+            with scan(path) as iterator:
+                yield iterator
+            if os.path.samestat(os.stat(path), original):
+                (folder/".git").touch()
+                os.utime(folder, ns=(original.st_atime_ns, original.st_mtime_ns + 2_000_000_000))
+
+        with patch.object(os, "scandir", mutate), self.assertRaises(ValueError):
+            guard(self.w)
+        self.assertTrue((folder/".git").exists())

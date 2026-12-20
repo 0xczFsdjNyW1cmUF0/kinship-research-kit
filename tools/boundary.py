@@ -128,6 +128,54 @@ def protect_output():
     sys.stderr=Terminal(sys.stderr)
 
 
+def _check_name(name, reserved, expected):
+    key = name.casefold()
+    if key == ".git":
+        raise ValueError("nested repository in private workspace")
+    if key in reserved and name != key:
+        raise ValueError("noncanonical managed filename")
+    if expected and key in expected and name != expected[key]:
+        raise ValueError("noncanonical workspace directory")
+
+
+def _check_tree(root, expected, managed, root_info):
+    """Stream every entry on POSIX. Pin ancestors and never follow a child link."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    by_name = {path.name: names for path, names in managed.items()}
+
+    def visit(parent, name, inode, reserved, top):
+        fd = os.open(name, flags, dir_fd=parent)
+        try:
+            info = os.fstat(fd)
+            if info.st_dev != root_info.st_dev:
+                raise ValueError("nested mount in private workspace")
+            if info.st_ino != inode:
+                raise ValueError("directory replaced during scan")
+            # Close the iterator before descent. Only the pinned directory
+            # descriptor and child names are retained for each ancestor.
+            children = []
+            with os.scandir(fd) as entries:
+                for entry in entries:
+                    _check_name(entry.name, reserved, top)
+                    if entry.is_dir(follow_symlinks=False):
+                        children.append((entry.name, entry.inode()))
+            for child, child_inode in children:
+                child_names = by_name.get(child, ()) if top else ()
+                visit(fd, child, child_inode, child_names, None)
+            current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            if (not os.path.samestat(info, current)
+                    or info.st_mtime_ns != current.st_mtime_ns
+                    or info.st_ctime_ns != current.st_ctime_ns):
+                raise ValueError("directory changed during scan")
+        finally:
+            os.close(fd)
+
+    try:
+        visit(None, root, root_info.st_ino, (), expected)
+    except RecursionError as exc:
+        raise ValueError("workspace nesting too deep") from exc
+
+
 def workspace(root, scan=None):
     """Refuse nested repositories as well as a workspace inside a repository."""
     location(root)
@@ -141,7 +189,10 @@ def workspace(root, scan=None):
     for parent,names in managed.items():
         names.update(n+s for n in tuple(names) if n.endswith(".sqlite")
                      for s in ("-wal","-shm","-journal"))
-    device=root.stat().st_dev
+    root_info = root.stat()
+    if scan is None and not windows:
+        return _check_tree(root, expected, managed, root_info)
+    device = root_info.st_dev
     def fail(err):
         if scan is None or not err.filename or not Path(err.filename).is_relative_to(root):
             raise err
@@ -170,13 +221,7 @@ def workspace(root, scan=None):
                     scan["files"].discard(key)
                     if name in dirs:
                         dirs.remove(name)
-            key=name.casefold()
-            if key==".git":
-                raise ValueError("nested repository in private workspace")
-            if key in managed.get(base,()) and name!=key:
-                raise ValueError("noncanonical managed filename")
-            if base==root and key in expected and name!=expected[key]:
-                raise ValueError("noncanonical workspace directory")
+            _check_name(name, managed.get(base, ()), expected if base == root else None)
         for name in tuple(dirs):
             child=base/name
             if scan is not None:
