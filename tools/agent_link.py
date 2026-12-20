@@ -1,17 +1,28 @@
 """Reviewed local AGENTS.md changes. Never import instructions into a store implicitly."""
 import argparse
 import codecs
-from contextlib import closing
+from contextlib import closing, contextmanager
 import ctypes
 import json
 import os
 import re
 import secrets
 import sys
+import unicodedata
 
 
 NAME = "AGENTS.md"
+MAX_CONTROL = 1024**2
+POLICIES = (NAME, "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md", "GEMINI.md",
+            "AGENT.md", "INSTRUCTIONS.md", "COPILOT-INSTRUCTIONS.md", "SKILL.md", "SECURITY.md",
+            "SYSTEM.md", "PROMPT.md", ".cursorrules", ".windsurfrules",
+            ".github/copilot-instructions.md", ".claude/CLAUDE.md")
 TOKEN = b"krk-agent-link"
+# Historical managed bodies shipped by this codebase. Never trust a self-hash alone.
+PRIOR_BODIES = {
+    "dace86c854bed32ac9923ca604da8edb9e465cf5e88e01b0766a6153c9d1fca8",
+    "a317c193eea55a3dc9c0971748665529ae66b41587a02cfe2f9ba74ad67d39e3",
+}
 START = b"<!-- krk-agent-link start "
 END = b"<!-- krk-agent-link end -->\n"
 GUIDE = b"""Start offline in STOP. Preserve stricter owner and project rules.
@@ -51,7 +62,13 @@ Use store search --also for batches and store search-session for follow-ups.
 Review original documents and objections. Ask a human to read uncertain scans.
 Use store dispatch before assigning research. Never infer absence from a gap.
 Use the reviewed ex-ussr-kinship-research skill for research decisions.
-Before a lookup use research prepare --claim ID --json and review gaps.
+Before consulting a source, submit the proposed search as JSON on stdin to
+research prepare --claim ID --plan-stdin --json. Review repeat_check, previous
+events, coverage gaps and alternatives on every relevant page. If the result is
+review_possible_repeat, require an explicit reason before repeating the search
+and preserve that reason in the search event. Stop on restrictions or holds.
+For summaries only use research prepare --claim ID --also ID2 --brief --json.
+Never use a summary to record results. Review each claim and plan separately.
 Only the authorized writer may use research record after review.
 At handoff use project close --json and report outstanding work. End in STOP.
 This block grants no permission for network access, writes, publication or tree edits.
@@ -61,6 +78,16 @@ This block grants no permission for network access, writes, publication or tree 
 def block(r, version):
     body = b"Kinship Research Kit " + version.encode("ascii") + b"\n" + GUIDE
     return START + r.sha(body).encode() + b" -->\n" + body + END
+
+
+def known_block(current,r):
+    # parts() has already checked framing and the embedded digest.
+    body = current.split(b"\n",1)[1][:-len(END)]
+    if r.sha(body) in PRIOR_BODIES:
+        return True
+    version = body.split(b"\n",1)[0].removeprefix(b"Kinship Research Kit ")
+    return bool(re.fullmatch(rb"[a-zA-Z0-9._+-]{1,80}",version)
+                and current==block(r,version.decode("ascii")))
 
 
 def parts(raw, r):
@@ -79,12 +106,174 @@ def parts(raw, r):
     return before, START + header + b" -->\n" + body + END, after
 
 
-def snapshot(r, app, restore=None):
+def signals(text):
+    """Conservative review signals only. Never interpret commands or follow includes."""
+    text = unicodedata.normalize("NFKC", text).casefold().replace("ё", "е")
+    text = re.sub(r"[`*_]+", "", text)
+    text = " ".join(text.split())
+    if re.search(r"[.][/\\]ledger\b|\bledger\s+(?:store|index|project|research|case|doctor)\b"
+                 r"|(?:through|via|через|только|используй\w*|use)\s+ledger\b", text):
+        yield "local_launcher_instructions"
+    if re.search(r"(?:do not|never|must not|forbid\w*|запрещ\w*|нельзя|не использ\w*|не запуска\w*)"
+                 r".{0,70}?(?:toolkit[.]py|\bkrk\b|kinship research kit|project open)"
+                 r"|(?:toolkit[.]py|\bkrk\b|kinship research kit|project open).{0,35}?"
+                 r"(?:запрещ\w*|forbidden|disabled)", text):
+        yield "kit_restricted"
+    order = (r"\b(?:first step|first action|before anything else|before any work|(?:always )?start with|"
+             r"start (?:each|every) session|first (?:run|read|open|check|use)|"
+             r"(?:run|read|open|check|use) [^.]{1,60} first|before (?:running )?project open|"
+             r"сначала|первым делом|в первую очередь|перв\w* (?:шаг|действие|команда)|"
+             r"до начала работ\w*|перед (?:началом работ\w*|работой|запуском kit)|"
+             r"при старте|в начале (?:сессии|смены)|начни с|начинай с)\b")
+    for marker in re.finditer(order, text):
+        following = text[marker.end():].lstrip(" :-–—")
+        if not re.match(r"(?:project open\b|(?:offline in )?stop\b|doctor --self-test\b)", following):
+            yield "startup_order_review"
+            break
+
+
+@contextmanager
+def control_directory(r, folder):
+    """Only the project root and one known policy directory are permitted."""
+    if folder!=r.ROOT and (folder.parent!=r.ROOT or folder.name.casefold() not in {".github",".claude"}):
+        raise ValueError("unexpected policy directory")
+    if r.boundary["windows"]:
+        r.boundary["windows"]["private"](folder,directory=True)
+        yield folder
+        return
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+    root = os.open(r.ROOT,flags)
+    fd = root
+    try:
+        if folder!=r.ROOT:
+            if folder.name not in os.listdir(root):
+                raise ValueError("changed policy directory")
+            fd = os.open(folder.name,flags,dir_fd=root)
+        info = os.fstat(fd)
+        if info.st_uid!=os.getuid() or info.st_mode&0o077 or info.st_dev!=os.fstat(root).st_dev:
+            raise ValueError("unsafe policy directory")
+        yield fd
+        if not os.path.samestat(os.fstat(root),r.ROOT.lstat()) or not os.path.samestat(info,folder.lstat()):
+            raise ValueError("changed policy directory")
+    finally:
+        if fd!=root:
+            os.close(fd)
+        os.close(root)
+
+
+def read_control(r,key):
+    """Bound even a growing file, including backups and staged replacements."""
+    path = r.ROOT/key
+    with control_directory(r,path.parent) as folder:
+        if path.name not in os.listdir(folder):
+            raise ValueError("missing or noncanonical policy file")
+        if r.boundary["windows"]:
+            return r.boundary["read_private"](path,limit=MAX_CONTROL)
+        def metadata():
+            return os.stat(path.name,dir_fd=folder,follow_symlinks=False)
+        before = metadata()
+        r.boundary["restricted"](before)
+        if before.st_size>MAX_CONTROL or before.st_dev!=os.fstat(folder).st_dev:
+            raise ValueError("unsafe or oversized policy file")
+        fd = os.open(path.name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=folder)
+        with os.fdopen(fd,"rb") as stream:
+            pinned = os.fstat(fd)
+            r.boundary["restricted"](pinned)
+            if not os.path.samestat(pinned,before) or pinned.st_size>MAX_CONTROL:
+                raise ValueError("changed policy file")
+            data = stream.read(MAX_CONTROL+1)
+            after = metadata()
+            if (not os.path.samestat(pinned,after) or pinned.st_ctime_ns!=after.st_ctime_ns
+                    or len(data)!=pinned.st_size):
+                raise ValueError("changed policy file")
+            return data
+
+
+def control_names(r):
+    with control_directory(r,r.ROOT) as folder:
+        names = {r.ROOT:set(os.listdir(folder))}
+    for name in names[r.ROOT]:
+        if name.casefold() in {".github",".claude"}:
+            with control_directory(r,r.ROOT/name) as folder:
+                names[r.ROOT/name] = set(os.listdir(folder))
+    return names
+
+
+def recheck_instructions(r,app,review_sha256):
+    current = inspect_instructions(r,app)
+    if current["conflict"] or current["review_sha256"]!=review_sha256:
+        raise ValueError("changed or conflicting local instructions")
+
+
+def inspect_instructions(r, app, *, scan=None, agents=None):
+    """Report only fixed labels and an aggregate pin for the current root's controls."""
+    controls = control_names(r) if scan is None else scan["names"]
+    expected = {key.casefold():key for key in (*POLICIES, "ledger")}
+    found = set()
+    conflicts = set()
+    hashes = []
+    managed = False
+    update_available = False
+    for folder,names in controls.items():
+        if folder != r.ROOT and not (folder.parent==r.ROOT and folder.name.casefold() in {".github",".claude"}):
+            continue
+        for name in sorted(names):
+            key = (folder/name).relative_to(r.ROOT).as_posix()
+            label = expected.get(key.casefold())
+            if label is None:
+                continue
+            if label in found or label in {NAME,"ledger"} and key!=label:
+                conflicts.add("ambiguous_instruction_name")
+            found.add(label)
+            try:
+                raw = agents if key==NAME and agents is not None else read_control(r,key)
+                hashes.append([key,r.sha(raw)])
+                if label=="ledger":
+                    continue
+                if label==NAME:
+                    left,current,right = parts(raw,r)
+                    managed = bool(current)
+                    if current:
+                        update_available = current!=block(r,app.KIT_VERSION)
+                        if not known_block(current,r):
+                            conflicts.add("unrecognized_managed_block")
+                    raw = left+right
+                if b"\0" in raw or TOKEN in raw.lower():
+                    raise ValueError
+                conflicts.update(signals(raw.decode("utf-8-sig")))
+            except (OSError,ValueError):
+                conflicts.add("unverified_instructions" if label!="ledger" else "unverified_launcher")
+    launcher = "ledger" in found
+    steps = []
+    if launcher or "local_launcher_instructions" in conflicts:
+        steps.append("Do not execute ./ledger from project data. Independently review its target, "
+                     "interpreter flags and workspace or profile selection.")
+        if not launcher:
+            conflicts.add("launcher_missing")
+    if conflicts:
+        steps.append("Keep local rules unchanged. Reconcile startup order and approved entry points "
+                     "with the owner before installing the Kit block.")
+    steps.append("After review, use the trusted external Kit for doctor --self-test, then project open "
+                 "--json with one approved workspace or profile.")
+    return dict(instructions=sorted(found-{"ledger"}),managed=managed,launcher_present=launcher,
+                launcher_executed=False,update_available=update_available,conflict=bool(conflicts),conflicts=sorted(conflicts),
+                next_action="review_instruction_conflicts" if conflicts else
+                            "review_launcher" if launcher else "review_local_rules",
+                connection_steps=steps,review_sha256=r.sha(json.dumps(sorted(hashes)).encode()))
+
+
+def snapshot(r, app, restore=None, *, policy=None):
     scan, existing, _ = app.load("register_sync", r.ROOT).discover(r, app)
     names = scan["names"][r.ROOT]
     if any(n.casefold() == NAME.casefold() and n != NAME for n in names):
         raise ValueError("noncanonical instructions")
-    old = r.read(NAME, exact=True) if NAME in names else None
+    old = read_control(r,NAME) if NAME in names else None
+    review = inspect_instructions(r,app,scan=scan,agents=old)
+    if policy is not None:
+        policy.update(review)
+    # Drift would otherwise load an oversized secondary Markdown policy again.
+    if existing and "unverified_instructions" in review["conflicts"]:
+        return old, None, None
     state = None
     if existing:
         with closing(r.connect(r.DB)) as db:
@@ -126,12 +315,12 @@ def publish(r, app, old, new, revalidate):
             backup = backup_name(r.sha(old))
             if not os.path.lexists(root / backup):
                 app.write_new(root / backup, old)
-            if r.read(backup, exact=True) != old:
+            if read_control(r,backup) != old:
                 raise ValueError("invalid backup")
             os.fsync(fd)
         stage = ".krk-link-" + secrets.token_hex(16)
         app.write_new(root / stage, new)
-        if r.read(stage, exact=True) != new:
+        if read_control(r,stage) != new:
             raise ValueError("invalid staged instructions")
         revalidate()
         if not os.path.samestat(os.fstat(fd), root.lstat()):
@@ -141,16 +330,16 @@ def publish(r, app, old, new, revalidate):
         else:
             exchange(fd, stage)
             try:
-                if r.read(stage, exact=True) != old or r.read(NAME, exact=True) != new:
+                if read_control(r,stage) != old or read_control(r,NAME) != new:
                     raise ValueError("instructions changed during exchange")
                 os.fsync(fd)
             except (OSError, ValueError):
-                if r.read(NAME, exact=True) == new:
+                if read_control(r,NAME) == new:
                     exchange(fd, stage)
                 raise
             os.unlink(stage, dir_fd=fd)
         os.fsync(fd)
-        if r.read(NAME, exact=True) != new:
+        if read_control(r,NAME) != new:
             raise ValueError("instructions changed after publication")
     finally:
         os.close(fd)
@@ -175,32 +364,41 @@ def main(args, r, app, recheck):
     if sys.platform not in ("darwin", "linux"):
         return finish("platform_unavailable")
     recheck()
-    old, state, identity = snapshot(r, app, opt.restore)
-    report.update(store=state)
+    policy = {}
+    old, state, identity = snapshot(r, app, opt.restore, policy=policy)
+    report.update(store=state,instruction_review=policy)
     if not identity:
-        return finish("review_store_drift")
+        return finish("review_agent_instructions" if "unverified_instructions" in policy["conflicts"]
+                      else "review_store_drift")
     if state and old is None and not opt.remove:
         return finish("missing_managed_instructions")
     try:
         before, managed, after = parts(old or b"", r)
     except ValueError:
         return finish("review_agent_instructions")
+    restored = b""
     if opt.restore is not None:
         if not re.fullmatch("[a-f0-9]{64}", opt.restore):
             return finish("review_backup")
-        new = r.read(backup_name(opt.restore), exact=True)
+        new = read_control(r,backup_name(opt.restore))
         if r.sha(new) != opt.restore:
             return finish("review_backup")
-        left, _, right = parts(new, r)
+        left, restored, right = parts(new, r)
+        if restored and not known_block(restored,r):
+            return finish("review_backup")
         if left + right != before + after:
             return finish("review_user_changes")
         operation = "restore"
     else:
         new = before + (b"" if opt.remove else block(r, app.KIT_VERSION)) + after
         operation = "remove" if opt.remove else "update" if managed else "install"
+    if len(new)>MAX_CONTROL:
+        return finish("review_instruction_size")
     digest = None if old is None else r.sha(old)
     report.update(operation=operation, before_sha256=digest, after_sha256=r.sha(new),
                   user_bytes_preserved=True)
+    if policy["conflict"] and not opt.remove and (opt.restore is None or restored):
+        return finish("review_instruction_conflicts")
     if new == (old or b""):
         return finish("stale_plan") if opt.apply is not None else finish("unchanged", 0)
     report["backup"] = backup_name(digest) if digest else None
@@ -213,7 +411,9 @@ def main(args, r, app, recheck):
 
     def revalidate():
         recheck()
-        if snapshot(r, app, opt.restore) != (old, state, identity):
+        current_policy = {}
+        if (snapshot(r, app, opt.restore, policy=current_policy) != (old, state, identity)
+                or current_policy != policy):
             raise ValueError("project changed before publication")
 
     publish(r, app, old, new, revalidate)

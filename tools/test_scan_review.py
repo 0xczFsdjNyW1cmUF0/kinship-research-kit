@@ -31,9 +31,9 @@ class ScanReview(unittest.TestCase):
         self.event.update(self.plan["search"])
         (self.work/self.image).write_bytes(self.raw)
 
-    def flag(self, digest=None, reason=None, rc=0, span="11"):
+    def flag(self, digest=None, reason=None, rc=0, span="11", resource="demo", locator="Volume 1"):
         out = self.cli("scan-review", "flag", self.image, digest or sha256(self.raw).hexdigest(),
-                       "--resource", "demo", "--locator", "Volume 1", "--range", span,
+                       "--resource", resource, "--locator", locator, "--range", span,
                        "--author", "writer", "--json", data=self.reason if reason is None else reason, rc=rc)
         if not rc:
             return json.loads(out)
@@ -149,6 +149,35 @@ class ScanReview(unittest.TestCase):
         self.assertEqual(self.check(11)["decision"], "unavailable")
         self.resolve(item)
         self.assertEqual(json.loads(self.cli(*finish, profile=True))["decision"], "reported")
+
+    def test_short_locator_and_alias_hold(self):
+        item = self.flag(locator="д.3",resource="Sample",span="11r")
+        self.event.update(locator="ф.1 оп.2 д.3",range="11r",reviewed="11r")
+        del self.event["fonds"], self.event["inventory"]
+        # The alias is declared for the first time by the proposed write.
+        self.write(self.card,1)
+        self.assertIn("human_reading_required",self.stderr)
+        self.write(dict(self.card,id="declaration",searches=[
+            dict(self.event,id="prior",range="12r",reviewed="12r")]))
+        plan = self.plan["search"]
+        del plan["fonds"], plan["inventory"]
+        for span in ("11л","11","unknown"):
+            result = self.check(11,locator="ф.1 оп.2 д.3",range=span,query="Another")
+            self.assertEqual(result["decision"],"unavailable")
+            self.assertEqual(result["restrictions"][0]["key"],item["key"])
+        self.assertFalse(self.check(0,locator="дело 3",range="11v",query="Another")["restrictions"])
+
+    def test_alias_hold_after_reservation(self):
+        args = self.dispatch_args(self.plan)
+        report = json.loads(self.cli(*args))
+        slot = json.loads(self.cli(*args,"--reserve","writer","--review",report["review_sha256"],
+                                   "--reason","Read original scans"))
+        self.event.update(operator="writer")
+        key,version = self.write(self.card).split()
+        self.flag(resource="Sample")
+        self.cli("store","finish",slot["key"],"--author","writer","--version",str(slot["revision"]),
+                 "--result",key,version,rc=1)
+        self.assertIn("human reading",self.stderr)
 
     def test_folio_intersection(self):
         item = self.flag(span="1r-2v")

@@ -19,7 +19,7 @@ def words(s):
 
 
 def interval(value):
-    match = re.fullmatch(r"([0-9]{1,12})(?:\s*[-–—]\s*([0-9]{1,12}))?",norm(value))
+    match = re.fullmatch(r"([0-9]{1,12})(?:\s*[-–—]\s*([0-9]{1,12}))?",value.strip())
     if match:
         lo,hi = int(match[1]),int(match[2] or match[1])
         if lo <= hi:
@@ -45,19 +45,137 @@ def events(db):
                 yield key,vid,event
 
 
-def compare(plan, old):
+# Match only a complete numeric reference, never a substring of a shelf mark.
+# Prefix letters, suffixes, subdivisions and leading zeros remain significant.
+LABELS = {"fonds": r"ф(?:онд)?", "inventory": r"оп(?:ись)?", "locator": r"д(?:ело)?"}
+NUMBER = r"([0-9]{1,16})"
+SEP = r"(?:\s*[,;.]\s*|\s+)"
+
+
+def labelled(field):
+    return LABELS[field] + r"(?:\.\s*|\s+|(?=№))(?:№\s*)?" + NUMBER
+
+
+REFERENCE = re.compile(SEP.join(map(labelled, LABELS)), re.I)
+SHORT_REFERENCE = re.compile(SEP.join(label + r"\.?\s*(?:№\s*)?" + NUMBER
+                                      for label in LABELS.values()), re.I)
+
+
+def archive(plan, *, hint=False):
+    """Preserve raw identifiers outside the small unambiguous grammar."""
+    result = {}
+    for field in LABELS:
+        if field not in plan:
+            continue
+        value = plan[field]
+        match = re.fullmatch(labelled(field), value.strip(), re.I)
+        result[field] = match[1] if match else value
+    full = (SHORT_REFERENCE if hint else REFERENCE).fullmatch(plan["locator"].strip())
+    if full:
+        f, i, d = full.groups()
+        if hint:
+            result.setdefault("fonds", f)
+            result.setdefault("inventory", i)
+        if result.get("fonds") == f and result.get("inventory") == i:
+            result["locator"] = d
+        else:
+            result["locator"] = f"ф.{f} оп.{i} д.{d}"
+    return result
+
+
+def plan_key(plan):
+    """Comparable JSON scope; no authorization, archive aliases or inferred fields."""
+    key = {k:plan[k] for k in PLAN.union(SCOPE) if k in plan}
+    key.update(archive(plan))
+    key.update(people=sorted(plan["people"]), variants=sorted(plan["variants"]))
+    for label,parse in (("folio",folios),("number",interval)):
+        span = parse(plan["range"])
+        if span:
+            key["range"] = [label,*span]
+            break
+    return key
+
+
+def archive_hint(field, value):
+    # Preserve component boundaries (1-23 is not 12-3) and letter prefixes.
+    value = re.sub("^"+LABELS[field]+r"(?:[.]\s*|\s+|(?=[0-9№]))", "", value.strip(), flags=re.I)
+    tokens = re.findall(r"[0-9]+|[^\W0-9_]+|[/+]", norm(value.replace("№","")))
+    return [(v.lstrip("0") or "0") if v.isascii() and v.isdigit() else v for v in tokens]
+
+
+def resource_names(value):
+    name = norm(value)
+    return {name, re.sub(r"^архив[. -]+","",name)} - {""}
+
+
+def resource_scope(db, resource, incoming=()):
+    """Follow all declared names, even past or ambiguous ones, for safety only."""
+    graph = {}
+    def connect(item):
+        key = norm(item["key"])
+        for value in (item["key"],item["name"],*item["aliases"]):
+            for name in resource_names(value):
+                graph.setdefault(key,set()).add(name)
+                graph.setdefault(name,set()).add(key)
+    for _,_,card,_ in cards(db,history=True):
+        for item in card.get("resources",()):
+            connect(item)
+    row = db.execute("select v.body from versions v join current c on c.id=v.id "
+                     "where v.path='sources/index.csv'").fetchone()
+    if row:
+        for item in resource_index(row[0]).values():
+            connect(item)
+    for item in incoming:
+        connect(item)
+    names = resource_names(resource)
+    pending = list(names)
+    while pending:
+        for name in graph.get(pending.pop(),()):
+            if name not in names:
+                names.add(name)
+                pending.append(name)
+    return names
+
+
+def access_holds(db, names):
+    for k,v,event in events(db):
+        if event["result"] in ("blocked","unread") and resource_names(event["resource"]) & names:
+            yield dict(key=k,version=v,event=event["id"],result=event["result"])
+
+
+def compare(plan, old, aliases=()):
+    hint = None
     if old["resource"] != plan["resource"]:
-        return
+        if not resource_names(old["resource"]) & resource_names(plan["resource"]).union(aliases):
+            return
+        hint = "resource_alias"
     people = set(plan["people"])
     previous = set(old["people"])
     if people and previous and people.isdisjoint(previous):
         return
     missing = False
-    for field in ("locator","period",*SCOPE):
+    desired_ref, prior_ref = archive(plan,hint=True), archive(old,hint=True)
+    for field in (*LABELS,"period","filters","resource_version"):
         if (field in plan) != (field in old):
             missing = True
-        elif plan.get(field,"") != old.get(field,""):
+        if field in LABELS:
+            if field not in desired_ref or field not in prior_ref:
+                continue
+            left,right = desired_ref[field],prior_ref[field]
+            if left != right:
+                a = archive_hint(field,left)
+                if not a or a != archive_hint(field,right):
+                    return
+                hint = hint or "alternative_archive_notation"
+        elif field in plan and field in old and plan[field] != old[field]:
             return
+    if archive(plan) != archive(old) and not missing:
+        hint = hint or "alternative_archive_notation"
+    parse = folios if folios(plan["range"]) else interval
+    desired = parse(plan["range"])
+    previous_span = parse(old["range"])
+    if desired and previous_span and max(desired[0],previous_span[0]) > min(desired[1],previous_span[1]):
+        return
     query = norm(plan["query"])
     prior = norm(old["query"])
     variants = lambda e: sorted(map(norm,e["variants"]))
@@ -65,24 +183,32 @@ def compare(plan, old):
         if words(query) != words(prior) and query not in variants(old) and prior not in variants(plan):
             return
         return "candidate","word_order_or_variant",[]
+    if hint:
+        return "candidate",hint,[]
     if missing:
         return "candidate","incomplete_scope",[]
     if variants(plan) != variants(old):
         return "candidate","different_variants",[]
     if not people or people != previous or old["link"] != "confirmed" or plan.get("link","confirmed") != "confirmed":
         return "candidate","uncertain_participants",[]
-    desired = interval(plan["range"])
-    covered = interval(old["range"] if old["coverage"] == "complete" else old["reviewed"] or "")
-    if old["coverage"] == "complete" and covered and interval(old["reviewed"]) != covered:
-        return "candidate","inconsistent_coverage",[]
-    if norm(plan["range"]) != norm(old["range"]) and not (desired and desired == interval(old["range"])):
+    covered = parse(old["range"] if old["coverage"] == "complete" else old["reviewed"] or "")
+    def gap(i,j):
+        if parse is folios:
+            return "-".join(str(n//2)+"rv"[n%2] for n in (i,j))
+        return f"{i}-{j}"
+    if old["coverage"] == "complete":
+        if covered and parse(old["reviewed"]) != covered:
+            return "candidate","inconsistent_coverage",[]
+        if not covered and old["range"] != old["reviewed"]:
+            return "candidate","unparsed_range",[]
+    if plan["range"] != old["range"] and not (desired and desired == previous_span):
         if not desired or not covered:
             return "candidate","unparsed_range",[]
         a,b = desired
         c,d = covered
         if b < c or a > d:
             return
-        gaps = [f"{i}-{j}" for i,j in ((a,c-1),(d+1,b)) if i <= j]
+        gaps = [gap(i,j) for i,j in ((a,c-1),(d+1,b)) if i <= j]
         return "overlap","overlapping_ranges",gaps
     if old["result"] in ("blocked","unread"):
         return "unavailable",old["result"],[]
@@ -91,17 +217,18 @@ def compare(plan, old):
         if desired and covered:
             a,b = desired
             c,d = covered
-            gaps = [f"{i}-{j}" for i,j in ((a,min(c-1,b)),(max(d+1,a),b)) if i <= j]
+            gaps = [gap(i,j) for i,j in ((a,min(c-1,b)),(max(d+1,a),b)) if i <= j]
         return "overlap","incomplete_coverage",gaps
-    return "repeat_"+old["result"],"same_scope",[]
+    reason = "equivalent_archive_notation" if any(plan.get(k)!=old.get(k) for k in LABELS) else "same_scope"
+    return "repeat_"+old["result"],reason,[]
 
 
-def matches(db, plan, correcting=None):
+def matches(db, plan, correcting=None, aliases=()):
     rows = []
     for key,vid,old in events(db):
         if correcting == (key,old["id"]):
             continue
-        result = compare(plan,old)
+        result = compare(plan,old,aliases)
         if result:
             state,reason,gaps = result
             rows.append(dict(key=key,version=vid,event=old["id"],decision=state,reason=reason,
@@ -159,9 +286,27 @@ def scan_rows(db,legacy=None):
         yield dict(item,key=key,version=vid,status=status)
 
 
-def scan_holds(db,plan,rows=None):
+def scan_holds(db,plan,rows=None,*,names=None):
     for item in (scan_rows(db) if rows is None else rows):
-        if item["status"]=="excluded" or any(norm(item[k])!=norm(plan[k]) for k in ("resource","locator")):
+        if item["status"]=="excluded":
+            continue
+        if names is None:
+            names = resource_scope(db,plan["resource"])
+        if not resource_names(item["resource"]) & names:
+            continue
+        # Flags have no separate fonds/inventory. A short shelf mark may
+        # refer to the same file, even if a full reference cannot be proved.
+        flagged = archive(dict(locator=item["locator"]),hint=True)
+        desired = archive(dict(locator=plan["locator"]),hint=True)
+        # A conflicting explicit field must not clear a hold on the locator.
+        for field in ("fonds","inventory"):
+            if field in plan:
+                if field in desired and archive_hint(field,desired[field]) != archive_hint(field,plan[field]):
+                    desired.pop(field)
+                else:
+                    desired[field] = plan[field]
+        if any(archive_hint(field,flagged[field]) != archive_hint(field,desired[field])
+               for field in flagged.keys() & desired.keys()):
             continue
         a,b = interval(item["range"]),interval(plan["range"])
         if not a and not b:
@@ -189,11 +334,18 @@ def guard(db, key, card, invalid):
     pending = []
     scans = list(scan_rows(db)) if card.get("searches") else []
     for event in card.get("searches",[]):
-        if event["coverage"] == "complete" and event not in unchanged:
-            if any(h["status"]!="possible" or event["result"]!="found" for h in scan_holds(db,event,scans)):
-                raise invalid("human_reading_required")
-            if not consistent_range(event):
-                raise invalid("invalid_coverage")
+        if event not in unchanged and event["result"] not in ("blocked","unread"):
+            names = resource_scope(db,event["resource"],card.get("resources",()))
+            if any(access_holds(db,names)) or any(
+                    e["result"] in ("blocked","unread") and resource_names(e["resource"]) & names
+                    for e in card["searches"]):
+                raise invalid("resource_unavailable")
+            if event["coverage"]=="complete":
+                if any(h["status"]!="possible" or event["result"]!="found"
+                       for h in scan_holds(db,event,scans,names=names)):
+                    raise invalid("human_reading_required")
+                if not consistent_range(event):
+                    raise invalid("invalid_coverage")
         if event in unchanged:
             pending.append(event)
             continue
@@ -214,13 +366,15 @@ def numeric_coverage(db, plan, *, parse=interval, hits=None):
     if not target or not plan["people"] or not all(plan.get(k) for k in SCOPE):
         return None
     start, end = target
+    reference = archive(plan)
     spans = []
     for key, version, event in events(db):
         if (event["link"] != "confirmed" or event["coverage"] != "complete"
                 or event["result"] not in ("found","not_found")
                 or set(plan["people"]) != set(event["people"])
                 or sorted(plan["variants"]) != sorted(event["variants"])
-                or any(plan[k] != event.get(k) for k in ("resource","locator","period","query",*SCOPE))):
+                or reference != archive(event)
+                or any(plan[k] != event.get(k) for k in ("resource","period","query","filters","resource_version"))):
             continue
         span = parse(event["range"])
         if not span or span != parse(event["reviewed"]):
@@ -249,7 +403,7 @@ def numeric_coverage(db, plan, *, parse=interval, hits=None):
 def brief_check(result):
     rows = result.pop("matches")
     result["counts"] = dict(Counter(m["decision"] for m in rows))
-    result["examples"] = [{k:m[k] for k in ("key","version","event","decision","result","reviewed","uncovered")} for m in rows[:3]]
+    result["examples"] = [{k:m[k] for k in ("key","version","event","decision","reason","result","reviewed","uncovered")} for m in rows[:3]]
     result["details_omitted"] = bool(rows)
     for field in ("register_candidates","unassigned_candidates"):
         candidates = result[field]
@@ -266,12 +420,12 @@ def check(db, plan, validators, unsafe, reg):
     validators["identifier"](plan["resource"],unsafe)
     validators["strings"](plan["variants"],unsafe)
     ids = validators["strings"](plan["people"],unsafe)
-    rows = matches(db, plan)
+    names = resource_scope(db,plan["resource"])
+    rows = matches(db, plan, aliases=names)
     order = ("unavailable","repeat_found","repeat_not_found","overlap","candidate")
     state = next((name for name in order if any(m["decision"] == name for m in rows)),"new")
-    restrictions = [dict(key=k,version=v,event=e["id"],result=e["result"]) for k,v,e in events(db)
-                    if e["resource"] == plan["resource"] and e["result"] in ("blocked","unread")]
-    restrictions.extend(scan_holds(db,plan))
+    restrictions = list(access_holds(db,names))
+    restrictions.extend(scan_holds(db,plan,names=names))
     legacy = []
     unassigned = []
     wanted = words(plan["query"])
@@ -285,11 +439,11 @@ def check(db, plan, validators, unsafe, reg):
                 query = json.dumps(json.loads(query),ensure_ascii=False)
             except (ValueError, RecursionError):
                 pass
-        same_source = norm(row.get("source_or_domain","")) == norm(plan["resource"])
+        same_source = bool(resource_names(row.get("source_or_domain","")) & names)
         if ids.intersection(people) and (words(query) == wanted or
                                          (same_source and wanted and wanted <= words(query))):
             legacy.append(origin(path,v,n))
-        elif (not people and wanted and norm(row.get("source_or_domain","")) == norm(plan["resource"])
+        elif (not people and wanted and same_source
               and wanted <= words(query)):
             # Structured skill queries can contain additional field names.
             # A lexical match without a person ID is only a lead.
@@ -298,7 +452,7 @@ def check(db, plan, validators, unsafe, reg):
         state = "candidate"
     if restrictions:
         state = "unavailable"
-    return ids,dict(decision=state,matches=rows,restrictions=restrictions,access_checked=False,
+    return ids,dict(decision=state,authorized=False,network_authorized=False,matches=rows,restrictions=restrictions,access_checked=False,
                     register_candidates=legacy,unassigned_candidates=unassigned,coverage_complete=False)
 
 

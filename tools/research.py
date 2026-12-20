@@ -251,7 +251,8 @@ def verify(db,live=False):
         db.rollback()
 
 events = runpy.run_path(str(Path(__file__).with_name("search_events.py")))
-review = runpy.run_path(str(Path(__file__).with_name("search_review.py")),init_globals={"read_scan":read})
+review = runpy.run_path(str(Path(__file__).with_name("search_review.py")),init_globals={
+    "read_scan":read,"resource_index":lambda data: events["index_rows"](data,boundary["check_quotes"]) })
 FORMAT_VIEW = "CREATE VIEW card_format_v2 AS SELECT 2 AS version"
 
 

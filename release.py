@@ -15,7 +15,7 @@ FILES = """
 .github/ISSUE_TEMPLATE/feature.yml
 .github/ISSUE_TEMPLATE/feedback.yml
 .github/workflows/check.yml
-.gitattributes .gitignore AGENTS.md AGENT-SETUP.md LICENSE README.md README.en.md GUIDE.md GUIDE.en.md SECURITY.md
+.gitattributes .gitignore AGENTS.md AGENT-SETUP.md LICENSE README.md README.ru.md GUIDE.md GUIDE.en.md SECURITY.md
 examples/benchmark.json examples/research-benchmark.md examples/card.json examples/sample.txt release.py toolkit.py
 tools/skill_db.py
 tools/test_skill_db.py

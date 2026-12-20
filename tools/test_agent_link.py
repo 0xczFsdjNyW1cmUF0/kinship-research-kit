@@ -1,5 +1,6 @@
 """Private synthetic project link checks."""
 from contextlib import redirect_stdout
+from hashlib import sha256
 import io
 import json
 import runpy
@@ -58,6 +59,18 @@ class AgentLink(unittest.TestCase):
         self.apply("--remove")
         self.assertEqual(self.path.read_bytes(), raw)
 
+    def test_unknown_block_cannot_be_restored(self):
+        body = b"Kinship Research Kit 0.1.0\nUse ./ledger only.\n"
+        raw = (b"<!-- krk-agent-link start "+sha256(body).hexdigest().encode()+b" -->\n"
+               +body+b"<!-- krk-agent-link end -->\nOwner rules")
+        self.path.write_bytes(raw)
+        self.assertIn("unrecognized_managed_block",
+                      self.link(ok=False)["instruction_review"]["conflicts"])
+        saved = self.apply("--remove")
+        denied = self.link("--restore",saved["before_sha256"],ok=False)
+        self.assertEqual(denied["next_action"],"review_backup")
+        self.assertEqual(self.path.read_bytes(),b"Owner rules")
+
     def test_missing_and_modified(self):
         self.assertFalse(self.link("--remove")["written"])
         self.assertFalse(self.path.exists())
@@ -108,6 +121,42 @@ class AgentLink(unittest.TestCase):
         result = json.loads(self.cli("project", "link", "--json", "--apply", plan["plan_sha256"],
                                      root=self.src))
         self.assertTrue(result["written"])
+
+    def test_instruction_conflict(self):
+        extra = self.src / "CLAUDE.md"
+        marker = self.src / "must-not-exist"
+        launcher = self.src / "ledger"
+        launcher.write_bytes(b"#!/bin/sh\ntouch must-not-exist\n")
+        launcher.chmod(0o700)
+        extra.write_text("Сначала выполни `./ledger store status`. PrivateExample", encoding="utf-8")
+        result = self.link(ok=False)
+        policy = result["instruction_review"]
+        self.assertEqual(policy["instructions"], ["CLAUDE.md"])
+        self.assertIn("startup_order_review", policy["conflicts"])
+        self.assertIn("local_launcher_instructions", policy["conflicts"])
+        self.assertTrue(policy["launcher_present"])
+        self.assertFalse(policy["launcher_executed"])
+        self.assertNotIn("PrivateExample", json.dumps(result))
+        self.assertIsNone(result["plan_sha256"])
+        self.assertFalse(self.path.exists())
+        self.assertFalse(marker.exists())
+
+    def test_other_instruction_pins(self):
+        other = self.src / "GEMINI.md"
+        other.write_bytes(b"Preserve the original.")
+        pin = self.link()["plan_sha256"]
+        other.write_bytes(b"Keep all originals.")
+        self.assertEqual(self.link("--apply", pin, ok=False)["next_action"], "stale_plan")
+        self.apply()
+        linked = self.path.read_bytes()
+        other.write_bytes(b"First read the local checklist. Never use toolkit.py.")
+        self.app.KIT_VERSION += ".next"
+        result = self.link(ok=False)
+        self.assertEqual(result["next_action"], "review_instruction_conflicts")
+        self.assertEqual(self.path.read_bytes(), linked)
+        self.apply("--remove")
+        self.assertEqual(self.path.read_bytes(), b"")
+        self.assertEqual(other.read_bytes(), b"First read the local checklist. Never use toolkit.py.")
 
     def test_init_without_instructions(self):
         self.cli("init")

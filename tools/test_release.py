@@ -20,10 +20,21 @@ class Release(unittest.TestCase):
         self.collect=release["collect"]
         self.assertEqual(len(self.collect(self.root)),len(release["FILES"]))
 
+    def test_default_readme_and_translation(self):
+        root = Path(__file__).resolve().parents[1]
+        english = (root/"README.md").read_text(encoding="utf-8")
+        russian = (root/"README.ru.md").read_text(encoding="utf-8")
+        self.assertIn("[Русский](README.ru.md)", english[:300])
+        self.assertIn("[English](README.md)", russian[:300])
+        self.assertIn("](GUIDE.en.md)", english[:300])
+        self.assertIn("](GUIDE.md)", russian[:300])
+        self.assertIn("README.ru.md",release["FILES"])
+        self.assertIn("README.md",release["FILES"])
+
     def test_readme_local_links(self):
         import re
         root = Path(__file__).resolve().parents[1]
-        for name in ("README.md", "README.en.md", "GUIDE.md", "GUIDE.en.md"):
+        for name in ("README.md", "README.ru.md", "GUIDE.md", "GUIDE.en.md"):
             doc = (root/name).read_text(encoding="utf-8")
             links = re.findall(r"\]\(([^)]+)\)", doc)
             for url in links:
@@ -51,7 +62,7 @@ class Release(unittest.TestCase):
         report = json.loads((root/"examples/benchmark.json").read_bytes())
         self.assertEqual(report["version"], version, "rerun tools/benchmark.py --release")
         rows = benchmark["release_rows"](report["results"], version)
-        for name in ("README.md", "README.en.md"):
+        for name in ("README.md", "README.ru.md"):
             doc = (root/name).read_text(encoding="utf-8")
             self.assertEqual(doc.count(rows), 1, "refresh both benchmark tables")
 

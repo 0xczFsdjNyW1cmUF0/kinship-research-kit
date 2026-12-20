@@ -290,10 +290,14 @@ def finish(db,r,a,recheck):
             and fingerprint(r,e)==meta["search"]
             for e in card.get("searches",[])),"unrelated result")
         for event in card.get("searches",[]):
-            if fingerprint(r,event)==meta["search"] and event["coverage"]=="complete":
+            if fingerprint(r,event)!=meta["search"] or event["result"] in ("blocked","unread"):
+                continue
+            names = r.review["resource_scope"](db,event["resource"])
+            require(not any(r.review["access_holds"](db,names)),"resource unavailable")
+            if event["coverage"]=="complete":
                 require(r.review["consistent_range"](event),"invalid coverage")
                 require(not any(h["status"]!="possible" or event["result"]!="found"
-                                for h in r.review["scan_holds"](db,event)),"human reading required")
+                                for h in r.review["scan_holds"](db,event,names=names)),"human reading required")
         summary = key+" "+version
     return save(db,r,a.key,a.version,a.author,"cancelled" if a.cancel else "reported",
                 summary,meta,recheck)
@@ -309,33 +313,56 @@ def save(db,r,key,base,author,state,reason,meta,recheck):
                 coverage_complete=False)
 
 
+def area_keys(db, r, search):
+    fields = ("resource","fonds","inventory","locator")
+    def digest(values):
+        return r.sha(encode([r.review["norm"](values.get(k,"")) for k in fields]))
+    reference = r.review["archive"](search,hint=True)
+    names = r.review["resource_scope"](db,search["resource"])
+    # Persist only opaque area digests. Both ends of a reservation may
+    # discover new aliases between the original review and a later check.
+    parts = [r.review["archive_hint"](field,reference.get(field,"")) for field in fields[1:]]
+    return dict(area=digest(search), archive_area=digest(dict(search,**reference)),
+                alias_areas=sorted(r.sha(encode([name,parts])) for name in names))
+
+
+def overlaps(meta, areas, span):
+    previous = meta.get("span")
+    if span and previous and max(span[0],previous[0]) > min(span[1],previous[1]):
+        return False
+    # Legacy digests do not disclose the original resource. An overlap
+    # cannot safely be ruled out until the reservation is reconciled.
+    return ("alias_areas" not in meta or meta["area"]==areas["area"]
+            or meta.get("archive_area")==areas["archive_area"]
+            or not set(meta["alias_areas"]).isdisjoint(areas["alias_areas"]))
+
+
 def inspect(db,r,a,recheck):
     plan,report = inputs(r,a,db)
     search,spec = plan["search"],plan["tree"]
-    norm = r.review["norm"]
-    area = r.sha(encode([norm(search.get(k,"")) for k in ("resource","fonds","inventory","locator")]))
+    areas = area_keys(db,r,search)
     question = r.sha(encode([spec["person"],spec["event"]]))
     span = r.review["interval"](search["range"])
     workspace = r.workspace_id()
     binding = r.sha(encode([workspace,a.sha256,report["media"]]))
-    meta = dict(area=area,question=question,span=span,workspace=workspace,binding=binding,
+    meta = dict(**areas,question=question,span=span,workspace=workspace,binding=binding,
                 search=fingerprint(r,search))
     active = []
     reserved = 0
     for slot,old in slots(db,r):
         reserved += scratch(old)
         same = old["question"]==question
-        overlap = old["area"]==area and (not span or
-                  max(span[0],old["span"][0])<=min(span[1],old["span"][1]))
+        overlap = overlaps(old,areas,span)
         if same or overlap:
             active.append(dict(slot,same_question=same,overlap=overlap,
+                               legacy_area_unverified="alias_areas" not in old and old["area"]!=areas["area"],
                                same_inputs=old["binding"]==binding))
     ranges = report["ranges"]
     decision = ("blocked" if report["history"]["decision"]=="unavailable" else
                 "in_progress" if active else "review_required" if not ranges else
                 "already_reviewed" if not ranges["gaps"] else "narrow_range" if ranges["reviewed"]
                 else "review_repeat" if report["history"]["decision"] in ("repeat_found","repeat_not_found","overlap")
-                else "review_local")
+                else "review_required" if report["history"]["decision"]=="candidate" else "review_local")
     rev = r.revision(db)
     report.update(schema=1,revision=rev,authorized=False,network_authorized=False,coverage_complete=False,
                   decision=decision,active=active,plan_sha256=a.sha256)
@@ -356,6 +383,8 @@ def inspect(db,r,a,recheck):
             recheck()
         fresh = inputs(r,a,db)[1]
         require(workspace==r.workspace_id() and fresh["tree"]==report["tree"]
+                and not fresh["history"]["restrictions"] and fresh["history"]["decision"]=="new"
+                and area_keys(db,r,search)==areas
                 and r.sha(encode([workspace,a.sha256,fresh["media"]]))==binding,
                 "changed assignment inputs")
         require(space(r,sum(scratch(old) for _,old in slots(db,r)),0)["available"],

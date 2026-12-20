@@ -17,6 +17,33 @@ class Flow(unittest.TestCase):
     def project(self,*args,**kw):
         return json.loads(self.cli("project",*args,"--json",**kw))
 
+    def test_policy_change_invalidates_migration(self):
+        target = self.home/"migrated"
+        policy = self.src/"CLAUDE.md"
+        policy.write_bytes(b"Read local rules.")
+        args = ["open","--into",target]
+        plan = self.project(*args,root=self.src)
+        policy.write_bytes(b"Read other rules.")
+        self.project(*args,"--apply",plan["plan_sha256"],root=self.src,ok=False)
+        self.assertFalse(target.exists())
+        policy.write_bytes(b"Use only ./ledger")
+        result = self.project(*args,root=self.src,ok=False)
+        self.assertNotIn("append_argv",result)
+        self.assertEqual(result["next_action"],"review_instruction_conflicts")
+
+    def test_batch_summary(self):
+        path = self.src/"claims-register.csv"
+        path.write_bytes(path.read_bytes()+b"C2,P1,Other,hypothesis,low,A1,\n")
+        self.create()
+        one = self.project_prepare("C1")
+        two = self.project_prepare("C2")
+        batch = self.project_prepare("C2","--also","C1")
+        self.assertEqual(batch["batch"],[two["local_evidence"],one["local_evidence"]])
+        self.assertNotIn("review_sha256",batch)
+
+    def project_prepare(self,key,*args):
+        return json.loads(self.cli("research","prepare","--claim",key,*args,"--brief","--json"))
+
     def test_resume(self):
         test_onboard_check.MigrationCheck.migrate(self)
         args = ["resume","--brief","--receipt",*self.args[2:5]]
@@ -87,6 +114,22 @@ class Recording(unittest.TestCase):
     copy = test_search_once.SearchOnce.copy
     report = test_search_once.SearchOnce.report
     manifest = test_search_once.SearchOnce.manifest
+
+    def test_plan_and_record_must_agree(self):
+        event = self.event
+        fields = "people query resource period locator variants range fonds inventory filters resource_version"
+        plan = {key:event[key] for key in fields.split() if key in event}
+        args = ["research","prepare","--claim","C1","--json","--plan-stdin"]
+        result = json.loads(self.cli(*args,data=json.dumps(plan)))
+        self.assertFalse(result["repeat_check"]["network_authorized"])
+        write = ["research","record","--claim","C1","--author","writer","--json",
+                 "--review",result["review_sha256"]]
+        old = event["locator"]
+        event["locator"] = "different"
+        rejected = json.loads(self.cli(*write,rc=2,data=json.dumps(self.request)))
+        self.assertEqual(rejected["next_action"],"repeat_local_review")
+        event["locator"] = old
+        self.assertTrue(json.loads(self.cli(*write,data=json.dumps(self.request)))["recorded"])
 
     def test_review_before_write(self):
         args = ["research","prepare","--claim","C1","--json"]

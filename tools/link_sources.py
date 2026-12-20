@@ -161,7 +161,7 @@ def sources(r,app,catalog):
                 stats["limits_reached"] = True
                 stats["skipped_people"] += 1
                 continue
-            if len(person)>256 or not reader.safe_value(person,r.UNSAFE_CARD):
+            if not person or len(person)>256 or not reader.safe_value(person,r.UNSAFE_CARD):
                 stats["skipped_people"] += 1
                 continue
             trees.append(dict(tree=key,person=person,name=info["name"],

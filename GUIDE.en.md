@@ -1,6 +1,6 @@
 # Using Kinship Research Kit
 
-[Overview and results](README.en.md) · [Agent setup](AGENT-SETUP.md) · [Русский](GUIDE.md)
+[Overview and results](README.md) · [Agent setup](AGENT-SETUP.md) · [Русский](GUIDE.md)
 
 ## One case workflow
 
@@ -21,6 +21,18 @@ Read `skill_contract` in `doctor --self-test`. Kit targets the reviewed 1.80.0 r
 After interruption run `project recover --into DEST --json` from the source. Preserve the previous destination. Resume with an independently saved receipt SHA-256 if a receipt exists. Otherwise review the plan for a new destination.
 
 For unresolved links run `project relink --investigate --brief --json` in the migrated case. Remove `--brief` and page with `--offset` or `--artifact ID --candidate-offset N`. Compare text and GEDCOM citations with originals. Send uncertain scans for human review. The command leaves links unchanged.
+
+## What to preserve during first use
+
+Save the full apply JSON to a new private file outside both folders even on exit 2. Keep `receipt_sha256` independently. With `destination_created=true` and `exit_reason=migrated_local_review_pending` the files were transferred. Check `project resume` with that digest and review outstanding items. Never retry into that destination or trust a digest derived from the receipt being checked.
+
+`instruction_review` flags potential conflicts in project instructions including `AGENTS.md`, `CLAUDE.md` and requirements to run `./ledger`. Detection is heuristic. Read all rules, never run programs discovered in data and reconcile conflicts with the owner. Refresh the plan after instruction changes. For `update_available=true` preview `project link --json`. Review unknown blocks manually.
+
+## Before repeating a search
+
+`research prepare --claim C1 --also C2 --brief --json` summarizes up to 32 distinct claims in input order. `byte_matches` counts references matching a file SHA-256. `hash_matches` excludes conflicting or incomplete matches. A summary cannot authorize a write.
+
+Run `research prepare --claim C1 --plan-stdin --json < plan.json` with the same search object as `store check-search`. Supply it again for each page. For `review_possible_repeat` inspect matches and document the reason in `repeat_reason`. Review again after any scope change. Restrictions and pending scan readings take precedence. Archive aliases constrain assignments without establishing page coverage.
 
 ## Lost filenames and folders
 

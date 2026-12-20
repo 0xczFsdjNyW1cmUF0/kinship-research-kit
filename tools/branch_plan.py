@@ -51,12 +51,12 @@ def row(db,r,reg,gate,slots,events,target,pid,level):
     require(all(type(target[k]) is int and 1<=target[k]<=100 for k in ("priority","cost")))
     plan = dict(target["search"],people=[pid])
     _,check = r.review["check"](db,plan,r.events,r.UNSAFE_CARD,reg)
-    norm = r.review["norm"]
-    area = r.sha(gate.encode([norm(plan.get(k,"")) for k in ("resource","fonds","inventory","locator")]))
+    areas = gate.area_keys(db,r,plan)
+    archive = r.review["archive"](plan)
     question = r.sha(gate.encode([pid,target["event"]]))
     span = r.review["interval"](plan["range"])
     busy = [slot["key"] for slot,meta in slots if meta["question"]==question or
-            (meta["area"]==area and (not span or max(span[0],meta["span"][0])<=min(span[1],meta["span"][1])))]
+            gate.overlaps(meta,areas,span)]
     folios = r.review["folios"]
     parse = folios if folios(plan["range"]) else r.review["interval"]
     scope = parse(plan["range"])
@@ -77,7 +77,8 @@ def row(db,r,reg,gate,slots,events,target,pid,level):
         other = parse(e["range"])
         if (e["link"]!="confirmed" or set(e["people"])!={pid} or not scope or not other
                 or max(scope[0],other[0])>min(scope[1],other[1])
-                or any(e.get(k)!=plan.get(k) for k in ("resource","fonds","inventory","locator","period"))):
+                or r.review["archive"](e)!=archive
+                or any(e.get(k)!=plan.get(k) for k in ("resource","period"))):
             continue
         ref = dict(key=key,version=v,event=e["id"])
         if e.get("resource_version")!=plan.get("resource_version"):
@@ -150,14 +151,7 @@ def main(args,r,app):
         events = list(r.review["events"](db))
         rows = [row(db,r,reg,gate,slots,events,target,pid,level)
                 for target in plan["targets"] for pid,level in levels.items()]
-        def scope_key(row):
-            search = row["search"]
-            value = search["range"]
-            folios = r.review["folios"]
-            span = folios(value) or r.review["interval"](value)
-            canonical = ["folio" if folios(value) else "number",span] if span else value
-            return gate.encode(dict(search,range=canonical,variants=sorted(search["variants"])))
-        require(len({scope_key(x) for x in rows})==len(rows))
+        require(len({gate.encode(r.review["plan_key"](x["search"])) for x in rows})==len(rows))
         require(all("change" not in t or t["change"]["person"] in levels for t in plan["targets"]))
         defer = {"blocked","in_progress","already_reviewed"}
         rows.sort(key=lambda x:(x["state"] in defer,-x["priority"]/x["cost"],x["generation"]))

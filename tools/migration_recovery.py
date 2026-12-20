@@ -102,6 +102,8 @@ def main(args, r, app, recheck):
         return compat.inspect(a.skill_root, r, app)
 
     info = compatibility()
+    link = app.load("agent_link",r.ROOT)
+    policy = link.inspect_instructions(r,app)
     report = dict(schema=1, ready=False, local_ready=False, network_authorized=False,
                   coverage_complete=False, kinship_verified=False, destination_state=state,
                   compatibility=info if not a.brief else {"mode": info["mode"], "next_action": info["next_action"]},
@@ -109,6 +111,8 @@ def main(args, r, app, recheck):
 
     def guard():
         recheck()
+        if not policy["conflict"]:
+            link.recheck_instructions(r,app,policy["review_sha256"])
         if (inspect_destination(original, r, app) != (state, identity)
                 or compatibility() != info):
             raise ValueError("destination or skill changed during recovery")
@@ -138,6 +142,8 @@ def main(args, r, app, recheck):
     if info["mode"] not in ("compatible", "standalone"):
         return finish(info["next_action"])
 
+    if policy["conflict"]:
+        return finish("review_instruction_conflicts")
     if not a.brief:
         report["recovery_destination"] = str(target)
     options = ["--json", "--into", str(target)]
@@ -152,7 +158,7 @@ def main(args, r, app, recheck):
     def invoke(extra):
         guard()
         with redirect_stdout(io.StringIO()) as out:
-            code = intake.main(options + extra, r, app, guard)
+            code = intake.main(options + extra, r, app, guard, policy["review_sha256"])
         result = json.loads(out.getvalue())
         # An intake approval alone is never the recovery approval.
         result.pop("append_argv", None)

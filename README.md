@@ -1,109 +1,139 @@
 # Kinship Research Kit
 
-[English](README.en.md) · [Подключить агента](AGENT-SETUP.md) · [Руководство](GUIDE.md)
+[Русский](README.ru.md) · [Connect an agent](AGENT-SETUP.md) · [Guide](GUIDE.en.md)
 
-**Найдите запись в своём архиве, прежде чем тратить время и токены на повторный поиск.** Рекомендуем Kit вместе со скиллом [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research). Скилл помогает выбрать источники и оценить доказательства. Kit ищет в накопленных файлах, сверяет ссылки из GEDCOM и показывает, что ещё предстоит проверить. Для поиска по собственным выпискам скилл необязателен.
+**How often does your AI agent search for a record you already have?**
 
-**Один вход для нового и действующего дела.** После проверки среды агент запускает `project open --json --brief`. Kit проверяет установленный скилл, предлагает план переноса или сверяет действующие реестры. Перед новым поиском `research prepare --claim C1 --json` показывает локальные документы, возражения и прошлые поиски. [Как проверить и закрыть дело](GUIDE.md).
+Kinship Research Kit helps find it before another archive visit. Pair Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research). The skill guides source selection and evidence review. Kit checks your saved material, surfaces earlier searches and helps agents focus on the remaining gaps. You can also search local notes without the skill.
 
-> «Найди подтверждение рождения I1. Сначала проверь мой архив. Если запись спорная, покажи мне страницу. Остальным агентам дай только непросмотренные листы».
+> “What supports this birth date? Show me the page and any conflicting evidence. Reuse the scan if we have it. Let me read the handwriting if you're unsure.”
 
-## Покажите агенту папку. Kit сам выберет способ старта
+**Ten claims in one request in the local 0.1.0-rc.1 build.** In a local trial, one Kit batch took 1.53 s versus 8.99 s for ten separate calls. The response used 2,053 tokens instead of 4,162. [See the comparison](#results-on-real-data).
 
-**Если найдено несколько дел**, команда `start --json --into НОВАЯ_ПАПКА` сравнит реестры и копии, предложит один комплект и покажет границы переноса. Сначала агент проверяет план. После переноса `local-first --with-document --json` найдёт утверждение с локальным файлом по SHA-256, покажет возражения, прежние поиски и запросы на чтение человеком. Совпадение файла само по себе не доказывает родство.
+## What changes in practice
 
-**Если есть GEDCOM**, Kit сохранит дерево без изменений, построит каталог и отдельно соберёт подсказки из документов. По ID человека можно вернуться к строке источника. При наличии поддерживаемой отметки SHA-256 в дереве Kit найдёт идентичный файл даже после переименования.
+| Situation | What Kit does |
+|---|---|
+| An agent is about to repeat a search | Compares archive references. Shows gaps and reviewed ranges from confirmed `cards-v2` events. Similar names alone never establish coverage. |
+| Two agents choose the same pages | Checks numeric ranges for overlaps when reserving work in one store. Preserves conflicting drafts. |
+| Scans were renamed or copied | Matches SHA-256 and distinguishes a file match from a fully checked multi-file citation. |
+| A source path is missing | Looks for leads in text and GEDCOM citations. Leaves ambiguous matches for review. |
+| You correct a surname reading | Identifies affected decisions and keeps their history. The agent brings doubtful scans to a human reader. |
 
-**Если есть только россыпь файлов**, Kit постарается извлечь максимум из текстов и таблиц. Он создаст базу проверки и, если хватит данных, черновик GEDCOM. Чудес ждать не стоит. Однофамильцы останутся разными людьми, спорные даты попадут на проверку, неразборчивые сканы должен прочитать человек.
-
-**Если папка пуста**, агент спросит, где искать материалы. Можно собрать копии из нескольких папок, в том числе локальные выгрузки из облака и GEDCOM из стороннего сервиса. Kit не входит в аккаунты. Уже существующую базу он не переинициализирует. При нескольких деревьях Kit ищет общих людей и собирает совместимые GEDCOM в отдельный сводный черновик.
-
-**Два дерева одной семьи.** Если в одном есть даты, а в другом только имена, фамилии и связи, Kit автоматически сопоставляет семьи по составу и ролям. При однозначном совпадении всей упрощённой версии он оставляет один комплект карточек с датами. Одинаковая нумерация не нужна. Для остальных деревьев Kit отдельно проверяет дубли по UID. В черновике он объединяет только однозначные пары с общим устойчивым ID, совпадающими именем, полной датой рождения и совместимыми семейными связями. Сохраняет ссылки на оба источника и копию до склейки. Спорные пары остаются раздельными.
-
-**Проверили оба старта на одних материалах.** Из 1 348 файлов со случайными именами Kit извлёк 89 упоминаний супружеских пар. Связи с родителями не установил. 20 возможных дат остались на проверке. После добавления только этого GEDCOM в новую копию папки агент нашёл для всех 178 записей людей строку источника в одном из 30 файлов. Это проверка ссылок. Одна семья может встречаться несколько раз. [Как запустить и проверить результат](GUIDE.md).
-
-## Что Kit добавляет к скиллу
-
-У скилла уже есть SQLite, реестры и правила проверки доказательств. Вот что меняется в повседневной работе.
-
-- **До похода в архив** `fact` показывает цитату и доступные копии. Для сопоставления с выводами и возражениями из реестров нужна проверенная привязка человека. В одной базе `cards-v2` агенты с едиными обозначениями источника не могут одновременно занять пересекающиеся числовые диапазоны.
-- **Во время поиска** Kit находит копии по содержимому и сохраняет спорные чтения до ответа человека.
-- **После исправления** Kit показывает, какие выводы зависят от изменённого источника. Если другой агент уже обновил карточку, ваш черновик остаётся на диске для сверки.
-
-**Один поиск — одна запись.** Агент фиксирует результат в Kit один раз. При экспорте скилл получает его в обычном `search-log.csv` вместе с диапазоном и просмотренными страницами. Kit умеет читать проверенный SQLite-снимок скилла и сверять его с делом. Скилл по-прежнему может работать с CSV самостоятельно. [Как согласовать изменения](GUIDE.md).
-
-## Сколько экономит Kit
-
-**393 токена вместо 16 822** в ответе команды при поиске трёх пробелов на 1 000 страниц. Считали текст выдачи в `o200k_base`.
-
-На копии реального архива из 27 000+ файлов десять запросов `catalog find --limit 3` по готовому каталогу заняли **1,483 с одним пакетом** вместо 13,724 с по одному. С параметром `--brief` объём ответа сократился со 100 134 до 8 629 токенов. Более глубокая проверка `fact` дополнительно читает оригиналы, включая кандидатов за пределами первой страницы.
-
-| Задача на учебном деле | Токены со скиллом → с Kit | Время со скиллом → с Kit |
-|---|---:|---:|
-| Найти 30 непросмотренных страниц | 16 822 → 393 | 370 → 459 мс |
-| Найти ссылку на запись о рождении | 1 410 → 181 | 646 → 708 мс |
-| Собрать 10 ссылок на записи о смерти | 11 886 → 1 814 | 502 → 434 мс |
-| Найти 100 ссылок на записи о крещении | 120 523 → 17 924 | 517 → 436 мс |
-
-Сравнивали штатную выдачу скилла 1.80.0 и краткие ответы Kit на подготовленных данных. Для расчёта пробелов нужны подтверждённые записи `cards-v2`. Узкий SQL-запрос или фильтр по строкам иногда быстрее и компактнее. Измеряли время команд и токены ответов, общий счёт за исследование неизвестен. [Методика](examples/research-benchmark.md) · [Пилот с двумя агентами](examples/pilot.md).
+**Record each search once.** Kit exports results to the standard `search-log.csv` and attaches a verified skill SQLite snapshot read-only. The agent reconciles CSV changes and rebuilds the snapshot after edits. [How it works](GUIDE.en.md).
 
 <details>
-<summary>Поиск по 1 000, 10 000 и 50 000 файлов</summary>
+<summary><strong>First run with a GEDCOM, loose documents or multiple cases</strong></summary>
 
-Первые три значения после числа файлов — токены. Далее время одного пакета и серии из пяти запросов на Intel Mac. Прямой поиск читает файлы, Kit проверяет снимок при открытии сеанса.
 
-| Файлы | Целиком | Строки | Kit | Файлы, мс | Kit, мс | 5 обходов, мс | Сеанс, мс |
+Point your agent at a folder. `project open --json` checks skill compatibility, local instructions and case contents. The agent reviews the migration plan and selects a new destination. After interruption, `project recover` helps resume verification or repeat migration separately.
+
+- **With GEDCOM.** Kit catalogs material and connects citations to tree records. Multiple trees can be combined in a separate draft. Ambiguous pairs remain distinct.
+- **Loose files only.** Kit extracts mentions, suggests links and builds a GEDCOM draft when enough information survives. Missing generations and unclear handwriting need human attention.
+- **Multiple cases or an empty folder.** The agent shows the selected scope or asks where to find materials. Local cloud exports work too. Installing optional skills requires consent.
+
+In a shuffled copy of a real case, Kit preserved **all 76 randomly named files**. Of 89 entries, 17 matched local bytes. Two multi-file references remained incomplete. Text or tree evidence suggested leads for 48 of the 74 entries awaiting review. A lead does not establish kinship.
+
+</details>
+
+## Results on real data
+
+First ten claims in one case, 69 local documents. We counted supporting and opposing references and SHA-256 matches. Median of three runs on an Intel Mac, output tokens in `o200k_base`.
+
+| Method | Time | Output tokens |
+|---|---:|---:|
+| Script reading skill CSVs, checking hashes and returning rows | 0.038 s | 6,501 |
+| Kit, ten separate summaries | 8.99 s | 4,162 |
+| **Kit, one batch summary** | **1.53 s** | **2,053** |
+
+A focused CSV lookup was faster. Kit also verifies the store and reports gaps and prior searches. The summary was 68% shorter than the full rows. Filtering CSV output can also save tokens. We did not measure whole-session usage or billing.
+
+<details>
+<summary>What the other checks on this copy showed</summary>
+
+- Two independent agents found 11 supporting references and no opposing ones. One of the 11 had a matching file but an incomplete set. Commands took about 1.7 s with the skill and about 23 s with Kit including startup checks. This was one pair of runs. Neither used the network.
+- On the full project copy of 46,792 files, we looked up five IDs in 572 current and 1,708 archived text files. All 52 hits matched by file, line number and text. One Python scan including the ZIP took 0.93 s. A Kit full-text batch with verification took 5.74 s and five queries in one session took 7.28 s. Medians of three runs under concurrent load. Direct scanning won for simple line retrieval.
+- The batch summary combines file checks, gaps and search history for multiple claims. Returning full matching lines can take more tokens than a direct filter.
+
+</details>
+
+<details>
+<summary>Earlier trials on training data with skill 1.80.0</summary>
+
+| Fictional case | Tokens, skill → with Kit | Time, skill → with Kit |
+|---|---:|---:|
+| Locate 30 unread pages | 16,822 → 393 | 370 → 459 ms |
+| Find one birth citation | 1,410 → 181 | 646 → 708 ms |
+| Collect 10 death citations | 11,886 → 1,814 | 502 → 434 ms |
+| Find 100 christening citations | 120,523 → 17,924 | 517 → 436 ms |
+
+We compared standard skill 1.80.0 output with brief Kit responses on prepared data. Gap calculation needs confirmed `cards-v2` events. A narrow SQL query or line filter can be faster and smaller. Measurements cover command time and response tokens. Total research costs remain unknown. [Method](examples/research-benchmark.md) · [Two-agent pilot](examples/pilot.md).
+
+</details>
+
+<details>
+<summary>Search across 1,000, 10,000 and 50,000 files</summary>
+
+The first three measurements are tokens. The rest time one batch and five queries on an Intel Mac. Direct scans read files each time. Kit verifies the snapshot at session startup.
+
+| Files | Full text | Lines | Kit | Files, ms | Kit, ms | 5 scans, ms | Session, ms |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 972 | 236 | 435 | 1173 | 486 |
-| 10000 | 5071 | 717 | 984 | 781 | 1169 | 3754 | 1345 |
-| 50000 | 5071 | 717 | 984 | 9259 | 5307 | 22330 | 5771 |
+| 1000 | 4951 | 711 | 972 | 381 | 768 | 2016 | 948 |
+| 10000 | 5071 | 717 | 984 | 909 | 1274 | 5365 | 1702 |
+| 50000 | 5071 | 717 | 984 | 3806 | 4553 | 17343 | 5238 |
 
 <!-- KRK benchmark 0.1.0-rc.1 -->
 
-На 50 000 файлов пять запросов в одном сеансе заняли 5,77 с против 22,33 с при пяти обходах. Для одного пакета на 1 000 и 10 000 файлов прямой поиск оказался быстрее. На 50 000 результат одного обхода колебался от 8,04 до 10,48 с. Это два замера на одной машине, преимущество на другом диске может измениться.
+On 50,000 files, five questions in one Kit session took 5.24 s versus 17.34 s for five direct scans. Two runs per mode on one Intel Mac under concurrent load. A single scan, a batch and a session answer different needs. [Benchmark report](examples/benchmark.json).
 
 </details>
 
-## Что спросить у агента
+## Questions to ask your agent
 
-В примерах `krk` запускает Kit для уже проверенного дела. `CAT` и `HASH` — путь к каталогу и его SHA-256. В последнем столбце показаны фрагменты разных учебных ответов.
+Here `krk` runs Kit for a verified case. `CAT` and `HASH` stand for the catalog path and its SHA-256. The last column shows excerpts from separate fictional examples.
 
-| Задача | Короткая команда | Пример ответа |
+| Question | Short command | Example response |
 |---|---|---|
-| Совпадают ли реестры с базой? | `krk sync-registers --json` | `"next_action":"case_audit"` |
-| Где подтверждение рождения? | `krk fact CAT HASH I1 BIRT --json` | `"locator":"Book 1 p25"` |
-| Какие страницы пропущены? | `krk store check-search --brief --json < plan.json` | `"gaps":[[21,25]]` |
-| Дело уже проверяют? | `krk store dispatch PLAN SHA --json` | `"decision":"in_progress"` |
-| С чего начать по ветке? | `krk branch PLAN SHA --json` | `"state":"review_new_copy"` |
-| Этот скан уже есть под другим именем? | `krk duplicates CAT HASH FILE SHA --json` | `"verified_count":2` |
-| Что должен прочитать человек? | `krk scan-review queue --json` | `"status":"unclear"` |
-| Кого могли перепутать? | `krk identity queue CAT HASH --json` | `"ambiguous":true` |
-| Что противоречит выводу? | `krk store claim C1 --brief --json` | `"against":["A3"]` |
-| Что перепроверить после правки? | `krk decisions queue --json` | `"state":"recheck"` |
-| Что изменил другой агент? | `krk draft inspect FILE SHA --json` | `"conflicting_fields":["summary"]` |
+| Which claims have local files? | `krk research prepare --claim C1 --also C2 --brief --json` | `"details_omitted":true` |
+| Where can I find a missing link? | `krk project relink --investigate --json` | `"suggestions_only":true` |
+| Do the registers agree? | `krk sync-registers --json` | `"next_action":"case_audit"` |
+| Where is the birth citation? | `krk fact CAT HASH I1 BIRT --json` | `"locator":"Book 1 p25"` |
+| Which pages remain? | `krk store check-search --brief --json < plan.json` | `"gaps":[[21,25]]` |
+| Is the volume already assigned? | `krk store dispatch PLAN SHA --json` | `"decision":"in_progress"` |
+| Where should this branch start? | `krk branch PLAN SHA --json` | `"state":"review_new_copy"` |
+| Is this scan saved under another name? | `krk duplicates CAT HASH FILE SHA --json` | `"verified_count":2` |
+| Which scans need human eyes? | `krk scan-review queue --json` | `"status":"unclear"` |
+| Whose names could be confused? | `krk identity queue CAT HASH --json` | `"ambiguous":true` |
+| Which source contradicts the claim? | `krk store claim C1 --brief --json` | `"against":["A3"]` |
+| What needs a new review? | `krk decisions queue --json` | `"state":"recheck"` |
+| What did the other agent change? | `krk draft inspect FILE SHA --json` | `"conflicting_fields":["summary"]` |
 
-При спорном почерке или написании агент обязан показать оригинал человеку. После `scan-review flag` Kit блокирует отрицательный итог до разрешения вопроса. Факт родства всегда требует проверки.
+When handwriting or spelling is uncertain the agent must show the original to a human. After `scan-review flag`, Kit blocks a negative result until the issue is resolved. Always verify kinship independently.
 
 <details>
-<summary>Ещё 7 команд с примерами</summary>
+<summary>More commands and responses</summary>
 
-| Задача | Команда | Пример ответа |
+| Task | Command | Example response |
 |---|---|---|
-| Сохранить полученный файл | `krk catalog capture FILE RECEIPT SHA --json` | `"state":"saved"` |
-| Сверить ссылки пяти реестров | `krk case audit --json` | `"references_valid":true` |
-| Повторно использовать OCR печати | `krk index ocr frames.tsv 1 1` | `"reused":true` |
-| Посмотреть изменения GEDCOM | `krk identity diff CAT HASH I1 P1 BIRT RECEIPT --json` | `"tree_written":false` |
-| Проверить место для копии | `krk materials inspect LIST NEW --json` | `"space_available":true` |
-| Увидеть правку источника | `krk store impact --since 7 --json` | `"kind":"document"` |
-| Подключить локальный MCP | `krk mcp --stdio` | `tools/list → claim, person` |
+| Keep a downloaded scan | `krk catalog capture FILE RECEIPT SHA --json` | `"state":"saved"` |
+| Check five-register references | `krk case audit --json` | `"references_valid":true` |
+| Reuse OCR for print | `krk index ocr frames.tsv 1 1` | `"reused":true` |
+| Preview a GEDCOM edit | `krk identity diff CAT HASH I1 P1 BIRT RECEIPT --json` | `"tree_written":false` |
+| Check space for a package | `krk materials inspect LIST NEW --json` | `"space_available":true` |
+| Inspect a source correction | `krk store impact --since 7 --json` | `"kind":"document"` |
+| Connect local MCP | `krk mcp --stdio` | `tools/list → claim, person` |
 
 </details>
 
 
-## Как начать
+## Before a search
 
-Дайте агенту [инструкцию](AGENT-SETUP.md) и попросите выполнить [пример на вымышленных данных](GUIDE.md). Для работы с утверждениями нужен импорт одного дела со всеми пятью реестрами. Для первой описи используйте `onboard --json`, для старой базы — `case readiness --discover --json`. Для проверенного профиля в POSIX из каталога Kit задайте функцию `krk() { python3 -IB -X utf8 toolkit.py --profile "$PROFILE" "$@"; }`.
+Ask your agent to follow [setup](AGENT-SETUP.md) and try the [fictional case](GUIDE.en.md). With a verified profile, define `krk() { python3 -IB -X utf8 toolkit.py --profile "$PROFILE" "$@"; }` in a POSIX shell in the Kit directory. Follow the [planning and human review procedure](GUIDE.en.md) before assignment. Claim review requires one imported case with all five registers. Use `onboard --json` for the first inventory and `case readiness --discover --json` for a legacy store.
 
-Заранее известные варианты ищите вместе через `krk store search Иванов --also Иваков`. Для уточнений есть `krk store search-session`, для одного вопроса — `krk store search Иванов`.
+### Interactive search
 
-Kit работает локально. Он не загружает документы из сети и не меняет дерево. Windows экспериментальна. [Безопасность](SECURITY.md) · [MIT](LICENSE)
+Batch known variants with `krk store search Ivanov --also Ivakov`. Use `krk store search-session` for follow-up questions and `krk store search Ivanov` for a single query.
+
+### Check a stored revision
+
+Run `krk store status --live`. Review differences privately with the writer using [the manifest procedure](GUIDE.en.md). Kit runs offline and leaves your tree untouched. Windows is experimental. [Security](SECURITY.md) · [MIT](LICENSE)

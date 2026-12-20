@@ -39,7 +39,7 @@ def groups_from_scan(r,scan):
     return groups
 
 
-def main(args, r, app, recheck):
+def main(args, r, app, recheck, policy_sha256=None):
     parser = argparse.ArgumentParser(prog="sync-registers", allow_abbrev=False)
     parser.add_argument("--json", action="store_true", required=True)
     parser.add_argument("--group")
@@ -137,6 +137,8 @@ def main(args, r, app, recheck):
         identity = app.load("onboard", root).source_id(r)
 
     pin = r.sha(json.dumps([identity, report], sort_keys=True).encode())
+    if policy_sha256 is not None:
+        pin = r.sha(json.dumps([pin,policy_sha256]).encode())
     report["plan_sha256"] = pin
     if opt.apply is None:
         return finish("review_then_apply", 0)

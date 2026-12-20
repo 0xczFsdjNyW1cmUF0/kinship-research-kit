@@ -71,6 +71,7 @@ def report(a,r,app,db,hashes):
     def lookup(aid):
         row = snapshot.rows["artifacts"][aid]["fields"]
         info = documents(row,hashes,by_digest)
+        info["identical_file_count"] = info["match_count"]
         state,files = links.resolve(row,paths,hashes)
         if state in {"digest_review","partial","ambiguous"} and info["hash_state"]!="invalid":
             info.update(hash_state="conflict",example_match=None,match_count=0,conflicts=sorted(set(info["conflicts"]+files)))
@@ -136,6 +137,8 @@ def report(a,r,app,db,hashes):
     end = a.offset+a.limit
     matched = {side:sum(item["hash_state"]=="match" for item in sections[side])
                for side in ("support","against")}
+    base["byte_matches"] = {side:sum(item["identical_file_count"]>0 for item in sections[side])
+                            for side in ("support","against")}
     if getattr(a,"bind_inventory",False):
         base["page_digests"] = [
             r.sha(json.dumps({key:rows[i:i+a.limit] for key,rows in sections.items()},sort_keys=True).encode())
@@ -179,6 +182,16 @@ def run(a,r,app):
                     raise ValueError("inventory and verified store disagree")
                 if key not in retired and key not in r.REGISTERS:
                     hashes[key] = digest
+            if getattr(a,"claims",None):
+                results = []
+                for key in a.claims:
+                    item = report(argparse.Namespace(claim=key,limit=a.limit,offset=0),r,app,db,hashes)
+                    item.update(redacted=catalog["redacted"],foreign_cases=catalog["foreign_cases"])
+                    results.append(brief(item))
+                if inventory_snapshot(r,app)!=catalog:
+                    raise ValueError("inventory changed during batch")
+                app.recheck()
+                return results
             result = report(a,r,app,db,hashes)
             if getattr(a,"bind_inventory",False):
                 result["inventory_sha256"] = r.sha(json.dumps(catalog,sort_keys=True).encode())
@@ -191,7 +204,7 @@ def run(a,r,app):
 def brief(result):
     """Fixed keys, counts and machine states. No identifiers or record text."""
     return {key:result[key] for key in ("schema","revision","state","authorized","kinship_verified",
-            "coverage_complete","inventory_count","counts","gaps","next_step","hash_matches",
+            "coverage_complete","inventory_count","counts","gaps","next_step","hash_matches","byte_matches",
             "redacted","foreign_cases","declared_support_groups","independence_verified") if key in result}
 
 

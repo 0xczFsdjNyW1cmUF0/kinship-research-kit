@@ -282,6 +282,79 @@ class Review(unittest.TestCase):
         self.assertEqual(self.check(2,query="token=hidden")["decision"],"invalid")
         self.assertNotIn("hidden",self.stderr)
 
+    def test_resource_alias_is_a_lead_not_coverage(self):
+        scope = dict(fonds="1",inventory="2",filters="birth",resource_version="v1")
+        self.event.update(scope,locator="д. 3")
+        self.write(self.card)
+        same = dict(scope,fonds="Фонд № 1",inventory="Оп. 2",locator="ф.1 оп.2 д.3")
+        result = self.check(10, **same)
+        self.assertEqual(result["ranges"]["reviewed"],[[1,20]])
+        self.assertEqual(len(result["matches"]),1)
+        for changes in (dict(resource="Sample"),dict(locator="дело 03"),dict(locator="Д3"),
+                        dict(range="1r-20v"),dict(range="¹-20")):
+            result = self.check(11, **dict(same,**changes))
+            self.assertEqual(result["decision"],"candidate")
+            if "range" in changes:
+                self.assertIsNone(result["ranges"])
+            else:
+                self.assertEqual(result["ranges"]["reviewed"],[])
+            self.assertFalse(result["authorized"])
+
+    def test_legacy_reservation_cannot_disprove_overlap(self):
+        import dispatch
+        previous = dict(area="old",span=[10,20])
+        areas = dict(area="current",archive_area="canonical",alias_areas=["one"])
+        self.assertTrue(dispatch.overlaps(previous,areas,(20,25)))
+        self.assertTrue(dispatch.overlaps(previous,areas,None))
+        self.assertFalse(dispatch.overlaps(previous,areas,(21,25)))
+
+    def test_resource_alias_restrictions_survive_renaming(self):
+        self.event.update(result="blocked",coverage="none",reviewed=None)
+        resource = self.card["resources"][0]
+        resource["aliases"] = ["backup1"]
+        revision = int(self.write(self.card).split()[1])
+        resource["aliases"] = ["backup2"]
+        # Rewriting a published definition is forbidden. Model a later resource
+        # declaration with the old alias and a separate key.
+        self.write(dict(self.card,base=revision),1)
+        self.assertIn("resource_conflict",self.stderr)
+        self.write(dict(self.card,id="renamed",status="superseded",
+                        resources=[dict(resource,key="backup2",name="Other title",aliases=["backup1"])],
+                        searches=[dict(self.event,id="historical",resource="backup2")]))
+        for name in ("backup1","BACKUP2","Архив.demo"):
+            result = self.check(11,resource=name,query="Another query",people=["P2"])
+            self.assertEqual(result["decision"],"unavailable")
+            self.assertEqual(result["restrictions"][0]["result"],"blocked")
+            self.assertIsNone(result["ranges"])
+        other = dict(self.event,id="alternate",resource="copy",query="Another query",
+                     result="not_found",coverage="complete",reviewed="1-20")
+        self.write(dict(self.card,id="new-card",searches=[other],resources=[
+            dict(resource,key="copy",name="Other",aliases=["backup1"])]),1)
+        self.assertIn("resource_unavailable",self.stderr)
+
+    def test_alias_reservation_and_late_unread(self):
+        plan = self.dispatch_plan()
+        self.write(dict(self.card,id="declaration",searches=[
+            dict(self.event,id="early",range="90",reviewed="90")]))
+        args = self.dispatch_args(plan)
+        report = json.loads(self.cli(*args))
+        slot = json.loads(self.cli(*args,"--reserve","writer","--review",report["review_sha256"],
+                                   "--reason","Read original scans"))
+        self.event.update(plan["search"],operator="writer")
+        plan["tree"]["event"] = "DEAT"
+        plan["search"].update(resource="Sample",query="Another query")
+        alternate = self.dispatch_args(plan)
+        self.assertEqual(json.loads(self.cli(*alternate))["decision"],"in_progress")
+        key,version = self.write(self.card).split()
+        self.write(dict(self.card,id="unread",resources=[
+            dict(self.card["resources"][0],key="Sample",name="Other",aliases=[])],searches=[
+            dict(self.event,id="late",resource="Sample",query="Different",result="unread",
+                 coverage="none",reviewed=None)]))
+        self.assertEqual(json.loads(self.cli(*alternate))["decision"],"blocked")
+        self.cli("store","finish",slot["key"],"--author","writer","--version",str(slot["revision"]),
+                 "--result",key,version,rc=1)
+        self.assertIn("resource unavailable",self.stderr)
+
     def test_history_and_candidates(self):
         legacy = json.loads((test_cards.CODE/"examples/card.json").read_bytes())
         version = int(self.write(dict(legacy,summary="One")).split()[1])

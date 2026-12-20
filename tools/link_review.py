@@ -53,6 +53,9 @@ def review(r,app,catalog,files,rows,resolved,offset,limit,artifact,cursor):
             break
     stats["indexed_windows"] = 50000-remaining
     hashes = catalog["documents"]
+    links = app.load("relink",r.ROOT)
+    paths = links.aliases(hashes)
+    outcomes = defaultdict(int)
     totals = dict(queued=0,with_documents=0,with_people=0,with_citations=0,
                   conflicts=0,manual_scan_review=0,without_candidates=0)
     results = []
@@ -66,8 +69,10 @@ def review(r,app,catalog,files,rows,resolved,offset,limit,artifact,cursor):
         aid = row["artifact_id"].strip()
         if artifact and aid!=artifact:
             continue
-        if not artifact and aid not in resolved and state in ("exact","relocated","by_hash"):
-            continue
+        if aid not in resolved and state in ("exact","relocated","by_hash"):
+            outcomes["verified_file"] += 1
+            if not artifact:
+                continue
         index = totals["queued"]
         totals["queued"] += 1
         subjects = r.review["split_ids"](row,"person_ids")
@@ -124,6 +129,29 @@ def review(r,app,catalog,files,rows,resolved,offset,limit,artifact,cursor):
         totals["conflicts"] += conflict
         manual = aid in resolved
         totals["manual_scan_review"] += manual
+        reference,locations = links.resolve(row,paths,hashes)
+        digest = row.get("sha256","").strip().lower()
+        copies = len(paths.get(("digest",digest),())) if digest else 0
+        if manual:
+            outcome = "human_scan_review"
+        elif conflict:
+            outcome = "digest_conflict"
+        elif state in ("exact","relocated","by_hash"):
+            outcome = "verified_file"
+        elif copies>1:
+            outcome = "identical_copies"
+        elif reference in ("partial","ambiguous") or state=="ambiguous":
+            outcome = "check_composite_or_ambiguous_link"
+        elif docs or trees or locations or state=="hints_only":
+            outcome = "review_candidates"
+        elif reference=="external" and re.match(r"(?i)^https?://",row.get("source_url_or_path","").strip()):
+            outcome = "external_reference"
+        elif reference=="missing":
+            outcome = "not_found_in_scope"
+        else:
+            outcome = "review_locator"
+        if outcome!="verified_file":
+            outcomes[outcome] += 1
         if not offset<=index<offset+limit:
             continue
         r.events["text"](aid,r.UNSAFE_CARD)
@@ -131,12 +159,20 @@ def review(r,app,catalog,files,rows,resolved,offset,limit,artifact,cursor):
         step = ("human_scan_review" if manual else "check_digest_and_original" if conflict else
                 "compare_original_and_citation" if docs else "review_tree_sources" if trees else
                 "review_locator_and_missing_materials")
+        if not manual and not conflict:
+            step = {"identical_copies":"compare_copy_provenance",
+                    "verified_file":"verify_original_and_locator",
+                    "check_composite_or_ambiguous_link":"review_all_components",
+                    "not_found_in_scope":"check_other_local_collections",
+                    "external_reference":"check_local_export_before_external_access"}.get(outcome,step)
         results.append(dict(artifact_id=aid,line=line,state=state,next_action=step,
+             outcome=outcome,reference_state=reference,identical_files=copies,
+             candidate_digest_mismatches=sum(x[2]["digest_matches"] is False for x in docs),
              documents=[d[2] for d in docs[cursor:cursor+3]],people=[t[2] for t in trees[cursor:cursor+3]],
              document_candidates=len(docs),person_candidates=len(trees),
              incomplete=more is not None,next_candidate_offset=more,human_review_required=True))
     if artifact and not totals["queued"]:
         raise ValueError("unknown artifact")
-    return dict(inventory=stats,summary=totals,items=results,
+    return dict(inventory=stats,summary=totals,outcomes=dict(outcomes),items=results,
                 next_offset=offset+limit if limit and offset+limit<totals["queued"] else None,
                 suggestions_only=True,links_modified=False)

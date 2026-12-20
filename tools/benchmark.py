@@ -285,7 +285,7 @@ def main():
         if report["version"] != info["kit_version"] or report["code_sha256"] != benchmark_code():
             raise ValueError("rerun the release benchmark on this code")
         rows = release_rows(report["results"], report["version"])
-        for name in ("README.md", "README.en.md"):
+        for name in ("README.md", "README.ru.md"):
             if rows not in (KIT.parent/name).read_text(encoding="utf-8"):
                 raise ValueError("refresh benchmark rows in " + name)
         return

@@ -203,7 +203,7 @@ def brief(report,local):
     return result
 
 
-def main(args,r,app,recheck):
+def main(args,r,app,recheck,policy_sha256=None):
     parser = argparse.ArgumentParser(prog="start",allow_abbrev=False,
         description="Preview one case. Use --into NEW to isolate a copy even from an existing workspace.")
     parser.add_argument("--json",action="store_true",required=True)
@@ -221,6 +221,16 @@ def main(args,r,app,recheck):
         recheck()
         report.update(next_action=action,next_argv=argv)
         output = brief(report,app.load("local_first",r.ROOT)) if a.brief else report
+        if action=="review_then_apply":
+            output["before_apply"] = "capture_private_json_even_on_exit_2_keep_receipt_sha256_separately"
+        state = report.get("migration",{})
+        if state.get("destination_created") and state.get("receipt_sha256"):
+            output.update(receipt_sha256=state["receipt_sha256"],destination_created=True,
+                          preserve_original_and_destination=True,
+                          receipt_action="save_pin_separately_then_project_resume_from_source")
+            if code==2:
+                output["exit_reason"] = ("migrated_local_review_pending" if report["local_ready"]
+                                         else "destination_created_verification_pending")
         print(json.dumps(output,sort_keys=True))
         return code
     recheck()
@@ -265,6 +275,8 @@ def main(args,r,app,recheck):
     if not a.into:
         return finish("choose_new_destination",["start","--json","--into","NEW_DIRECTORY"]+public_options,0)
     pin = r.sha(onboard.encode([str(a.into),selection,a.group,a.tree,preview["plan_sha256"]]))
+    if policy_sha256 is not None:
+        pin = r.sha(json.dumps([pin,policy_sha256]).encode())
     report["plan_sha256"] = pin
     if a.apply is None:
         argv = ["start","--json","--into",str(a.into),"--apply",pin]

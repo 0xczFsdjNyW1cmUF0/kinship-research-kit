@@ -53,6 +53,8 @@ def options(action,args,app):
         p.add_argument("--claim",required=True)
         if action=="prepare":
             p.add_argument("--page",type=int,default=1)
+            p.add_argument("--plan-stdin",action="store_true")
+            p.add_argument("--also",action="append",default=[])
         if action=="record":
             p.add_argument("--seen",action="append",default=[])
             p.add_argument("--author",required=True)
@@ -81,17 +83,51 @@ def refresh_index(r,app):
     return app.load("onboard_check",r.ROOT).index_status(r,app)["verified"]
 
 
-def research(a,action,r,app,check,report,finish):
+def review_plan(r,claim,revision,brief):
+    raw = sys.stdin.read(2**20+1)
+    if len(raw)>2**20:
+        raise ValueError("plan too large")
+    plan = json.loads(raw,object_pairs_hook=r.unique_object)
+    with closing(r.connect(r.DB)) as db:
+        db.execute("begin")
+        if r.revision(db)!=revision:
+            raise ValueError("changed plan revision")
+        reg = r.review["registers"](db,r.boundary,r.REGISTERS)
+        row, = [v for _,_,_,v in reg["claims"] if v["claim_id"].strip()==claim]
+        ids,result = r.review["check"](db,plan,r.events,r.UNSAFE_CARD,reg)
+        if not ids or not ids<=set(r.review["split_ids"](row,"subject_person_ids")):
+            raise ValueError("review search subjects")
+        coverage = None if result["restrictions"] else r.review["numeric_coverage"](db,plan)
+    if brief:
+        result = dict(decision=result["decision"],matches=len(result["matches"]),
+            restrictions=len(result["restrictions"]),register_candidates=len(result["register_candidates"]),
+            unassigned_candidates=len(result["unassigned_candidates"]))
+        if coverage is not None:
+            coverage = {key:len(value) for key,value in coverage.items()}
+    result.update(numeric_coverage=coverage,access_checked=False,network_authorized=False)
+    return plan,result
+
+
+def research(a,action,r,app,check,report,finish,policy_sha256):
     local = app.load("local_first",r.ROOT)
     scoped = SimpleNamespace(load=app.load,recheck=check,check_folder=app.check_folder)
     page = getattr(a,"page",1)
     if page<1:
         raise ValueError("invalid review page")
+    if getattr(a,"also",None):
+        claims = [a.claim,*a.also]
+        if len(claims)>32 or len(set(claims))!=len(claims) or page!=1 or a.plan_stdin or not a.brief:
+            raise ValueError("use --brief and up to 32 distinct claims without a search plan")
+        batch = local.run(SimpleNamespace(claims=claims,limit=5,offset=0),r,scoped)
+        report.update(batch=batch,revision=batch[0]["revision"],details_omitted=True)
+        if any("human_scan_review" in row["gaps"] for row in batch):
+            return finish("human_scan_review",2)
+        return finish("review_individual_claims",0)
     probe = local.run(SimpleNamespace(claim=a.claim,limit=5,offset=5*(page-1),bind_inventory=True),r,scoped)
     page_digests = probe.pop("page_digests")
     revision = probe["revision"]
     report.update(revision=revision,local_evidence=local.brief(probe) if a.brief else probe)
-    binding = [r.workspace_id(),revision,a.claim,probe["inventory_sha256"],probe["evidence_sha256"],report["compatibility"]]
+    binding = [r.workspace_id(),revision,a.claim,probe["inventory_sha256"],probe["evidence_sha256"],report["compatibility"],policy_sha256]
     review = r.sha(json.dumps(binding,sort_keys=True).encode())
     pages = max(1,(max(probe["counts"].values())+4)//5)
     if page>pages:
@@ -100,6 +136,18 @@ def research(a,action,r,app,check,report,finish):
         return r.sha(json.dumps([review,number,page_digests[number-1]]).encode())
     report.update(pages=pages,page=page)
     if action=="prepare":
+        if a.plan_stdin:
+            proposed,plan = review_plan(r,a.claim,revision,a.brief)
+            review = r.sha(json.dumps(binding+[proposed],sort_keys=True).encode())
+            report["repeat_check"] = plan
+            if plan["restrictions"] or plan["decision"]=="unavailable":
+                return finish("review_restrictions",2)
+            if "human_scan_review" in probe["gaps"]:
+                return finish("human_scan_review",2)
+            if plan["decision"]!="new" or (plan["numeric_coverage"] or {}).get("reviewed"):
+                if not a.brief:
+                    report.update(review_sha256=review,page_sha256=receipt(page),repeat_reason_required=True)
+                return finish("review_possible_repeat",2)
         if not a.brief:
             report.update(review_sha256=review,page_sha256=receipt(page))
         if "human_scan_review" in probe["gaps"]:
@@ -107,9 +155,6 @@ def research(a,action,r,app,check,report,finish):
         if a.brief:
             return finish("review_full_page",0)
         return finish("review_all_pages" if pages>1 else probe["next_step"],0)
-    if a.review!=review or (pages>1 or a.seen) and (
-            len(a.seen)!=pages or set(a.seen)!={receipt(n) for n in range(1,pages+1)}):
-        return finish("repeat_local_review",2)
     if "human_scan_review" in probe["gaps"]:
         return finish("human_scan_review",2)
     raw = sys.stdin.read(2**20+1)
@@ -119,6 +164,12 @@ def research(a,action,r,app,check,report,finish):
     card = request["card"]
     r.validate_payload(card,True)
     event, = card["searches"]
+    plan = {key:event[key] for key in r.review["PLAN"].union(r.review["SCOPE"]) if key in event}
+    if a.review!=review:
+        review = r.sha(json.dumps(binding+[plan],sort_keys=True).encode())
+    if a.review!=review or (pages>1 or a.seen) and (
+            len(a.seen)!=pages or set(a.seen)!={receipt(n) for n in range(1,pages+1)}):
+        return finish("repeat_local_review",2)
     with closing(r.connect(r.DB)) as db:
         db.execute("begin")
         if r.revision(db)!=revision:
@@ -128,11 +179,11 @@ def research(a,action,r,app,check,report,finish):
         subjects = set(r.review["split_ids"](claim,"subject_person_ids"))
         if not event["people"] or not set(event["people"])<=subjects:
             return finish("review_search_subjects",2)
-        plan = {key:event[key] for key in r.review["PLAN"].union(r.review["SCOPE"]) if key in event}
         _,history = r.review["check"](db,plan,r.events,r.UNSAFE_CARD,reg)
         if history["restrictions"] or history["decision"]=="unavailable":
             return finish("review_restrictions",2)
-        if history["decision"] in ("repeat_found","repeat_not_found","overlap") and not event.get("repeat_reason"):
+        covered = r.review["numeric_coverage"](db,plan)
+        if (history["decision"]!="new" or (covered or {}).get("reviewed")) and not event.get("repeat_reason"):
             return finish("justify_repeat",2)
     check()
     def revalidate():
@@ -156,8 +207,12 @@ def lifecycle(action,args,r,app,recheck):
         report["next_action"] = step
         print(json.dumps(report,sort_keys=True))
         return code
+    def recheck_policy():
+        if action in ("record","prepare","close") or action=="open" and (a.apply or a.catalog):
+            app.load("agent_link",r.ROOT).recheck_instructions(r,app,policy["review_sha256"])
     def check():
         recheck()
+        recheck_policy()
         if info!=compat.inspect(a.skill_root,r,app):
             raise ValueError("skill changed during operation")
         if r.read(app.MARK,exact=True)!=app.manifest(r):
@@ -173,7 +228,15 @@ def lifecycle(action,args,r,app,recheck):
         return finish(state["next_action"],0 if state["ready"] else 2)
     if info["mode"] in ("disabled","review"):
         return finish(info["next_action"],2)
+    policy = app.load("agent_link",r.ROOT).inspect_instructions(r,app)
+    if action!="open" and policy["conflict"]:
+        report["instruction_conflicts"] = policy["conflicts"]
+        return finish("review_instruction_conflicts",2)
     if action=="open":
+        report["instruction_review"] = policy if not a.brief else {
+            k:policy[k] for k in ("managed","conflict","conflicts","launcher_present","next_action","update_available")}
+        if policy["conflict"] and (a.apply or a.catalog):
+            return finish("review_instruction_conflicts",2)
         report["optional_skills_argv"] = ["project","helpers","--json"]
     if action=="open" and (a.into or not os.path.lexists(r.ROOT/app.MARK)):
         if not a.into and (a.apply or a.catalog or a.snapshot or a.snapshot_dir):
@@ -185,22 +248,28 @@ def lifecycle(action,args,r,app,recheck):
                 options_in.extend(["--"+name,str(value)])
         def guard():
             recheck()
+            recheck_policy()
             if info!=compat.inspect(a.skill_root,r,app):
                 raise ValueError("skill changed during migration")
-        code,result = capture(app.load("intake",r.ROOT).main,options_in,r,app,guard)
+        code,result = capture(app.load("intake",r.ROOT).main,options_in,r,app,guard,policy["review_sha256"])
         report.update(result)
         if a.brief:
             report.pop("optional_skills_argv",None)
             report["optional_skills_after_full_preview"] = True
         elif result.get("selected_group") is not None:
             report["optional_skills_argv"].extend(["--group",result["selected_group"]])
+        if policy["conflict"]:
+            report.pop("before_apply",None)
+            report.pop("append_argv",None)
+            report.pop("next_argv",None)
+            return finish("review_instruction_conflicts",2)
         if result["next_action"]=="review_then_apply":
             report.pop("next_argv",None)
             report["append_argv"] = ["--apply",result["plan_sha256"]]
         return finish(result["next_action"],code)
     check()
     if action in ("prepare","record"):
-        return research(a,action,r,app,check,report,finish)
+        return research(a,action,r,app,check,report,finish,policy["review_sha256"])
     sync = app.load("register_sync",r.ROOT)
     scan,existing,groups = sync.discover(r,app)
     report.update(register_sets=len(groups),active_case="registers" in groups)
@@ -210,9 +279,11 @@ def lifecycle(action,args,r,app,recheck):
     sync_args = ["--group","registers","--json"]
     if action=="open" and a.apply:
         sync_args.extend(["--apply",a.apply])
-    code,state = capture(sync.main,sync_args,r,app,check)
+    code,state = capture(sync.main,sync_args,r,app,check,policy["review_sha256"] if action=="open" else None)
     if code or not state["ready"]:
         report["sync"] = {k:state[k] for k in ("next_action","plan_sha256","revision","drift") if k in state}
+        if action=="open" and policy["conflict"]:
+            return finish("review_instruction_conflicts",2)
         if state["plan_sha256"] and not code:
             report["append_argv"] = ["--apply",state["plan_sha256"]]
         return finish(state["next_action"],2)
@@ -263,6 +334,10 @@ def lifecycle(action,args,r,app,recheck):
                 r.case_format["run"](["export",str(a.export)],r,app)
             stable()
             report["export_created"] = True
+        if pending:
+            report["export_steps"] = ["verify_new_export_against_skill_registers" if a.export else
+                                      "export_to_new_directory","review_and_reconcile_csv",
+                                      "rebuild_skill_snapshot","reopen_with_verified_snapshot"]
         report.update(ready=not pending,closed=not pending)
         return finish("reconcile_export" if pending else "closed",2 if pending else 0)
     report["index_verified"] = app.load("onboard_check",r.ROOT).index_status(r,app)["verified"]
@@ -298,8 +373,16 @@ def lifecycle(action,args,r,app,recheck):
     counts = links["counts"]
     report["links"] = counts
     report["migration_receipt_present"] = os.path.lexists(r.ROOT/".krk-migration.json")
+    report.update(snapshot_status="verified" if report.get("snapshot_verified") else "not_selected",
+                  catalog_refreshed=bool(a.catalog),
+                  before_search_argv=["research","prepare","--claim","CLAIM_ID","--json"],
+                  close_argv=["project","close","--json"])
+    if policy["conflict"]:
+        return finish("review_instruction_conflicts",2)
     if pending:
         return finish("reconcile_export",2)
+    if counts["artifacts"]>counts["exact"]:
+        report["review_argv"] = ["project","relink","--investigate","--brief","--json"]
     if counts["conflict"] or counts["invalid_digest"]:
         return finish("review_link_conflicts",2)
     if not report["index_verified"]:
