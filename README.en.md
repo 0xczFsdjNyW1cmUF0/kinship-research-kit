@@ -2,7 +2,9 @@
 
 [Connect an AI agent](AGENT-SETUP.md) · [Русский](README.md) · [Agent contract](AGENTS.md) · [Security](SECURITY.md)
 
-**Pick up your family history research where you left off, even in a new chat or with a different AI agent.** Kinship Research Kit keeps a local history of your work. Your agent can show what was checked, which conclusions changed and where to look next.
+**Kinship Research Kit (KRK) is a local-first toolkit for persistent, verifiable genealogy research with AI agents.**
+
+Use it to keep document versions, check registers and coordinate work across agents. Your research history stays on your computer. Even in a new chat, a different agent can show what was checked, which conclusions changed and where to pick up the search.
 
 Suppose you’re looking for Pyotr Ivanov’s birth record. Last month an agent checked leaves 1–20 of a parish register and found no entry. Today another agent proposes checking leaves 10–30. The skill directs the agent to consult the search log first. If the first search was saved on a Kit card, the agent can see before opening the register that leaves 10–20 overlap and **leaves 21–30 fall outside the earlier search**. If a clearer scan has become available, the agent can revisit the first leaves and record why.
 
