@@ -232,18 +232,28 @@ def unique_object(items):
     if len(result)!=len(items): raise ValueError('duplicate JSON key')
     return result
 
-def check_document_paths(db, additions=()):
+def check_document_paths(db, additions=(), *, check_eligibility=False):
     # Compare components, not string prefixes: a.md and a.md2 are siblings.
     known = {}
+    archived = set()
     paths = (row[0] for row in db.execute(
         "select distinct path from versions where kind='markdown'"))
     for name in itertools.chain(paths, additions):
+        if check_eligibility and not eligible(name):
+            if not historical(name):
+                raise ValueError('unsafe document path')
+            archived.add(name)
         key = canonical(name)
         if known.setdefault(key, name) != name:
             raise ValueError('ambiguous key '+name)
     for key in known:
-        if any(parent.as_posix() in known for parent in Path(key).parents):
-            raise ValueError('document is also a directory '+known[key])
+        # Validated document keys use POSIX separators, including on Windows.
+        parent = key.rpartition("/")[0]
+        while parent:
+            if parent in known:
+                raise ValueError('document is also a directory '+known[key])
+            parent = parent.rpartition("/")[0]
+    return archived
 
 
 def validate_state(db, *, writing=False, history=None):
@@ -262,9 +272,7 @@ def validate_state(db, *, writing=False, history=None):
         raise ValueError("invalid namespace")
     if db.execute("select 1 from baseline b left join versions v on v.id=b.id where b.path is not v.path or v.kind!='markdown' limit 1").fetchone():
         raise ValueError('invalid baseline pointers')
-    for key, in db.execute("select distinct path from versions where kind='markdown'"):
-        if not (eligible(key) or historical(key)): raise ValueError('unsafe document path')
-    check_document_paths(db)
+    archived = check_document_paths(db, check_eligibility=True)
     if 'WORKSPACE' in globals():
         baseline=dict(db.execute('select b.path,v.digest from baseline b join versions v using(id)'))
         if baseline or not writing:
@@ -298,8 +306,7 @@ def validate_state(db, *, writing=False, history=None):
         if (key,branch,kind,previous.get(key,0))!=('@'+obj['id'],obj['branch'],obj['kind'],obj['base']):
             raise ValueError('card metadata or ancestry mismatch')
         previous[key]=vid
-    return set(retired) | {k for k, in db.execute("select distinct path from versions where kind='markdown'")
-                           if not eligible(k) and historical(k)}
+    return set(retired) | archived
 
 @contextmanager
 def archive_reader():
@@ -327,37 +334,51 @@ def archive_reader():
         if fingerprint(os.fstat(stream.fileno()))!=expected or fingerprint(ZIP.lstat())!=expected:
             raise ValueError('archive changed')
 
-def check_rows(db):
-    expected=((vid,num,line) for vid,body in db.execute("select id,body from versions order by id")
-              for num,line in enumerate(body.decode('utf-8-sig','replace').splitlines(),1) if line.strip())
+def check_rows(db, verify_digests=False):
+    # Validate exactly one index row per nonblank source line. A full verify
+    # also hashes these same bytes without fetching every document twice.
+    columns = "id,body,digest,path" if verify_digests else "id,body"
     actual=db.execute("select vid,num,body from lines order by rowid")
-    if any(a!=b or type(b[0]) is not int or type(b[1]) is not int
-           for a,b in itertools.zip_longest(expected,actual)):
+    count = 0
+    for row in db.execute("select "+columns+" from versions order by id"):
+        vid,body = row[:2]
+        if verify_digests and sha(body) != row[2]:
+            raise ValueError(row[3])
+        count += 1
+        for num,line in enumerate(body.decode('utf-8-sig','replace').splitlines(),1):
+            if not line.strip():
+                continue
+            hit = next(actual,None)
+            if hit != (vid,num,line) or type(hit[0]) is not int or type(hit[1]) is not int:
+                raise ValueError("FTS content mismatch")
+    if next(actual,None) is not None:
         raise ValueError("FTS content mismatch")
+    return count
 
 def native_fts(db):
     db.execute("insert into lines(lines) values('integrity-check')")
 
-def check_fts(db,writing=False):
+def check_fts(db,writing=False,*,verify_digests=False):
     if writing:
         # Keep both checks on the active transaction before commit.
-        check_rows(db)
+        count = check_rows(db,verify_digests)
         native_fts(db)
-        return
+        return count
     if not db.in_transaction:
         raise ValueError('FTS requires a read snapshot')
     # Only the scratch database changes threads. Its owner waits before closing it.
     with closing(sqlite3.connect(':memory:',check_same_thread=False)) as scratch:
         db.backup(scratch)
         if not sqlite3.threadsafety:
-            check_rows(db)
+            count = check_rows(db,verify_digests)
             native_fts(scratch)
-            return
+            return count
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=1) as pool:
             checked=pool.submit(native_fts,scratch)
-            check_rows(db)
+            count = check_rows(db,verify_digests)
             checked.result()
+            return count
 
 ROLES = {f".zcode/agents/{name}.md" for name in
          ("researcher", "maintenance", "lib-reader", "handwriting")}
@@ -409,7 +430,7 @@ def check_inert_paths(files, retired, archived):
 
 def verify_snapshot(db,live):
     retired=validate_state(db)
-    check_fts(db)
+    count=check_fts(db,verify_digests=True)
     if db.execute('pragma integrity_check').fetchall()!=[('ok',)] or db.execute('pragma foreign_key_check').fetchall():
         raise ValueError('SQLite integrity')
     archive=dict(db.execute('select b.path,v.digest from baseline b join versions v using(id)'))
@@ -418,10 +439,6 @@ def verify_snapshot(db,live):
             raise ValueError('archive paths')
         for k,h in archive.items():
             if sha(z.read(k))!=h: raise ValueError('archive '+k)
-    count=0
-    for key,h,b in db.execute('select path,digest,body from versions'):
-        if sha(b)!=h: raise ValueError(key)
-        count+=1
     files=dict(db.execute("select v.path,digest from current c join versions v using(id) where kind='markdown'"))
     if live:
         drift=[]
@@ -825,7 +842,7 @@ def projection(db,a):
     return code
 
 
-def structured_search(db,a,rev,retired):
+def structured_search(db,a,rev,retired,*,batch=False):
     if a.limit >= 2**63-1 or a.offset >= 2**63:
         raise ValueError("invalid range")
     params = []
@@ -862,6 +879,8 @@ def structured_search(db,a,rev,retired):
             checked[vid] = freshness(key,digest,retired) if eligible(key) else "stored only"
         results.append(dict(key=key,version=vid,line=num,text=text,live=checked[vid]))
     more = a.offset+a.limit if len(rows)>a.limit else None
+    if batch:
+        return dict(rows=results,offset=a.offset,limit=a.limit,next_offset=more)
     if a.json:
         print(json.dumps(dict(schema=1,revision=rev,scope="current stored lines",rows=results,
                               offset=a.offset,limit=a.limit,next_offset=more)))
@@ -946,7 +965,16 @@ def output(db,a):
         check_fts(db)
         if getattr(a,"person",None) is not None or any(getattr(a,k,False) for k in ("json","unordered")):
             if len(terms)!=1:
-                raise ValueError("use a single query with structured search")
+                if not a.json:
+                    raise ValueError("multiple structured queries require --json")
+                pages = [structured_search(db,argparse.Namespace(**{**vars(a),'term':term}),
+                                           rev,retired,batch=True) for term in terms]
+                text = json.dumps(dict(schema=1,revision=rev,scope="current stored lines",
+                                       pages=pages),ensure_ascii=False)
+                # Terminal.safe uses Python escapes for controls, which can break JSON.
+                print("".join(json.dumps(c)[1:-1] if unicodedata.category(c) in ("Cc","Cs","Cf")
+                              else c for c in text))
+                return
             return structured_search(db,a,rev,retired)
         # Keep the entire batch private until every page has been verified.
         with io.StringIO() as pending:
@@ -1031,6 +1059,42 @@ def positive(value):
     if not 1 <= n < 2**63: raise argparse.ArgumentTypeError('positive signed 64-bit number required')
     return n
 
+def context_page(text, rev, budget, cursor, partial):
+    """Bound the complete UTF-8 envelope, including escapes, cursor and newline."""
+    text = boundary["safe"](text)
+    signature = sha(text.encode("utf-8"))
+    def token(position):
+        checksum = sha(f"{rev}:{signature}:{position}".encode())
+        return f"{checksum}:{position}"
+    start = 0
+    if cursor is not None:
+        match = re.fullmatch(r"([0-9a-f]{64}):([1-9][0-9]{0,18})", cursor)
+        if not match or cursor != token(int(match[2])) or int(match[2]) >= len(text):
+            raise ValueError("invalid or stale cursor; restart from the first page")
+        start = int(match[2])
+
+    def page(end):
+        more = end < len(text)
+        obj = dict(schema=1, revision=rev, incomplete=more or partial,
+                   next_cursor=token(end) if more else None, content=text[start:end])
+        return (json.dumps(obj,ensure_ascii=False,separators=(",",":"))+"\n").encode()
+
+    # A final page has a shorter envelope because it needs no cursor.
+    hi = min(len(text), start+budget)
+    if hi == len(text) and len(last := page(hi)) <= budget:
+        return last
+    lo = start
+    while lo+1 < hi:
+        mid = (hi+lo)//2
+        if len(page(mid)) <= budget:
+            lo = mid
+        else:
+            hi = mid
+    if lo == start:
+        raise ValueError("insufficient page budget")
+    return page(lo)
+
+
 def main(scan=None):
     boundary['location'](ROOT)
     os.umask(0o077)
@@ -1038,6 +1102,9 @@ def main(scan=None):
     sub=parser.add_subparsers(dest='cmd',required=True)
     for cmd in ('person','person-backfill','summary','check-search','drift','reference','status','verify','backup','record','import','search','read','delta','history','cards','locate','context'):
         p=sub.add_parser(cmd,allow_abbrev=False)
+        if cmd in ("context","person","summary","search"):
+            p.add_argument("--max-bytes",type=positive)
+            p.add_argument("--cursor")
         if cmd in ('record','import'):p.add_argument('--author',required=True)
         if cmd=="record":
             p.add_argument("--jsonl", nargs=2, metavar=("PATH","SHA256"))
@@ -1087,10 +1154,31 @@ def main(scan=None):
             p.add_argument('--limit',type=int,default=8)
             p.add_argument('--offset',type=int,default=0)
     a=parser.parse_args()
+    budget = getattr(a, "max_bytes", None)
+    if budget is not None and budget < 256:
+        parser.error("--max-bytes requires at least 256")
+    if budget is not None and a.cmd == "search" and not a.json:
+        parser.error("bounded search requires --json")
+    if getattr(a,"cursor",None) is not None and budget is None:
+        parser.error("--cursor requires --max-bytes")
     if not HOME.exists(): raise ValueError('missing primary store')
     private(HOME)
     if a.cmd in ('backup','verify'):private(ARCH)
     with closing(connect(DB,a.cmd in ('import','record'))) as db:
+        if budget is not None:
+            with contextlib.redirect_stdout(io.StringIO()) as pending:
+                if a.cmd in ("context","search"):
+                    output(db,a)
+                else:
+                    projection(db,a)
+            text = pending.getvalue()
+            partial = getattr(a,"no_handoff",False)
+            if a.cmd == "search":
+                result = json.loads(text)
+                partial = any(p["next_offset"] is not None for p in result.get("pages",[result]))
+            data = context_page(text,revision(db),budget,a.cursor,partial)
+            sys.stdout.buffer.write(data)
+            return
         if a.cmd=='drift' or (a.cmd in ('status','verify') and a.live):
             return report_live(db,scan,a)
         if a.cmd in ("person","person-backfill","summary","check-search"):

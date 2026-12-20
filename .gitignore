@@ -15,6 +15,7 @@
 !/examples/sample.txt
 !/release.py
 !/toolkit.py
+!/tools/benchmark.py
 !/tools/boundary.py
 !/tools/disk.py
 !/tools/library.py

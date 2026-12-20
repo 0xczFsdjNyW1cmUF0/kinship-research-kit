@@ -286,3 +286,34 @@ class Drift(unittest.TestCase):
         self.addCleanup(db.close)
         with self.assertRaisesRegex(ValueError,"directory changed"):
             store["drift"](db,scan)
+
+    def test_context_budget(self):
+        text = "## sample\n" + ('Пётр "Тестов" 🗂\n' * 24)
+        (self.work/"CHECKPOINT-DETAILS.md").write_text(text, encoding="utf-8")
+        self.cli(*self.manifest(self.report()))
+        cmd = ("store","context","sample")
+        full = self.cli(*cmd).replace("\r\n","\n")
+        args = (*cmd,"--max-bytes","512")
+        parts = []
+        cursor = None
+        seen = set()
+        while True:
+            page = self.cli(*args,*(["--cursor",cursor] if cursor else []),profile=True)
+            self.assertLessEqual(len(page.encode()),512)
+            parsed = json.loads(page)
+            parts.append(parsed["content"])
+            cursor = parsed["next_cursor"]
+            self.assertEqual(parsed["incomplete"],cursor is not None)
+            if not cursor:
+                break
+            self.assertNotIn(cursor,seen)
+            seen.add(cursor)
+        self.assertTrue(seen)
+        self.assertEqual("".join(parts),full)
+        changed = next(iter(seen)).split(":")[0] + ":1"
+        self.assertEqual(self.cli(*args,"--cursor",changed,rc=1),"")
+        self.cli(*cmd,"--max-bytes","12",rc=2)
+        self.cli(*cmd,"--cursor","bad",rc=2)
+        other = self.cli("store","context","other","--max-bytes","512",
+                         "--cursor",next(iter(seen)),rc=1)
+        self.assertEqual(other,"")

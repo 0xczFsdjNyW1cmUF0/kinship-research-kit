@@ -9,6 +9,48 @@ r=fixture['r']
 class FTS(unittest.TestCase):
     setUp=fixture['Test'].setUp
 
+    def test_digest_check_includes_versions_without_indexed_lines(self):
+        blank = r.ROOT/"empty.md"
+        blank.write_bytes(b" \n")
+        r.ingest(self.db,'sample',1,[(blank.name,r.sha(blank.read_bytes()))])
+        r.verify(self.db)
+        self.db.execute("drop trigger no_update")
+        self.db.execute("update versions set digest=? where path=?", (r.sha(b"other"),blank.name))
+        self.db.execute("create trigger no_update before update on versions begin select raise(abort,'immutable'); end")
+        self.db.commit()
+        with self.assertRaisesRegex(ValueError,'empty.md'):
+            r.verify(self.db)
+
+    def test_trailing_and_noninteger_index_rows(self):
+        for sql in ("insert into lines(body,vid,num) values('trailing',1,2)",
+                    "update lines set num=1.0", "update lines set vid=1.0"):
+            with self.subTest(sql=sql):
+                self.db.execute(sql)
+                try:
+                    with self.assertRaisesRegex(ValueError,"FTS"):
+                        r.check_rows(self.db,verify_digests=True)
+                finally:
+                    self.db.rollback()
+
+    def test_json_batch_one_checked_snapshot(self):
+        import json
+        args=SimpleNamespace(cmd='search',term='old',also=['absent','old'],limit=1,
+                             offset=0,json=True,unordered=False,literal=False,path=None,person=None)
+        out=io.StringIO()
+        with patch.object(r,'check_fts',wraps=r.check_fts) as check, contextlib.redirect_stdout(out):
+            r.output(self.db,args)
+        check.assert_called_once()
+        pages=json.loads(out.getvalue())['pages']
+        self.assertEqual([len(p['rows']) for p in pages],[1,0,1])
+        self.assertEqual(pages[0],pages[2])
+        self.db.rollback()
+        self.db.execute('delete from lines')
+        self.db.commit()
+        out=io.StringIO()
+        with self.assertRaisesRegex(ValueError,'FTS'),contextlib.redirect_stdout(out):
+            r.output(self.db,args)
+        self.assertFalse(out.getvalue())
+
     def search(self,*extra,literal=False):
         a=SimpleNamespace(cmd='search',term='old',also=extra,limit=1,offset=0,
                           full=True,literal=literal,path='WORKLOG.md')

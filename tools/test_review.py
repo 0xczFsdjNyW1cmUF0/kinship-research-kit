@@ -87,6 +87,27 @@ class Review(unittest.TestCase):
         self.assertEqual(page["next_offset"],1)
         self.assertIn("version",page["rows"][0])
 
+    def test_batch_json_controls_and_page_limits(self):
+        (self.work/"control.md").write_bytes(("name\x7f\u200b\n"*3).encode())
+        self.cli(*self.manifest(self.report()))
+        args = ("search","name","--also","missingword","--path","control.md","--limit","1")
+        original = self.get(*args)
+        first,second = original["pages"]
+        self.assertEqual(first["rows"][0]["text"],"name\x7f\u200b")
+        self.assertEqual(first["next_offset"],1)
+        self.assertIsNone(second["next_offset"])
+        block = self.get(*args,"--max-bytes","4096")
+        self.assertIsNone(block["next_cursor"])
+        self.assertTrue(block["incomplete"])
+        self.assertEqual(json.loads(block["content"]),original)
+
+    def test_summary_and_person_budget(self):
+        self.write(self.card)
+        for args in (("person","P1","--brief"),("summary","--since","0")):
+            page=self.get(*args,"--max-bytes","16384")
+            self.assertFalse(page["incomplete"])
+            self.assertEqual(json.loads(page["content"]),self.get(*args))
+
     def test_batch_collision(self):
         rev = self.report()["revision"]
         self.batch([self.card,dict(self.card,id="other",searches=[dict(self.event,id="s2")])],1,rev)

@@ -18,6 +18,20 @@ One match points to line 20 of `test0750.md`. To check the identity, the agent c
 
 This [synthetic example](#example-with-1000-files) measures the output of one command. Token savings depend on the model, the number of matches and how much the agent would otherwise read.
 
+## How many tokens can you save?
+
+The [synthetic test](tools/benchmark.py) asks for eight mentions of two people and a source for each line. At all three collection sizes, Kit’s batch search returned **about 80% fewer tokens** than reading the eight matching documents in full. Each document contained 20 lines.
+
+| Documents | Skill + whole matching files | Skill + matching lines | Skill + Kit batch JSON |
+|---:|---:|---:|---:|
+| 1,000 | 4,951 | 711 | 972 |
+| 10,000 | 5,071 | 717 | 984 |
+| 50,000 | 5,071 | 717 | 984 |
+
+Each column includes the same 371-token response from the skill’s v1.80.0 `coverage_view.py`. The test then compares three ways to return the matching information. The skill allows either file-reading strategy. Plain matching lines cost the fewest tokens. Kit also reports the revision, document version, comparison with the file on disk and whether more results are available.
+
+We counted tool response text with `o200k_base`. Instructions, chat history, reasoning and model answers are excluded. The number of matches stays fixed, so the response size changes little as the collection grows. Index verification takes longer. [Reproduce the measurements](#reproduce-the-comparison).
+
 ## Why pair Kit with the skill?
 
 [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research) gives agents a research method, guidance on weighing evidence and a case format. Kit adds local search across accumulated records and revision history. Start with a copy of an existing case and share standard registers with colleagues who use the skill alone.
@@ -86,6 +100,39 @@ PY
 ```
 
 </details>
+
+## How to limit the response size
+
+This branch supports batched JSON search and byte limits. Check `store search --help` for the options in your installed build.
+
+- `store search "Пётр Тестов" --also "Мария Тестова" --json` verifies the index once for both queries at the same revision. Each entry in `pages` corresponds to a query in order. Follow each query’s own `next_offset` separately, checking the revision.
+- `store context sample --max-bytes 4096` caps the entire reply at 4 KiB including metadata. The same option works for `store person`, `store summary` and `store search --json`. The minimum is 256 bytes. Kit builds the full command response internally and limits the text sent to the agent.
+- While `next_cursor` is present, repeat the same arguments with `--cursor VALUE`. Concatenate the `content` fields without separators before parsing any embedded JSON. Restart if results change. A null cursor with `incomplete=true` means you still need to check search offsets or missing handoff information.
+
+### Reproduce the comparison
+
+Run from a trusted source tree on macOS or Linux. The benchmark creates temporary fictional documents, checks all eight matching lines and their sources, verifies repeatability and times separate and batched calls in both orders. Add `--profile` to exercise profile selection.
+
+```sh
+python3 -IB -X utf8 tools/benchmark.py --sizes 1000 10000 50000
+```
+
+For token counts, use a separate environment with `tiktoken==0.14.0` and a preloaded `o200k_base` vocabulary. Export `TIKTOKEN_CACHE_DIR` as the absolute cache directory. Set `SKILL` to the absolute path of a reviewed skill v1.80.0 installation (`a64270f`). This example runs the skill’s local selection on a synthetic search log. Kit downloads no dependencies.
+
+```sh
+(
+  set -eu
+  umask 077
+  root="$PWD"
+  tmp="$(mktemp -d)"
+  cd "$tmp"
+  python3 -IB -X utf8 "$root/tools/benchmark.py" --log > search-log.csv
+  python3 -ISB -X utf8 "$SKILL/scripts/coverage_view.py" search-log.csv --person P1 > coverage.json
+  python3 -IB -X utf8 "$root/tools/benchmark.py" --tokens --sizes 1000 10000 50000 < coverage.json
+)
+```
+
+`shared` is included in each of `whole`, `lines` and `kit`. `search_batch_bytes` covers the search response alone. Times in seconds include CLI startup and integrity checks and exclude import and token counting. Compare on the same machine. The test does not measure total investigation time.
 
 ## Agent startup
 
