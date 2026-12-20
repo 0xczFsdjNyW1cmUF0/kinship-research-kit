@@ -2,11 +2,13 @@
 
 **Search thousands of genealogy documents. Give your AI agent just the passages it needs.**
 
+**We recommend using Kit with the [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research) skill.** The skill guides your agent through source selection and evidence assessment. Kit finds the relevant passages in your collection and shows where they came from.
+
 Kinship Research Kit (KRK) is a local-first toolkit for genealogy research with AI agents. It helps you spend fewer tokens rereading transcripts, logs and reports. Searches run on your computer. An agent can follow a match to the surrounding lines, check the source or trace a correction through earlier versions.
 
 [Download ZIP](https://github.com/0xczFsdjNyW1cmUF0/kinship-research-kit/releases) · [Try 1,000 files](#example-with-1000-files) · [Connect an agent](AGENT-SETUP.md) · [Русский](README.md)
 
-Across 50,000 synthetic documents, 14 searches took **18.63 seconds in two sessions versus 66.79 seconds in separate processes**. [When to use a session](#interactive-search).
+On a copy of a real collection, the median follow-up took **108 ms in beta.6 versus 759 ms in beta.5**. [Choose a search mode](#interactive-search).
 
 ## How much text reaches the agent?
 
@@ -36,7 +38,28 @@ We counted tool response text with `o200k_base`. Instructions, chat history, rea
 
 ## Interactive search
 
-For **one question**, use `store search`. If you already know the queries, combine them with `--also`. When each answer suggests the next question, use **`store search-session`**. An agent can look up a surname, spot a spelling variant and check that variant in one transcript.
+1. **Known queries.** Group surnames, spelling variants and IDs with `store search` and `--also`. Kit verifies the index once for the batch.
+2. **Each answer suggests the next question.** Keep one `store search-session` open. Look up a surname, spot a spelling variant and check that variant in one transcript.
+3. **One lookup.** Use plain `store search`.
+
+### What got faster in beta.6
+
+We compared the same queries across versions on macOS. The table shows medians. Session time includes startup, seven queries and shutdown.
+
+| Collection | Seven queries in one session, beta.5 → beta.6 | Follow-up reply, beta.5 → beta.6 |
+|---|---:|---:|
+| Synthetic, 2,238 files | 6.14 → 2.64 s | 556 → 82 ms |
+| Isolated copy of a real collection | 11.14 → 6.45 s | 759 → 108 ms |
+
+On real data, **session time fell by 42%**. The first reply took 5.69 s. When all seven queries were known in advance, a single `--also` batch was faster at 3.81 s. We saw no convincing change in batch or standalone performance between versions.
+
+We varied the run order across four synthetic rounds and three real rounds. On real data we compared first pages of up to eight rows. Rows, order, versions, freshness flags and continuation offsets matched. Six queries had additional pages outside the timing.
+
+Kit verifies the contents of the initial ZIP when opening a session. For ZIPs up to 64 MiB, it keeps the SHA-256 digest of the verified bytes in memory and hashes the entire file before and after each search. This avoids repeated decompression. Larger ZIPs retain full content checks. During verification, Kit temporarily loads compressed ZIPs up to 64 MiB into memory.
+
+### How document count affects search
+
+A separate [reproducible benchmark](tools/benchmark.py) in beta.5 measured the effect of index size using documents added after initialization. In the version comparison above, the synthetic documents were already in the initial ZIP (8.64 MB compressed, 26.79 MB unpacked).
 
 | Documents | Standalone | First reply | Subsequent reply | 14 separate calls → 2 sessions of 7 |
 |---:|---:|---:|---:|---:|
@@ -48,7 +71,7 @@ Medians in seconds on macOS, Python 3.13, SQLite 3.54.1. For each collection siz
 
 **The first question costs more.** Kit makes an in-memory SQLite copy, verifies the index and record digests, then uses that copy in read-only mode. No disk transaction stays open between questions. Allow enough memory for the copy. Prefer standalone searches for frequently changing cases or limited memory.
 
-Check `doctor.search_session`, launch `ledger store search-session` and send one JSON object per line. These examples use the 1,000-file demo above while its temporary directory still exists.
+Check `doctor.search_session`, launch `ledger store search-session` and send one JSON object per line. These examples use the 1,000-file demo below while its temporary directory still exists.
 
 ```jsonl
 {"term":"Пётр Тестов"}
