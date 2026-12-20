@@ -1,12 +1,56 @@
 # Kinship Research Kit
 
-**Search thousands of genealogy documents. Give your AI agent just the passages it needs.**
+**Spend fewer tokens rereading files. Get from a surname to the record faster.**
 
-**We recommend using Kit with the [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research) skill.** The skill guides your agent through source selection and evidence assessment. Kit finds the relevant passages in your collection and shows where they came from.
+**We recommend pairing Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research).** The skill helps you choose sources and weigh evidence. Kit puts the research you already have to work. You can also search your own notes without the skill.
 
-Kinship Research Kit (KRK) is a local-first toolkit for genealogy research with AI agents. It helps you spend fewer tokens rereading transcripts, logs and reports. Searches run on your computer. An agent can follow a match to the surrounding lines, check the source or trace a correction through earlier versions.
+Kinship Research Kit (KRK) is a local toolkit for genealogy research with AI agents. Your agent searches saved material, gets the matching lines with their file paths and document versions, and reads surrounding passages as needed. You can trace the answer back to the transcript and check the original record.
 
-[Try 1,000 files](#example-with-1000-files) · [Connect an agent](AGENT-SETUP.md) · [Русский](README.md) · [Choose a search mode](#interactive-search)
+**81% fewer tokens** to retrieve eight mentions from 50,000 documents. The agent received 984 tokens with Kit versus 5,071 when reading matching files in full. In a separate test, **five successive searches took 5.06 s with Kit versus 16.15 s for repeated Python file scans**.
+
+[Try 1,000 files](#example-with-1000-files) · [Compare results](#how-many-tokens-can-you-save) · [Connect an agent](AGENT-SETUP.md) · [Русский](README.md)
+
+## When Kit helps most
+
+| Your task | What Kit does | What you get |
+|---|---|---|
+| Look up a surname and three spellings | Searches all variants in one batch at a single revision | File paths, line numbers and a clear indication of more results |
+| Resolve a discrepancy between transcripts | Retrieves earlier versions and checks a matching document against the file on disk | A way to distinguish the old reading from a recent correction |
+| Hand work to another agent | Shows changes since a revision and rejects a write based on a stale card | Another agent cannot silently overwrite your edits to that card |
+| Revisit an inventory | Compares a proposed search with recorded search events | Overlapping ranges, including searches that turned up nothing |
+
+The v1.80.0 skill already provides evidence audits, a search log and a rebuildable SQLite database for registers. Kit adds full-text search across stored transcripts, document history and conflict checks on writes. If two agents open a card and one edits it, the store rejects a second write based on the old version even if the agent forgets to check.
+
+**Without the skill**, start with a copy of your Markdown transcripts. Ask your agent to find two spellings of a surname, show one line on either side of each match and flag documents that have changed on disk. Kit works locally and preserves a history you can check independently of the chat.
+
+**With the skill**, start with a copy of an existing case. Kit checks cross-register links and helps you decide what to reread before your next archive visit. [See the parish register example](#why-pair-kit-with-the-skill).
+
+## How many tokens can you save?
+
+**50,000 documents, eight mentions, 984 tokens with Kit.** Reading all eight matching files in full with the skill took 5,071 tokens. Kit cut tool response volume by **81%** in this task.
+
+The [reproducible task](tools/benchmark.py) uses skill v1.80.0 and Kit. Check the search log, find Pyotr Testov and Maria Testova in fictional transcripts and cite the source of each line. All three methods found the same eight matches. Each document contained 20 lines.
+
+The first three results count tool response tokens for the skill with whole files, matching lines or Kit. The next columns time a single pass for two known names and a separate series of five questions, including two with no matches.
+
+| Files | Full text | Lines | With Kit | Files, ms | Kit, ms | 5 scans, ms | Kit session, ms |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1000 | 4951 | 711 | 972 | 236 | 433 | 1185 | 476 |
+| 10000 | 5071 | 717 | 984 | 758 | 1154 | 3782 | 1320 |
+| 50000 | 5071 | 717 | 984 | 3426 | 4478 | 16150 | 5064 |
+
+<!-- KRK benchmark 0.1.0-beta.8 -->
+
+**When is a plain file search enough?** For the text of a line alone, direct search was faster and used fewer tokens in this test. At 50,000 documents, the extra 267 tokens in Kit’s reply carry the database revision, document versions, checks against files on disk and pagination details. Those details matter when several people or agents edit the same material. For follow-up questions Kit verifies a snapshot once at startup and uses it for all five queries. In this scenario direct search reads the files again for each query.
+
+<details>
+<summary>What we measured and how to repeat it</summary>
+
+Every token count includes the same 371-token reply from the skill’s `coverage_view.py`. The skill supports both file-reading strategies. We counted tool response text with `o200k_base`, excluding instructions, conversation history, reasoning and final answers.
+
+Times are medians of two runs in opposite order on an Intel Mac. We compare a Python line search with one Kit `--also --json` batch including integrity checks. Timing includes process startup and excludes the shared skill step, import and token counting. It covers local retrieval only. Total investigation time depends on the agent and sources. [Reproduce the measurements](#reproduce-the-comparison). The series issues five predefined terms one at a time. We time five script launches against one Kit session from startup to shutdown, including the first answer. The skill does not prescribe a search tool. Faster file scanners or a custom index can change these results.
+
+</details>
 
 ## How much text reaches the agent?
 
@@ -20,49 +64,21 @@ One match points to line 20 of `test0750.md`. To check the identity, the agent c
 
 This [synthetic example](#example-with-1000-files) measures the output of one command. Token savings depend on the model, the number of matches and how much the agent would otherwise read.
 
-## How many tokens can you save?
-
-The [synthetic test](tools/benchmark.py) asks for eight mentions of two people and a source for each line. At all three collection sizes, Kit’s batch search returned **about 80% fewer tokens** than reading the eight matching documents in full. Each document contained 20 lines.
-
-| Documents | Skill + whole matching files | Skill + matching lines | Skill + Kit batch JSON |
-|---:|---:|---:|---:|
-| 1,000 | 4,951 | 711 | 972 |
-| 10,000 | 5,071 | 717 | 984 |
-| 50,000 | 5,071 | 717 | 984 |
-
-Each column includes the same 371-token response from the skill’s v1.80.0 `coverage_view.py`. The test then compares three ways to return the matching information. The skill allows either file-reading strategy. Plain matching lines cost the fewest tokens. Kit also reports the revision, document version, comparison with the file on disk and whether more results are available.
-
-We counted tool response text with `o200k_base`. Instructions, chat history, reasoning and model answers are excluded. The number of matches stays fixed, so the response size changes little as the collection grows. Index verification takes longer. [Reproduce the measurements](#reproduce-the-comparison).
-
 ## Interactive search
 
 1. **Known queries.** Group surnames, spelling variants and IDs with `store search` and `--also`. Kit verifies the index once for the batch.
 2. **Each answer suggests the next question.** Keep one `store search-session` open. Look up a surname, spot a spelling variant and check that variant in one transcript.
 3. **One lookup.** Use plain `store search`.
 
-### First reply in beta.8
-
-For several known queries, use one `search --also` call. If each answer determines the next question, open a `search-session`. In beta.8 Kit can check the index and documents concurrently on one SQLite snapshot. First reply time depends on database size, SQLite build and load.
-
-Kit verifies the contents of the initial ZIP when opening a session. For ZIPs up to 64 MiB, it keeps the SHA-256 digest of the verified bytes in memory and hashes the entire file before and after each search. This avoids repeated decompression. Larger ZIPs retain full content checks. During verification, Kit temporarily loads compressed ZIPs up to 64 MiB into memory.
-
-### How document count affects search
-
-In a separate [reproducible benchmark](tools/benchmark.py) in beta.5, synthetic documents were added after initialization. The table shows how search time changed as that index grew.
-
-| Documents | Standalone | First reply | Subsequent reply | 14 separate calls → 2 sessions of 7 |
-|---:|---:|---:|---:|---:|
-| 1,000 | 0.422 | 0.451 | 0.016 | 5.92 → 1.13 s |
-| 10,000 | 1.153 | 1.630 | 0.061 | 16.17 → 4.07 s |
-| 50,000 | 4.753 | 7.540 | 0.266 | 66.79 → 18.63 s |
-
-Medians in seconds on macOS, Python 3.13, SQLite 3.54.1. For each collection size we ran two rounds of seven queries including hits and misses, reversing the order of the two modes. We measured 14 standalone calls, two first responses and 12 follow-up responses. The last column shows total time for both rounds including process startup and shutdown. Matches, versions, references and file freshness flags agreed.
+### Checks before the first reply
 
 **The first question costs more.** Kit creates and verifies a SQLite snapshot in memory before returning results. No disk transaction stays open between questions. Allow memory for the snapshot throughout the session.
 
-Kit beta.8 checks the full-text index, documents, lines and digests on one snapshot. With thread support and SQLite’s `memdb` shared memory backend, checks run in parallel for databases up to 1,024 MiB. Otherwise Kit runs the same checks sequentially. A failed check stops the session.
+Kit checks the full-text index, documents, lines and digests on one snapshot. With thread support and SQLite’s `memdb` shared memory backend, checks run in parallel for databases up to 1,024 MiB. Otherwise Kit runs the same checks sequentially. A failed check stops the session.
 
-In a local comparison of two development builds on macOS, peak resident memory fell from 635 to 324 MiB and the first reply took 4.52 s instead of 4.76 s. These are medians of three runs on a full workspace copy with a 251 MiB SQLite database. Earlier parallel checks required a second copy. Each agent keeps its own snapshot, so limit concurrent sessions when memory is tight and close finished sessions.
+Each agent keeps its own snapshot. If memory is tight, close finished sessions and limit concurrent searches.
+
+Kit verifies the contents of the initial ZIP when opening a session. For ZIPs up to 64 MiB, it keeps the SHA-256 digest of the verified bytes in memory and hashes the entire file before and after each search. This avoids repeated decompression. Larger ZIPs retain full content checks. During verification, Kit temporarily loads compressed ZIPs up to 64 MiB into memory.
 
 If `doctor.search_session_options` includes `--max-scratch-mib`, you can lower the threshold for parallel checks. Set it to `0` for sequential checks. The threshold covers the total size of database pages. Process memory can exceed that size even in sequential mode.
 
@@ -74,8 +90,6 @@ Check `doctor.search_session`, launch `ledger store search-session` and send one
 ```
 
 Wait for a reply before sending another question. For more results, pass `next_offset` as `offset` with the same filters. You can filter by `path` and `person` and choose either `literal` or `unordered`. Check `revision` and `scope`. Each `live` flag covers only the matching document. Changes to the database, profile or protected files can end the session with an error. Stop and review the cause. Close stdin and check the exit code when finished. Use `store verify --live` to check the full workspace.
-
-Run `python3 -IB -X utf8 tools/benchmark.py --session --sizes 1000 10000 50000` to reproduce the measurements. Times depend on hardware and document size. The speedup applies to repeated questions within one process.
 
 ## Why pair Kit with the skill?
 
@@ -173,9 +187,11 @@ For token counts, use a separate environment with `tiktoken==0.14.0` and a prelo
   cd "$tmp"
   python3 -IB -X utf8 "$root/tools/benchmark.py" --log > search-log.csv
   python3 -ISB -X utf8 "$SKILL/scripts/coverage_view.py" search-log.csv --person P1 > coverage.json
-  python3 -IB -X utf8 "$root/tools/benchmark.py" --tokens --sizes 1000 10000 50000 < coverage.json
+  python3 -IB -X utf8 "$root/tools/benchmark.py" --release < coverage.json
 )
 ```
+
+Before every release, rerun this benchmark on the candidate. Replace the three rows and version marker in both READMEs with stderr output, refresh the conclusions and verify all links. Save stdout JSON as [examples/benchmark.json](examples/benchmark.json). Run `python3 -IB -X utf8 tools/benchmark.py --check-release` to verify the code digest and both tables. The release test checks the version and matching tables. `file_seconds` measures file search and `batch_seconds` measures Kit retrieval.
 
 `shared` is included in each of `whole`, `lines` and `kit`. `search_batch_bytes` covers the search response alone. Times in seconds include CLI startup and integrity checks and exclude import and token counting. Compare on the same machine. The test does not measure total investigation time.
 

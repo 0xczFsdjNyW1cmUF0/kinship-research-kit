@@ -11,6 +11,7 @@
 !/README.en.md
 !/README.md
 !/SECURITY.md
+!/examples/benchmark.json
 !/examples/card.json
 !/examples/sample.txt
 !/release.py

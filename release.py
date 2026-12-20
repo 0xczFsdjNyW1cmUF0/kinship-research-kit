@@ -15,7 +15,7 @@ FILES = """
 .github/ISSUE_TEMPLATE/feedback.yml
 .github/workflows/check.yml
 .gitattributes .gitignore AGENTS.md AGENT-SETUP.md LICENSE README.md README.en.md SECURITY.md
-examples/card.json examples/sample.txt release.py toolkit.py
+examples/benchmark.json examples/card.json examples/sample.txt release.py toolkit.py
 tools/benchmark.py tools/local_index.py tools/preflight.py tools/private_sqlite.py tools/research.py
 tools/sector_pace.py tools/validate_gedcom.py tools/vision_local.swift
 tools/test_fts.py tools/test_gedcom_safety.py tools/test_local_index.py

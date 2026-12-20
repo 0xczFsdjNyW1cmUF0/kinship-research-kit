@@ -24,6 +24,9 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Check release and staged blobs
         run: python3 -IB release.py staged
+      - name: Verify the release benchmark and both README tables
+        if: runner.os == 'Linux' && matrix.python == '3.13'
+        run: python3 -IB -X utf8 tools/benchmark.py --check-release
       - name: Prepare real bilingual OCR on Linux
         if: runner.os == 'Linux'
         run: |

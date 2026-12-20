@@ -33,6 +33,20 @@ class Release(unittest.TestCase):
                 elif not url.startswith("https://"):
                     self.assertIn(url, release["FILES"])
 
+    def test_readme_benchmark_matches_release(self):
+        import re
+        root = Path(__file__).resolve().parents[1]
+        version = re.search(r'^KIT_VERSION = "([^"]+)"',
+                            (root/"toolkit.py").read_text(encoding="utf-8"), re.M)[1]
+        import json
+        benchmark = runpy.run_path(str(root/"tools/benchmark.py"))
+        report = json.loads((root/"examples/benchmark.json").read_bytes())
+        self.assertEqual(report["version"], version, "rerun tools/benchmark.py --release")
+        rows = benchmark["release_rows"](report["results"], version)
+        for name in ("README.md", "README.en.md"):
+            doc = (root/name).read_text(encoding="utf-8")
+            self.assertEqual(doc.count(rows), 1, "refresh both benchmark tables")
+
     def test_zip_host_metadata(self):
         import zipfile
         from unittest.mock import patch
