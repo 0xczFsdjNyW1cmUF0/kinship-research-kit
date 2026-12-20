@@ -91,6 +91,7 @@ class Platforms(unittest.TestCase):
         result = json.loads(p.stdout)
         self.assertEqual(result["schema"],1)
         self.assertTrue(result["fts5"])
+        self.assertIn("--max-scratch-mib", result["search_session_options"])
         self.assertFalse(result["network_authorized"])
         self.assertIn("case",result["commands"])
         self.assertNotIn(str(Path.home()),p.stdout)

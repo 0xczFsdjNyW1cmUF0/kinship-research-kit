@@ -9,6 +9,71 @@ r=fixture['r']
 class FTS(unittest.TestCase):
     setUp=fixture['Test'].setUp
 
+    @unittest.skipUnless(sqlite3.threadsafety, "requires independent SQLite connections")
+    def test_session_overlaps_checks_on_private_copies(self):
+        import threading
+        started = threading.Event()
+        validating = threading.Event()
+        native, rows = r.native_fts, r.check_rows
+        owner = threading.get_ident()
+        def verify(scratch):
+            self.assertNotEqual(threading.get_ident(), owner)
+            self.assertEqual(scratch.execute("pragma trusted_schema").fetchone(), (0,))
+            self.assertEqual(scratch.execute("pragma temp_store").fetchone(), (2,))
+            started.set()
+            self.assertTrue(validating.wait(5))
+            native(scratch)
+        def compare(copy, verify_digests=False):
+            self.assertFalse(self.db.in_transaction)
+            self.assertIsNot(copy, self.db)
+            self.assertEqual(copy.execute("pragma query_only").fetchone(), (1,))
+            self.assertTrue(verify_digests)
+            self.assertTrue(started.wait(5))
+            validating.set()
+            return rows(copy, verify_digests)
+        with patch.object(r, "native_fts", verify), patch.object(r, "check_rows", compare):
+            r.search_session(self.db, lambda: None, [])
+
+    def test_session_serial_checks_under_budget_or_thread_limits(self):
+        for safety, budget in [(0, 256), (sqlite3.threadsafety, 0)]:
+            with patch.object(sqlite3, "threadsafety", safety), \
+                    patch.object(r, "check_fts", side_effect=AssertionError), \
+                    patch.object(r, "native_fts", wraps=r.native_fts) as native, \
+                    patch.object(r, "check_rows", wraps=r.check_rows) as rows:
+                r.search_session(self.db, lambda: None, [], max_scratch_mib=budget)
+                native.assert_called_once()
+                rows.assert_called_once()
+                self.assertIs(rows.call_args.kwargs["verify_digests"], True)
+
+    def test_session_budget_boundary(self):
+        pages, = self.db.execute("pragma page_count").fetchone()
+        size, = self.db.execute("pragma page_size").fetchone()
+        self.assertFalse(r.session_parallel_checks(self.db, pages * size - 1))
+        self.assertEqual(r.session_parallel_checks(self.db, pages * size), bool(sqlite3.threadsafety))
+
+    def test_session_rejects_broken_index_in_both_modes(self):
+        for sql, error in [("update lines_docsize set sz=x'00'", sqlite3.DatabaseError),
+                           ("update lines set num=1.0", ValueError)]:
+            self.db.execute(sql)
+            self.db.commit()
+            for budget in (0, 256):
+                with self.assertRaises(error):
+                    r.search_session(self.db, lambda: None, [], max_scratch_mib=budget)
+            if error is sqlite3.DatabaseError:
+                self.db.execute("insert into lines(lines) values('rebuild')")
+                self.db.commit()
+
+    def test_session_failure_before_reading_requests(self):
+        for phase in ("native_fts", "_validate_contents", "check_rows"):
+            with self.subTest(phase=phase), patch.object(r, phase, side_effect=ValueError(phase)) as fail:
+                def requests():
+                    self.fail("consumed input before successful checks")
+                    yield ""
+                with self.assertRaisesRegex(ValueError, phase):
+                    r.search_session(self.db, lambda: None, requests())
+                fail.assert_called_once()
+                self.assertFalse(self.db.in_transaction)
+
     def test_session_single_check_and_concurrent_commit(self):
         requests=['{"term":"old"}\n','{"term":"absent"}\n']
         out=io.StringIO()
@@ -113,6 +178,9 @@ class FTS(unittest.TestCase):
         self.db.commit()
         with self.assertRaisesRegex(ValueError,'empty.md'):
             r.verify(self.db)
+        for budget in (0, 256):
+            with self.assertRaisesRegex(ValueError, "empty.md"):
+                r.search_session(self.db, lambda: None, [], max_scratch_mib=budget)
 
     def test_trailing_and_noninteger_index_rows(self):
         for sql in ("insert into lines(body,vid,num) values('trailing',1,2)",

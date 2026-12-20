@@ -326,6 +326,8 @@ class Drift(unittest.TestCase):
                  dict(term="absent"),dict(term="петр",literal=True),dict(term="Мария",unordered=True)]
         data="".join(json.dumps(q)+"\n" for q in queries)
         results=self.cli("store","search-session",profile=True,data=data)
+        self.assertEqual(results, self.cli("store", "search-session", "--max-scratch-mib", "0", data=data))
+        self.assertEqual(self.cli("store", "search-session", "--max-scratch-mib", "-1", data=data, rc=2), "")
         pages=list(map(json.loads,results.splitlines()))
         self.assertEqual(len(pages),len(queries))
         self.assertEqual(len({p["revision"] for p in pages}),1)
@@ -342,27 +344,29 @@ class Drift(unittest.TestCase):
         archive = self.work / ".research-archive" / "markdown-initial.zip"
         original = archive.read_bytes()
         stamp = archive.stat()
-        cmd = [sys.executable, "-IB", "-X", "utf8", CODE/"toolkit.py",
-               "--profile", self.profile, "store", "search-session"]
-        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE) as proc:
-            try:
-                request = b'{"term":"test"}\n'
-                proc.stdin.write(request)
-                proc.stdin.flush()
-                self.assertEqual(json.loads(proc.stdout.readline())["schema"], 1)
-                # Change the last-modified time inside a local file header only.
-                changed = bytearray(original)
-                changed[10] ^= 1
-                archive.write_bytes(changed)
-                os.utime(archive, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
-                output, err = proc.communicate(request)
-                self.assertNotIn(b"Traceback", err)
-                self.assertEqual(output, b"")
-                self.assertEqual(proc.returncode, 1)
-            finally:
-                if proc.poll() is None:
-                    proc.kill()
+        for options in ([], ["--max-scratch-mib", "0"]):
+            archive.write_bytes(original)
+            cmd = [sys.executable, "-IB", "-X", "utf8", CODE/"toolkit.py",
+                   "--profile", self.profile, "store", "search-session", *options]
+            with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE) as proc:
+                try:
+                    request = b'{"term":"test"}\n'
+                    proc.stdin.write(request)
+                    proc.stdin.flush()
+                    self.assertEqual(json.loads(proc.stdout.readline())["schema"], 1)
+                    # Change the last-modified time inside a local file header only.
+                    changed = bytearray(original)
+                    changed[10] ^= 1
+                    archive.write_bytes(changed)
+                    os.utime(archive, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+                    output, err = proc.communicate(request)
+                    self.assertNotIn(b"Traceback", err)
+                    self.assertEqual(output, b"")
+                    self.assertEqual(proc.returncode, 1)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
 
     def test_session_archive_limit_and_bad_baseline(self):
         import runpy
@@ -379,3 +383,25 @@ class Drift(unittest.TestCase):
         self.assertEqual(self.cli("store", "search-session",
                                   data='{"term":"test"}\n', rc=1), "")
         self.assertIn("baseline changed", self.stderr)
+
+    def test_session_resource_failure_is_private(self):
+        # Exercise the actual CLI error boundary without exhausting host memory.
+        import sqlite3
+        if not sqlite3.threadsafety:
+            self.skipTest("parallel checks disabled")
+        code = """
+import runpy, sys
+from unittest.mock import patch
+exc = MemoryError if sys.argv.pop(1) == 'memory' else RuntimeError
+sys.argv.pop(0)
+with patch('concurrent.futures.ThreadPoolExecutor.submit', side_effect=exc('private detail')):
+    runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        for failure in ("memory", "thread"):
+            cmd = [sys.executable, "-IB", "-X", "utf8", "-c", code, failure,
+                   CODE/"toolkit.py", "--profile", self.profile, "store", "search-session"]
+            proc = subprocess.run(cmd, input=b'{"term":"test"}\n', capture_output=True)
+            self.assertEqual(proc.returncode, 1)
+            self.assertEqual(proc.stdout, b"")
+            expected = b"insufficient memory" if failure == "memory" else b"verification worker unavailable"
+            self.assertEqual(proc.stderr.strip(), b"STOP: " + expected)

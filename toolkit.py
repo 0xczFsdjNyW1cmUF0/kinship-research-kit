@@ -313,6 +313,7 @@ def doctor(args):
     report["commands"] = [] if problems else available
     if "store" in report["commands"]:
         report["search_session"] = "store search-session"
+        report["search_session_options"] = ["--max-scratch-mib"]
     print(json.dumps(report, sort_keys=True))
     return int(bool(problems))
 
@@ -378,7 +379,7 @@ def main():
         return
     check_folder(root)
     archive_pin = None
-    if a.command == "store" and a.args == ["search-session"]:
+    if a.command == "store" and a.args[:1] == ["search-session"]:
         baseline, archive_pin = verified_archive(r)
     else:
         baseline = manifest(r)
@@ -465,5 +466,7 @@ if __name__ == "__main__":
         boundary["protect_output"]()
     try:
         sys.exit(main())
+    except MemoryError:
+        sys.exit("STOP: insufficient memory")
     except (OSError, sqlite3.Error, ValueError, zipfile.BadZipFile, KeyError, TypeError) as error:
         sys.exit("STOP: " + str(error))

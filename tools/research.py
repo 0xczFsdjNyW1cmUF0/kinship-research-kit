@@ -377,6 +377,8 @@ def check_fts(db,writing=False,*,verify_digests=False):
     schema_contract(db)
     # Only the scratch database changes threads. Its owner waits before closing it.
     with closing(sqlite3.connect(':memory:',check_same_thread=False)) as scratch:
+        scratch.execute("pragma trusted_schema=off")
+        scratch.execute("pragma temp_store=memory")
         db.backup(scratch)
         if not sqlite3.threadsafety:
             retired = _validate_contents(db)
@@ -385,7 +387,10 @@ def check_fts(db,writing=False,*,verify_digests=False):
             return retired, count
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=1) as pool:
-            checked=pool.submit(native_fts,scratch)
+            try:
+                checked = pool.submit(native_fts, scratch)
+            except RuntimeError:
+                raise ValueError("verification worker unavailable") from None
             retired = _validate_contents(db)
             count = check_rows(db,verify_digests)
             checked.result()
@@ -943,7 +948,26 @@ def session_query(line):
     return q
 
 
-def search_session(source, recheck, requests):
+# Limit the extra database payload, not the size of a searchable archive.
+DEFAULT_SESSION_SCRATCH_MIB = 256
+
+
+def scratch_mib(value):
+    n = int(value)
+    if n < 0:
+        raise argparse.ArgumentTypeError("nonnegative MiB required")
+    return n
+
+
+def session_parallel_checks(copy, max_bytes):
+    if not sqlite3.threadsafety or max_bytes <= 0:
+        return False
+    pages, = copy.execute("pragma page_count").fetchone()
+    size, = copy.execute("pragma page_size").fetchone()
+    return 0 < pages * size <= max_bytes
+
+
+def search_session(source, recheck, requests, *, max_scratch_mib=DEFAULT_SESSION_SCRATCH_MIB):
     """One verified, process-local copy. Never hold a disk read transaction while waiting."""
     if recheck is None:
         raise ValueError("workspace guard required")
@@ -958,14 +982,21 @@ def search_session(source, recheck, requests):
         copy.execute("pragma trusted_schema=off")
         copy.execute("pragma temp_store=memory")
         schema_contract(copy)
-        native_fts(copy)
-        copy.rollback()
+        parallel = session_parallel_checks(copy, max_scratch_mib * 1024**2)
+        if not parallel:
+            native_fts(copy)
+            copy.rollback()
         copy.execute("pragma query_only=on")
         if copy.execute("pragma query_only").fetchone() != (1,):
             raise ValueError("read-only snapshot unavailable")
         copy.execute("begin")
-        retired = _validate_contents(copy)
-        check_rows(copy,verify_digests=True)
+        if parallel:
+            # Only the FTS command needs a writable handle. Its scratch copy
+            # comes from this snapshot, never a second read of the live store.
+            retired, _ = check_fts(copy, verify_digests=True)
+        else:
+            retired = _validate_contents(copy)
+            check_rows(copy, verify_digests=True)
         rev = revision(copy)
         for line in requests:
             q = session_query(line)
@@ -1193,7 +1224,10 @@ def main(scan=None, *, recheck=None):
     os.umask(0o077)
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest='cmd',required=True)
-    sub.add_parser("search-session",help="read JSON search requests, one per line, on one verified snapshot")
+    session = sub.add_parser("search-session", allow_abbrev=False,
+                             help="read JSON search requests, one per line, on one verified snapshot")
+    session.add_argument("--max-scratch-mib", type=scratch_mib, default=DEFAULT_SESSION_SCRATCH_MIB,
+                         help="extra SQLite snapshot payload limit in MiB (default %(default)s, 0 for serial checks)")
     for cmd in ('person','person-backfill','summary','check-search','drift','reference','status','verify','backup','record','import','search','read','delta','history','cards','locate','context'):
         p=sub.add_parser(cmd,allow_abbrev=False)
         if cmd in ("context","person","summary","search"):
@@ -1260,7 +1294,7 @@ def main(scan=None, *, recheck=None):
     if a.cmd in ('backup','verify'):private(ARCH)
     with closing(connect(DB,a.cmd in ('import','record'))) as db:
         if a.cmd=="search-session":
-            return search_session(db,recheck,sys.stdin)
+            return search_session(db, recheck, sys.stdin, max_scratch_mib=a.max_scratch_mib)
         if budget is not None:
             with contextlib.redirect_stdout(io.StringIO()) as pending:
                 if a.cmd in ("context","search"):

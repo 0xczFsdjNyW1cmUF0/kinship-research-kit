@@ -72,7 +72,13 @@ In a separate [reproducible benchmark](tools/benchmark.py) in beta.5, synthetic 
 
 Medians in seconds on macOS, Python 3.13, SQLite 3.54.1. For each collection size we ran two rounds of seven queries including hits and misses, reversing the order of the two modes. We measured 14 standalone calls, two first responses and 12 follow-up responses. The last column shows total time for both rounds including process startup and shutdown. Matches, versions, references and file freshness flags agreed.
 
-**The first question costs more.** Kit makes an in-memory SQLite copy, verifies the index and record digests, then uses that copy in read-only mode. No disk transaction stays open between questions. Allow enough memory for the copy. Prefer standalone searches for frequently changing cases or limited memory.
+**The first question costs more.** Kit creates and verifies a SQLite snapshot in memory before returning results. No disk transaction stays open between questions. Allow memory for the snapshot throughout the session.
+
+When SQLite supports it, Kit can check the full-text index on a temporary copy while validating documents, lines and digests on the main snapshot. By default, databases up to 256 MiB qualify for the extra copy. This limit covers SQLite pages. Total process memory will be higher. Larger databases use sequential checks.
+
+In a preliminary comparison with beta.7 on a full working folder copy on macOS, the first reply took 4.44 s instead of 6.11 s. Peak resident memory rose from 350 to 636 MiB. These are medians of three runs per version. Allow for each process when starting multiple sessions at once.
+
+If `doctor.search_session_options` includes `--max-scratch-mib`, use `store search-session --max-scratch-mib 0` when memory is tight. Kit performs the same checks sequentially without the second copy. Failed checks stop the session.
 
 Check `doctor.search_session`, launch `ledger store search-session` and send one JSON object per line. These examples use the 1,000-file demo below while its temporary directory still exists.
 
