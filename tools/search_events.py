@@ -102,21 +102,21 @@ class History:
             self.snapshots[version] = parse(body)
         return self.snapshots[version]
 
-    def validate(self, db, card, before, unsafe, boundary):
+    def validate(self, db, card, before, unsafe, boundary, *, structure_only=False):
         owner = card["id"]
         if "schema" not in card:
             require(owner not in self.extended, "card_downgrade")
             return
         self.extended.add(owner)
         people = strings(card["people"], unsafe)
-        if people:
+        if people and not structure_only:
             def persons(data):
                 return {row["person_id"].strip() for _,row in boundary["register_records"]("people",data)}
             known = self.snapshot(db, "registers/person-register.csv", before, persons)
             require(people.issubset(known), "unknown_person")
         resources = set()
         if sequence(card["resources"]):
-            index = self.snapshot(db, "sources/index.csv", before,
+            index = {} if structure_only else self.snapshot(db, "sources/index.csv", before,
                                   lambda data: index_rows(data, boundary["check_quotes"]))
             for item in card["resources"]:
                 fields(item, "key name aliases collection locator_format")
@@ -177,7 +177,8 @@ class History:
                 name, vid = text(ref["key"], unsafe), ref["version"]
                 require(type(vid) is int and 0 < vid < before and vid < 2**63
                         and vid not in refs, "invalid_reference")
-                row = db.execute("select digest,body from versions where path=? and id=?", (name,vid)).fetchone()
-                require(row and hashlib.sha256(row[1]).hexdigest() == row[0], "invalid_reference")
+                if not structure_only:
+                    row = db.execute("select digest,body from versions where path=? and id=?", (name,vid)).fetchone()
+                    require(row and hashlib.sha256(row[1]).hexdigest() == row[0], "invalid_reference")
                 refs.add(vid)
         require(used == resources, "unused_resource")

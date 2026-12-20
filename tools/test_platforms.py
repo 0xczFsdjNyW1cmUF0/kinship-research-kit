@@ -224,7 +224,7 @@ class Versions(unittest.TestCase):
 
     def test_kit_only(self):
         info = self.versions()
-        self.assertEqual(info["kit_version"],"0.1.0-beta.9")
+        self.assertEqual(info["kit_version"],"0.1.0-rc.1")
         self.assertEqual(info["remote_freshness"],"unknown")
         self.assertEqual(info["trust"],"unchecked")
         self.assertEqual(info["skills"],{})
@@ -253,6 +253,10 @@ class Versions(unittest.TestCase):
             self.assertEqual(self.versions(root,"--expected",pin)["trust"],"matched")
             doc = root/name/"SKILL.md"
             doc.write_text(doc.read_text().replace("1.80.0","1.81.0"))
+            untested = self.versions(root)["case_compatibility"]
+            self.assertEqual(untested["status"],"unverified")
+            self.assertTrue(untested["inspect_required"])
+            self.assertFalse(untested["automatic_migration"])
             changed = self.versions(root,"--expected",pin,ok=False)
             self.assertEqual(changed["trust"],"mismatch")
             self.assertFalse(changed["skills"][name]["tested_case_format"])

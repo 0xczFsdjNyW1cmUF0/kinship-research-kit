@@ -1,0 +1,262 @@
+"""Read-only event brief. A citation, a saved image and a claim are distinct."""
+import argparse
+from contextlib import closing, redirect_stdout
+import io
+import json
+import os
+import re
+
+
+def select(item,keys):
+    return {k:item[k] for k in keys.split() if k in item}
+
+
+def direct_files(tree,r,app):
+    # The catalog flattens nested citation pointers. Only media immediately
+    # under the event can be linked without inheriting a shared source.
+    direct = set()
+    for depth,xid,tag,value,line in app.load("validate_gedcom",r.ROOT).validated_fields(tree,numbered=True):
+        if depth==0:
+            owner = xid
+        elif depth==1:
+            event = line
+        elif depth==2:
+            media = tag=="OBJE"
+            if media and re.fullmatch(r"@[^@]+@",value):
+                direct.add((event,value[1:-1],None))
+        elif depth==3 and media and tag=="FILE":
+            direct.add((event,owner,value))
+    return direct
+
+
+def event_data(found,sections,gaps,direct):
+    artifacts = set()
+    for entry in found["events"]:
+        rows = entry["records"]
+        fields = [f for row in rows for f in row["fields"]]
+        ids = sorted({aid for row in rows for aid in row["artifacts"]})
+        artifacts.update(ids)
+        refs = [[row["owner"],row["line"],tag,x] for row in rows for tag,x in row["refs"]
+                if tag in ("SOUR","OBJE")]
+        anchor = select(entry,"owner role line")
+        sections["events"].append(dict(anchor,fields=fields,refs=refs,artifact_ids=ids))
+        if not any(f[2]=="PAGE" for f in fields):
+            gaps.add("missing_page")
+        if not any(ref[2]=="SOUR" for ref in refs) and not any(f[2]=="SOUR" for f in fields):
+            gaps.add("missing_source")
+        if entry["unresolved"] or any(row["unresolved"] for row in rows):
+            gaps.add("unresolved_reference")
+        for row in rows:
+            for path in row["files"]:
+                linked = ((entry["line"],row["owner"],path) in direct or
+                          (entry["line"],row["owner"],None) in direct and row["tag"]=="FILE")
+                key = "copies" if linked else "source_files"
+                sections[key].append(dict(anchor,file=path,sha256=found["documents"][path],
+                    origin="gedcom_file",record_owner=row["owner"],record_line=row["line"]))
+    for capture in found.get("captures",[]):
+        artifacts.add(capture["artifact"])
+        sections["copies"].append(dict(select(capture,"xref line receipt artifact file sha256 resource locator"),
+                                       origin="receipt"))
+    if found.get("other_captures"):
+        gaps.add("other_or_stale_receipts")
+    if not sections["events"]:
+        gaps.add("event_not_linked")
+    if not sections["copies"]:
+        gaps.add("no_event_copy_verified")
+    return artifacts
+
+
+def reviewed_artifacts(found,snapshot,artifacts,sections,gaps):
+    mismatches = list(found["hash_mismatches"])
+    for receipt in found.get("captures",[]):
+        aid = receipt["artifact"]
+        row = snapshot.rows["artifacts"].get(aid) if snapshot else None
+        if not row:
+            gaps.add("unregistered_receipt")
+            continue
+        expected = row["fields"].get("sha256","").strip().lower()
+        if not expected:
+            gaps.add("no_registered_digest")
+        elif expected!=receipt["sha256"]:
+            pair = [aid,receipt["file"]]
+            if pair not in mismatches:
+                mismatches.append(pair)
+    sections["hash_mismatches"] = mismatches
+    if mismatches:
+        gaps.add("artifact_hash_mismatch")
+        artifacts.difference_update(aid for aid,_ in mismatches)
+
+
+def page_overlap(review,locator,span,fields):
+    interval = review["interval"](span) if span else None
+    if not locator or not interval:
+        return None
+    for line,_,tag,text in fields:
+        if tag!="PAGE":
+            continue
+        match = re.fullmatch(r"(.+?)\s+(?:page|p\.?|стр\.?|с\.?)\s*(\d{1,12})",review["norm"](text))
+        if (match and review["norm"](locator)==match[1]
+                and interval[0]<=int(match[2])<=interval[1]):
+            return line
+    return None
+
+
+def person_context(db,r,pid,reg,snapshot,artifacts,sections,gaps):
+    review = r.review
+    if pid not in review["persons"](reg):
+        raise ValueError("unavailable stored person")
+    person = review["person"](db,reg,pid,True)
+    for row in person["claims"]:
+        claim = snapshot.claim(row["claim_id"].strip(),brief=True)
+        scope = "shared_artifact" if artifacts.intersection(claim["support"]+claim["against"]) else "person_context"
+        sections["claims"].append(dict(select(claim,"claim_id status support against groups origin gaps"),
+            scope=scope,text=claim["text"][:240],truncated=len(claim["text"])>240))
+        if claim["against"]:
+            sections["conflicts"].append(dict(kind="counterevidence",scope=scope,
+                claim_id=claim["claim_id"],against=claim["against"]))
+    sections["claims"].sort(key=lambda row:row["scope"]!="shared_artifact")
+    if not any(c["scope"]=="shared_artifact" for c in sections["claims"]):
+        gaps.add("no_claim_linked_by_artifact")
+    if person["unconfirmed"]:
+        gaps.add("unconfirmed_searches_omitted")
+    if not person["searches"]:
+        gaps.add("no_confirmed_card_search")
+    holds = set()
+    for row in person["searches"]:
+        if row["coverage"]!="complete":
+            gaps.add("search_coverage_incomplete")
+        sections["searches"].append(dict(select(row,"id key version resource locator range reviewed result coverage"),
+                                          scope="person_context"))
+        holds.update(item["key"] for item in row.get("scan_reviews",[]))
+    for path,version,line,row in reg.get("log",[]):
+        if pid not in review["split_ids"](row,"target_person_ids"):
+            continue
+        sections["searches"].append(dict(scope="person_context",id=row["search_id"],
+            result=row["result_status"],coverage="unknown",key=path,version=version,line=line,
+            locator=row.get("locator",""),reviewed=row.get("reviewed","")))
+    fields = [f for e in sections["events"] for f in e["fields"]]
+    for search in sections["searches"]:
+        line = page_overlap(review,search.get("locator",""),search.get("reviewed",""),fields)
+        if line and search["result"] in ("not_found","negative"):
+            sections["conflicts"].append(dict(kind="possible_negative_overlap",search=search["id"],
+                page_line=line,scope="locator_only"))
+    sections["searches"].sort(key=lambda row:not page_overlap(review,row.get("locator",""),
+                                                            row.get("reviewed",""),fields))
+    return holds
+
+
+def scan_context(db,r,sections,holds,gaps):
+    legacy = []
+    def attached(row,key):
+        return any(row["file"]==x["file"] or row["sha256"]==x["sha256"] for x in sections[key])
+    fields = [f for e in sections["events"] for f in e["fields"]]
+    for row in r.review["scan_rows"](db,legacy):
+        copy = attached(row,"copies")
+        source = attached(row,"source_files")
+        overlap = page_overlap(r.review,row["locator"],row["range"],fields)
+        if copy or source or row["key"] in holds or overlap:
+            scope = ("copy" if copy else "source_context" if source else
+                     "person_context" if row["key"] in holds else "locator_only")
+            sections["scan_reviews"].append(dict(select(row,"key version status resource locator range"),
+                                                  scope=scope))
+    if legacy:
+        gaps.add("invalid_scan_cards")
+    if any(row["status"] in ("pending","unclear","stale") for row in sections["scan_reviews"]):
+        gaps.add("human_scan_review")
+    if any(row["status"]=="possible" for row in sections["scan_reviews"]):
+        gaps.add("possible_reading_needs_verification")
+
+
+def run(a,r,app):
+    with closing(r.connect(r.DB)) as db:
+        root = r.ROOT.lstat()
+        with r._sqlite_guard["directory_lock"](r.ROOT/"evidence-v1",root):
+            if not os.path.samestat(root,r.ROOT.lstat()):
+                raise ValueError("changed workspace")
+            db.execute("begin")
+            return locked(a,r,app,db)
+
+
+def locked(a,r,app,db):
+    gate,index = app.load("dispatch",r.ROOT),app.load("local_index",r.ROOT)
+    api = app.load("identity",r.ROOT)
+    catalog = app.load("catalog",r.ROOT)
+    page = argparse.Namespace(**vars(a))
+    page.offset = 0
+    found = catalog.find(page,r,index,gate,app)
+    cat = json.loads(r.reviewed_input(a.catalog,a.digest,"catalog"),object_pairs_hook=r.unique_object)
+    # Verify all candidates once, independently of the output cursor. Reuse
+    # already verified digests when following the remaining catalog links.
+    if found["next_offset"] is not None:
+        page.offset = found["next_offset"]
+        page.limit = found["candidate_count"]-page.offset
+        tail = catalog.lookup(page,r,index,gate,cat,found["documents"],a.xref,a.event)
+        if tail["next_offset"] is not None or len(tail["candidates"])!=page.limit:
+            raise ValueError("incomplete catalog")
+        found["hash_mismatches"].extend(tail["hash_mismatches"])
+    history = api.history(r,app)
+    states = api.live_states(cat["tree"],r,app,history)
+    ids = [p for (x,p),state in states.items() if x==a.xref and state=="confirm"]
+    pid = ids[0] if len(ids)==1 else None
+    sections = {k:[] for k in ("events","copies","source_files","claims","searches","conflicts","scan_reviews")}
+    gaps = set()
+    tree = r.read(cat["tree"],exact=True)
+    if r.sha(tree)!=cat["sha256"]:
+        raise ValueError("changed tree")
+    artifacts = event_data(found,sections,gaps,direct_files(tree,r,app))
+    with redirect_stdout(io.StringIO()):
+        r.verify_snapshot(db,True)
+    revision = r.revision(db)
+    holds = set()
+    reg = r.review["registers"](db,r.boundary,r.REGISTERS) if pid or found.get("captures") else {}
+    snapshot = None
+    if pid or reg.get("artifacts"):
+        snapshot = app.load("evidence",r.ROOT).Snapshot(db,revision,r.case_format,r.boundary)
+    reviewed_artifacts(found,snapshot,artifacts,sections,gaps)
+    if pid:
+        holds = person_context(db,r,pid,reg,snapshot,artifacts,sections,gaps)
+    else:
+        gaps.add("no_current_identity")
+    scan_context(db,r,sections,holds,gaps)
+    if gaps.intersection({"human_scan_review","invalid_scan_cards"}):
+        step = "human_scan_review"
+    elif sections["hash_mismatches"]:
+        step = "verify_artifact_hash"
+    elif not pid:
+        step = "review_identity"
+    elif sections["conflicts"] or "possible_reading_needs_verification" in gaps:
+        step = "compare_original_and_counterevidence"
+    elif not sections["events"]:
+        step = "check_event_assignment"
+    elif not sections["copies"]:
+        step = "locate_original"
+    else:
+        step = "inspect_original_and_locator"
+    app.recheck()
+    if api.history(r,app)!=history or r.sha(r.read(cat["tree"],exact=True))!=cat["sha256"]:
+        raise ValueError("changed inputs")
+    counts = {key:len(rows) for key,rows in sections.items()}
+    end = a.offset+a.limit
+    return dict(schema=1,revision=revision,xref=a.xref,event=a.event,tree_sha256=cat["sha256"],
+                candidate_count=found["candidate_count"],person_id=pid,counts=counts,gaps=sorted(gaps),next_step=step,
+                next_offset=end if max(counts.values())>end else None,
+                verified_fact=False,coverage_complete=False,authorized=False,
+                **{k:rows[a.offset:end] for k,rows in sections.items()})
+
+
+def main(args,r,app):
+    parser = argparse.ArgumentParser(prog="fact",allow_abbrev=False)
+    for name in ("catalog","digest","xref","event"):
+        parser.add_argument(name)
+    parser.add_argument("--json",action="store_true",required=True)
+    parser.add_argument("--limit",type=int,default=5)
+    parser.add_argument("--offset",type=int,default=0)
+    parser.set_defaults(also=[],brief=False)
+    a = parser.parse_args(args)
+    if not 1<=a.limit<=100 or a.offset<0:
+        raise ValueError("invalid fact page")
+    try:
+        result = run(a,r,app)
+        print(json.dumps(result,sort_keys=True,separators=(",",":")))
+    except (ValueError,TypeError,KeyError,AttributeError,RecursionError,IndexError,OSError):
+        raise ValueError("invalid or changed fact inputs, check catalog, identity and store drift") from None

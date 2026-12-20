@@ -14,8 +14,8 @@ FILES = """
 .github/ISSUE_TEMPLATE/feature.yml
 .github/ISSUE_TEMPLATE/feedback.yml
 .github/workflows/check.yml
-.gitattributes .gitignore AGENTS.md AGENT-SETUP.md LICENSE README.md README.en.md SECURITY.md
-examples/benchmark.json examples/card.json examples/sample.txt release.py toolkit.py
+.gitattributes .gitignore AGENTS.md AGENT-SETUP.md LICENSE README.md README.en.md GUIDE.md GUIDE.en.md SECURITY.md
+examples/benchmark.json examples/research-benchmark.md examples/card.json examples/sample.txt release.py toolkit.py
 tools/benchmark.py tools/local_index.py tools/preflight.py tools/private_sqlite.py tools/research.py
 tools/sector_pace.py tools/validate_gedcom.py tools/vision_local.swift
 tools/test_fts.py tools/test_gedcom_safety.py tools/test_local_index.py
@@ -25,7 +25,10 @@ tools/test_transactions.py tools/test_storage.py tools/test_catalog.py tools/tes
 tools/print_ocr.py tools/test_print_ocr.py
 tools/windows_fs.py tools/test_platforms.py
 tools/test_drift.py tools/test_cards.py tools/search_events.py tools/search_review.py tools/test_review.py examples/search-card.json
-tools/case_format.py tools/test_case.py tools/transfer.py tools/disk.py tools/library.py tools/test_features.py
+tools/case_format.py tools/evidence.py tools/dispatch.py tools/catalog.py tools/capture.py
+tools/identity.py tools/test_identity.py tools/materials.py tools/test_materials.py tools/decisions.py tools/test_decisions.py tools/branch_plan.py tools/test_branch_plan.py tools/local_mcp.py tools/test_local_mcp.py tools/test_pilot.py examples/pilot.md tools/scan_review.py tools/test_scan_review.py
+tools/fact.py tools/test_fact.py tools/duplicates.py tools/test_duplicates.py tools/draft.py tools/test_draft.py
+ tools/test_case.py tools/transfer.py tools/disk.py tools/library.py tools/test_features.py
 """.split()
 SENSITIVE = re.compile(
     r"/(?:Users|home)/[^/\s]+/|[A-Za-z]:[\\/]Users[\\/]|"

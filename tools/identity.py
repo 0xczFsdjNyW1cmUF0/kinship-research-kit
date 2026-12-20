@@ -1,0 +1,437 @@
+"""Private, manually reviewed GEDCOM identity links and read-only proposals."""
+import argparse
+from collections import defaultdict
+import csv
+from datetime import datetime, timezone
+import io
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+import unicodedata
+
+FOLDER = "identity-v1"
+PEOPLE = "registers/person-register.csv"
+
+
+class Refusal(ValueError):
+    pass
+
+
+def require(ok, message="invalid identity input"):
+    if not ok:
+        raise Refusal(message)
+
+
+def encode(item):
+    return json.dumps(item, sort_keys=True, separators=(",",":")).encode()
+
+
+def normal(name):
+    return " ".join(unicodedata.normalize("NFC",name).casefold().replace("/"," ").split())
+
+
+def dependency_index(tree,fields,individuals,r):
+    # Hash complete record bytes, never absolute line positions. Validation has
+    # already checked unique XREFs, pointer targets and reciprocal family links.
+    lines = tree.splitlines(keepends=True)
+    records = {}
+    links = defaultdict(set)
+    kinds = {}
+    names = defaultdict(set)
+    refs = defaultdict(set)
+    start = 0
+    owner = None
+    for depth,xid,kind,value,line in fields:
+        if depth==0:
+            if line>1:
+                records[owner] = r.sha(b"".join(lines[start:line-1]))
+            if kind=="TRLR":
+                break
+            owner,start = xid,line-1
+            kinds[owner] = kind
+        pointer = re.fullmatch(r"@([^@]+)@",value)
+        if pointer:
+            links[owner].add(pointer[1])
+    require(None in records and set(kinds)==set(records),"incomplete dependency index")
+    for x,row in individuals.items():
+        for _,name in row["names"]:
+            names[normal(name)].add(x)
+        for ref in row["refs"]:
+            refs[ref].add(x)
+
+    def dependencies(xref,pid):
+        if xref not in individuals:
+            return None
+        # Direct families and their members, not every distant relative.
+        # Follow supporting records transitively, including circular references.
+        pending = [xref,None]
+        seen = {}
+        while pending:
+            key = pending.pop()
+            if key in seen:
+                continue
+            require(key in records,"unresolved identity dependency")
+            seen[key] = records[key]
+            for target in links[key]:
+                if kinds.get(target)=="FAM" and key!=xref:
+                    continue
+                pending.append(target)
+        candidates = set(refs.get(pid,()))
+        for _,name in individuals[xref]["names"]:
+            candidates.update(names[normal(name)])
+        return r.sha(encode([records[None],sorted((k,v) for k,v in seen.items() if k is not None),
+                             sorted((x,records[x]) for x in candidates)]))
+    return dependencies
+
+
+def inputs(a,r,app,gate,index):
+    raw = r.reviewed_input(a.catalog,a.digest,"catalog")
+    cat = json.loads(raw,object_pairs_hook=r.unique_object)
+    require(cat["schema"]==1 and cat["workspace"]==r.workspace_id(),"wrong workspace")
+    return tree_inputs(cat["tree"],r,app,gate,index,cat)
+
+
+def live_states(tree_path,r,app,events,*,with_dependencies=False):
+    """Use a checked journal snapshot and current private inputs without a catalog."""
+    gate,index = app.load("dispatch",r.ROOT),app.load("local_index",r.ROOT)
+    path = gate.selected_file(tree_path,{".ged"},index,tree=True)
+    scoped = [item for item in events if item["tree"]==path]
+    if not scoped:
+        return {}
+    cat,individuals,_,people,register,dependencies = tree_inputs(path,r,app,gate,index)
+    latest = states(scoped,cat,people,dependencies,individuals)
+    if with_dependencies:
+        latest = {pair:(state,dependencies(*pair) if state!="revoke" else None)
+                  for pair,state in latest.items()}
+    recheck(r,cat,register)
+    return latest
+
+
+def tree_inputs(tree_path,r,app,gate,index,cat=None):
+    path = gate.selected_file(tree_path,{".ged"},index,tree=True)
+    tree = r.read(path,exact=True)
+    if cat is None:
+        cat = dict(tree=path,sha256=r.sha(tree),workspace=r.workspace_id())
+    else:
+        require(r.sha(tree)==cat["sha256"],"changed tree, rebuild catalog")
+    individuals = {}
+    families = {}
+    fields = app.load("validate_gedcom",r.ROOT).validated_fields(tree,numbered=True)
+    for depth,xid,tag,value,line in fields:
+        if depth==0:
+            owner,kind = xid,tag
+            if kind=="INDI":
+                individuals[owner] = dict(names=[],refs=[],spouses=[])
+            if kind=="FAM":
+                families[owner] = {}
+        elif depth==1 and kind=="INDI":
+            item = individuals[owner]
+            if tag=="NAME" and value:
+                r.events["text"](value,r.UNSAFE_CARD)
+                item["names"].append([line,value])
+            if tag=="REFN":
+                r.events["text"](value,r.UNSAFE_CARD)
+                item["refs"].append(value)
+            if tag=="FAMS":
+                item["spouses"].append(value.strip("@"))
+        elif depth==1 and kind=="FAM" and tag in {"HUSB","WIFE"}:
+            families[owner][value.strip("@")] = tag
+    people = {}
+    raw = r.read(PEOPLE,exact=True)
+    for line,row in r.boundary["register_records"]("people",raw):
+        pid = r.events["identifier"](row["person_id"].strip(),r.UNSAFE_CARD)
+        require(pid not in people,"duplicate person ID")
+        label = r.events["text"](row["preferred_label"],r.UNSAFE_CARD)
+        people[pid] = dict(label=label,line=line,sha256=r.sha(encode(row)))
+    return cat,individuals,families,people,r.sha(raw),dependency_index(tree,fields,individuals,r)
+
+
+def history(r,app):
+    folder = r.ROOT/FOLDER
+    events = []
+    if not os.path.lexists(folder):
+        return events
+    app.check_folder(folder)
+    prev = None
+    for i,path in enumerate(sorted(folder.iterdir()),1):
+        raw = r.read(f"{FOLDER}/{path.name}",exact=True)
+        digest = r.sha(raw)
+        require(path.name==f"{i:08d}-{digest}.json","changed identity journal")
+        item = json.loads(raw,object_pairs_hook=r.unique_object)
+        require(type(item["schema"]) is int and item["schema"] in {1,2},"unknown identity schema")
+        keys = "schema workspace tree tree_sha256 person_sha256 xref person_id decision reviewer reason at previous"
+        if item["schema"]==2:
+            keys += " dependencies_sha256"
+            require(re.fullmatch("[0-9a-f]{64}",item["dependencies_sha256"]))
+        r.events["fields"](item,keys)
+        require(item["previous"]==prev and item["workspace"]==r.workspace_id()
+                and item["decision"] in {"confirm","reject","revoke"},"invalid identity history")
+        for key in ("xref","person_id","reviewer"):
+            r.events["identifier"](item[key],r.UNSAFE_CARD)
+        r.events["text"](item["reason"],r.UNSAFE_CARD)
+        events.append(dict(item,sha256=digest))
+        prev = digest
+    return events
+
+
+def states(events,cat,people,dependencies,individuals):
+    latest = {}
+    for item in events:
+        if item["tree"]!=cat["tree"]:
+            continue
+        pair = item["xref"],item["person_id"]
+        latest[pair] = item
+    for pair,item in latest.items():
+        current = (item["tree_sha256"]==cat["sha256"] if item["schema"]==1 else
+                   item["dependencies_sha256"]==dependencies(*pair))
+        current = current and item["person_sha256"]==people.get(pair[1],{}).get("sha256")
+        latest[pair] = item["decision"] if current or item["decision"]=="revoke" else "stale"
+    # A rollback can bring two otherwise valid approvals back into conflict.
+    invalid = [pair for pair,value in latest.items() if value=="confirm"
+               and (pair[0] not in individuals or conflict(*pair,individuals,latest))]
+    for pair in invalid:
+        latest[pair] = "stale"
+    return latest
+
+
+def conflict(xref,pid,individuals,latest):
+    refs = individuals[xref]["refs"]
+    if (refs and refs!=[pid]) or any(pid in row["refs"] for x,row in individuals.items() if x!=xref):
+        return "REFN conflict"
+    if any((x==xref or p==pid) and (x,p)!=(xref,pid) and d=="confirm" for (x,p),d in latest.items()):
+        return "mapping conflict"
+    return None
+
+
+def documents(r,gate,index,cat):
+    for key,digest in sorted(cat["documents"].items()):
+        if Path(key).suffix.lower() not in {".txt",".md"}:
+            continue
+        gate.selected_file(key,{".txt",".md"},index)
+        data = r.read(key,exact=True)
+        require(r.sha(data)==digest,"changed document, rebuild catalog")
+        yield key,data
+
+
+def mentions(a,r,gate,index,cat,individuals,people):
+    names = defaultdict(set)
+    labels = defaultdict(set)
+    for x,row in individuals.items():
+        for _,name in row["names"]:
+            names[normal(name)].add(x)
+    for pid,row in people.items():
+        labels[normal(row["label"])].add(pid)
+
+    def mention(path,line,name,role,locator,xrefs=(),pids=()):
+        for value in (name,role,locator):
+            r.events["text"](value,r.UNSAFE_CARD)
+        xs = set(xrefs) | names.get(normal(name),set())
+        ps = set(pids) | labels.get(normal(name),set())
+        require(xs<=individuals.keys() and ps<=people.keys(),"unknown mention ID")
+        for x in xs:
+            ps.update(p for p in individuals[x]["refs"] if p in people)
+        return dict(document=path,line=line,name=name,role=role,locator=locator,
+                    xrefs=sorted(xs),person_ids=sorted(ps),ambiguous=len(xs)>1 or len(ps)>1,
+                    refn={x:individuals[x]["refs"] for x in sorted(xs)})
+
+    for x,row in individuals.items():
+        for line,name in row["names"]:
+            yield mention(cat["tree"],line,name,"INDI",x,[x])
+    lengths = sorted({len(n.split()) for n in names.keys() | labels.keys() if n})
+    for key,data in documents(r,gate,index,cat):
+        for line,text in enumerate(data.decode("utf-8-sig").splitlines(),1):
+            # Preserve spelling. Match whole names only, never infer from a partial token.
+            tokens = list(re.finditer(r"[\w.-]+",text))
+            xs = {t.group() for t in tokens if t.group() in individuals}
+            ps = {t.group() for t in tokens if t.group() in people}
+            for start,t in enumerate(tokens):
+                for size in lengths:
+                    if start+size>len(tokens):
+                        continue
+                    name = text[t.start():tokens[start+size-1].end()].strip(".")
+                    if normal(name) in names or normal(name) in labels:
+                        yield mention(key,line,name,"text",f"{line}:{t.start()+1}",xs,ps)
+    if a.csv:
+        path,digest = a.csv
+        raw = r.reviewed_input(path,digest,"mentions")
+        text = raw.decode("utf-8-sig")
+        r.boundary["check_quotes"](text)
+        reader = csv.DictReader(io.StringIO(text,newline=""),strict=True)
+        fields = reader.fieldnames or []
+        require({"name","role","locator"}<=set(fields) and len(fields)==len(set(fields)))
+        for row in reader:
+            require(None not in row and None not in row.values())
+            yield mention(digest,reader.line_num,row["name"],row["role"],row["locator"],
+                          [row["xref"]] if row.get("xref") else [],
+                          [row["person_id"]] if row.get("person_id") else [])
+
+
+def propose(a,r,app,gate,index,cat,individuals,families):
+    owner = a.family or a.xref
+    role = "INDI"
+    if a.family:
+        require(a.family in individuals[a.xref]["spouses"] and a.xref in families.get(a.family,{}),
+                "not a verified spouse")
+        role = families[a.family][a.xref]
+    saved = app.load("capture",r.ROOT).selected({(owner,a.event)},r,app,gate,index)
+    hits = [x for x in saved if x["receipt"]==a.receipt and x["tree"]==cat["tree"]
+            and x["tree_sha256"]==cat["sha256"] and x["event_linked"]]
+    require(len(hits)==1,"missing, stale or unlinked receipt")
+    item = hits[0]
+    raw = r.read(cat["tree"],exact=True)
+    # Keep every existing citation scoped to its parent. Application IDs are
+    # not GEDCOM pointers, even when their spelling happens to match.
+    validate = app.load("validate_gedcom",r.ROOT)
+    records = app.load("catalog",r.ROOT).tree_data(raw,validate,r)
+    part = next(p for p in records[owner]["parts"] if p["line"]==item["line"])
+    view = app.load("catalog",r.ROOT).event_view(records,owner,part)
+    scope = {(row["owner"],row["line"]) for row in view["records"]}
+    before = []
+    stack = []
+    for depth,xid,tag,value,line in validate.validated_fields(raw,numbered=True):
+        if depth==0:
+            current = xid
+        if depth<=1:
+            selected = (current,line) in scope
+        del stack[depth:]
+        if selected and tag in {"SOUR","OBJE","PAGE","FILE"} and value:
+            try:
+                r.events["text"](value,r.UNSAFE_CARD)
+            except ValueError:
+                value = None
+            before.append(dict(owner=current,line=line,parent=stack[-1] if stack else None,
+                               tag=tag,value=value))
+        stack.append(line)
+    proposed = [["SOUR",item["resource"]],["PAGE",item["locator"]],
+                ["OBJE",item["artifact"]],["FILE",item["file"]]]
+    return dict(owner=owner,role=role,event=a.event,line=item["line"],receipt=item["receipt"],
+                media_sha256=item["sha256"],existing=before,proposed=proposed,
+                review_existing=bool(before),pointers_resolved=False,tree_written=False)
+
+
+def run(a,r,app):
+    gate,index = app.load("dispatch",r.ROOT),app.load("local_index",r.ROOT)
+    cat,individuals,families,people,register,dependencies = inputs(a,r,app,gate,index)
+    events = history(r,app)
+    latest = states(events,cat,people,dependencies,individuals)
+    previous = events[-1]["sha256"] if events else None
+    context = [cat["workspace"],a.digest,register,a.csv[1] if a.csv else None]
+    head = r.sha(encode([*context,previous]))
+    result = dict(schema=1,head=head,tree_sha256=cat["sha256"],register_sha256=register,
+                  verified_fact=False,coverage_complete=False)
+    if a.action=="queue":
+        require(0<a.limit<=100 and min(a.offset,a.history_offset,a.states_offset)>=0)
+        page = []
+        total = 0
+        for total,row in enumerate(mentions(a,r,gate,index,cat,individuals,people),1):
+            if a.offset<total<=a.offset+a.limit:
+                row["alternatives"] = [dict(xref=x,person_id=p,state=latest.get((x,p),"pending"),
+                    conflict=conflict(x,p,individuals,latest)) for x in row["xrefs"] for p in row["person_ids"]]
+                page.append(row)
+        result.update(mentions=page,count=total,next_offset=a.offset+a.limit if total>a.offset+a.limit else None)
+        scoped = [item for item in events if item["tree"]==cat["tree"]]
+        mappings = [dict(xref=x,person_id=p,state=d) for (x,p),d in latest.items()]
+        for key,rows,start in (("history",scoped,a.history_offset),("states",mappings,a.states_offset)):
+            end = start+a.limit
+            result[key] = rows[start:end]
+            result[key+"_count"] = len(rows)
+            result["next_"+key+"_offset"] = end if end<len(rows) else None
+    else:
+        pair = a.xref,a.person_id
+        for key in pair:
+            r.events["identifier"](key,r.UNSAFE_CARD)
+        require(a.xref in individuals and a.person_id in people,"unknown mapping ID")
+        current = latest.get(pair)
+        issue = conflict(*pair,individuals,latest)
+        result.update(xref=a.xref,person_id=a.person_id)
+        if a.action=="diff":
+            require(current=="confirm" and not issue,"current manual confirmation required")
+            result.update(propose(a,r,app,gate,index,cat,individuals,families))
+        else:
+            require(head==a.head,"changed inputs or decision history")
+            if a.decision=="confirm":
+                require(not issue,issue)
+            if a.decision=="revoke":
+                require(current in {"confirm","reject","stale"},"nothing to revoke")
+            else:
+                require(current not in {"confirm","reject"},"revoke prior decision first")
+            item = dict(schema=2,workspace=cat["workspace"],tree=cat["tree"],tree_sha256=cat["sha256"],
+                        dependencies_sha256=dependencies(*pair),
+                        xref=a.xref,person_id=a.person_id,person_sha256=people[a.person_id]["sha256"],
+                        reviewer=r.events["identifier"](a.reviewer,r.UNSAFE_CARD),decision=a.decision,
+                        reason=a.reason,at=datetime.now(timezone.utc).isoformat(),previous=previous)
+            payload = encode(item)
+            digest = r.sha(payload)
+            name = f"{len(events)+1:08d}-{digest}.json"
+            index.check_disk()
+            folder = r.ROOT/FOLDER
+            app.recheck()
+            r.private(folder)
+            app.check_folder(folder)
+            with tempfile.TemporaryDirectory(dir=folder) as tmp:
+                temp = Path(tmp)/name
+                app.write_new(temp,payload)
+                for _ in documents(r,gate,index,cat):
+                    pass
+                if a.csv:
+                    r.reviewed_input(*a.csv,"mentions")
+                app.recheck()
+                recheck(r,cat,register)
+                app.check_folder(folder)
+                r.case_format["publish"](temp,folder/name)
+            require(history(r,app)[-1]["sha256"]==digest)
+            result.update(decision=item,head=r.sha(encode([*context,digest])))
+    recheck(r,cat,register)
+    return result
+
+
+def recheck(r,cat,register):
+    require(r.sha(r.read(PEOPLE,exact=True))==register and r.workspace_id()==cat["workspace"]
+            and r.sha(r.read(cat["tree"],exact=True))==cat["sha256"],"changed identity inputs")
+
+
+def main(args,r,app):
+    parser = argparse.ArgumentParser(prog="identity",allow_abbrev=False)
+    sub = parser.add_subparsers(dest="action",required=True)
+    for action in ("queue","decide","diff"):
+        p = sub.add_parser(action,allow_abbrev=False)
+        p.add_argument("catalog")
+        p.add_argument("digest")
+        p.add_argument("--json",action="store_true",required=True)
+        p.set_defaults(csv=None)
+        if action!="diff":
+            p.add_argument("--csv",nargs=2,metavar=("PATH","SHA256"))
+        if action=="queue":
+            p.add_argument("--offset",type=int,default=0)
+            p.add_argument("--history-offset",type=int,default=0)
+            p.add_argument("--states-offset",type=int,default=0)
+            p.add_argument("--limit",type=int,default=20)
+            continue
+        p.add_argument("xref")
+        p.add_argument("person_id")
+        if action=="decide":
+            p.add_argument("decision",choices=("confirm","reject","revoke"))
+            p.add_argument("--head",required=True)
+            p.add_argument("--reviewer",required=True)
+            p.add_argument("--manual",action="store_true",required=True)
+        else:
+            p.add_argument("event")
+            p.add_argument("receipt")
+            p.add_argument("--family")
+    a = parser.parse_args(args)
+    try:
+        if a.action=="decide":
+            reason = sys.stdin.buffer.read(4097)
+            require(len(reason)<=4096,"reason too long")
+            a.reason = r.events["text"](reason.decode("utf-8-sig").strip(),r.UNSAFE_CARD)
+        root = r.ROOT.lstat()
+        with r._sqlite_guard["directory_lock"](r.ROOT/FOLDER,root):
+            require(os.path.samestat(root,r.ROOT.lstat()))
+            print(encode(run(a,r,app)).decode())
+    except Refusal:
+        raise
+    except (ValueError,TypeError,KeyError,AttributeError,RecursionError,IndexError,OSError,csv.Error,StopIteration):
+        raise ValueError("invalid or inaccessible private identity input") from None

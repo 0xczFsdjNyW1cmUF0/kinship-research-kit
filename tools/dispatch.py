@@ -1,0 +1,279 @@
+"""Private checks before assigning a search. Never open a GEDCOM or CSV locator."""
+from collections import defaultdict, deque
+import contextlib
+import io
+import json
+from pathlib import Path
+import re
+import runpy
+
+PREFIX = "krk-dispatch-"
+MEDIA = {".png",".jpg",".jpeg",".tif",".tiff",".heic",".pdf",".webp",".jp2",".djvu"}
+
+
+def require(ok, message="invalid dispatch request"):
+    if not ok:
+        raise ValueError(message)
+
+
+def encode(value):
+    return json.dumps(value, sort_keys=True, separators=(",",":")).encode()
+
+
+def selected_file(path, extensions, index, *, tree=False):
+    require(isinstance(path, str) and path and path == Path(path).as_posix()
+            and not Path(path).is_absolute() and "\\" not in path and ":" not in path
+            and Path(path).suffix.casefold() in extensions)
+    for part in Path(path).parts:
+        require(not part.startswith(".") and
+                (part.casefold() not in index.SKIP or (tree and part == "gedcom-working")))
+    return path
+
+
+def tree_report(raw, spec, r):
+    unsafe = r.UNSAFE_CARD
+    fields = runpy.run_path(str(Path(__file__).with_name("validate_gedcom.py")))["validated_fields"](raw)
+    records = defaultdict(list)
+    types = {}
+    for depth, key, tag, value in fields:
+        if depth == 0:
+            owner = key
+            if key:
+                r.events["text"](key,unsafe)
+                types[key] = tag
+        elif owner:
+            records[owner].append((depth,tag,value))
+    target = spec["xref"]
+    require(types.get(target) == "INDI", "unknown person pointer")
+    for key, rows in records.items():
+        for depth, tag, value in rows:
+            if depth==1 and tag=="REFN" and types[key]=="INDI" and (
+                    (key==target and value!=spec["person"]) or (key!=target and value==spec["person"])):
+                raise ValueError("review conflicting REFN")
+    refs = set()
+    seen = set()
+    queue = deque([target])
+    facts = []
+    citations = []
+    files = set()
+    omitted = 0
+    parental = {v[1:-1] for d,t,v in records[target] if d==1 and t=="FAMC"}
+    while queue:
+        owner = queue.popleft()
+        if owner in seen:
+            continue
+        seen.add(owner)
+        kind = types[owner]
+        for depth, tag, value in records[owner]:
+            if depth == 1:
+                event = tag
+            if kind in ("INDI","FAM") and event not in (spec["event"],"SOUR","OBJE","NOTE","SNOTE","FAMS","FAMC"):
+                continue
+            if tag == "FAMC" or (tag=="FAMS" and kind != "INDI"):
+                continue
+            if tag in ("SOUR","NOTE","SNOTE","OBJE","REPO","FAMC","FAMS"):
+                pointer = re.fullmatch(r"@([^@]+)@",value)
+                if pointer and pointer[1] in types:
+                    refs.add(pointer[1])
+                    queue.append(pointer[1])
+                    continue
+            if tag == "FILE":
+                files.add(value)
+            if tag in ("NOTE","SNOTE","TEXT","FILE"):
+                omitted += 1
+                continue
+            fact = kind in ("INDI","FAM") and event == spec["event"] and (
+                depth == 1 or (depth == 2 and tag in ("DATE","PLAC","TYPE")))
+            if fact or tag in ("SOUR","PAGE","TITL","CALN"):
+                if unsafe.search(value) or len(value) > 160 or tag in ("PHON","EMAIL","ADDR","SSN") or tag.startswith("_"):
+                    omitted += 1
+                    continue
+                (facts if fact else citations).append(dict(owner=owner,tag=tag,value=value))
+    return dict(xref=target,event=spec["event"],facts=facts,citations=citations,
+                parental_families_omitted=len(parental),linked_records=sorted(refs), withheld=omitted, file_references=len(files)), files
+
+
+def media_report(index, paths, references, terms, sha):
+    # Inventory metadata only. File contents require an explicit reviewed path.
+    candidates = []
+    inventory = []
+    groups = defaultdict(list)
+    for path in paths:
+        selected_file(path, MEDIA, index)
+        groups[sha(index.read(path))].append(path)
+    for key, stamp in index.inventory():
+        if Path(key).suffix.casefold() not in MEDIA:
+            continue
+        inventory.append((key,stamp))
+        if key in references or key in paths or any(
+                re.search(r"(?<![^\W_])"+re.escape(term)+r"(?![^\W_])",key,re.I) for term in terms):
+            candidates.append(dict(key=key, exact_link=key in references, hashed=key in paths))
+    keys = {k for k,_ in inventory}
+    require(set(paths) <= keys,"media inventory changed")
+    return dict(groups=dict(groups), candidates=sorted(candidates,key=lambda x:x["key"]),
+                indexed=len(inventory), unmatched_links=len(references-keys),
+                inventory_sha256=sha(encode(sorted(inventory))), content_complete=False)
+
+
+def inputs(r, a, db):
+    from types import SimpleNamespace
+    index = SimpleNamespace(**runpy.run_path(str(Path(__file__).with_name("local_index.py")),
+                                             init_globals={"WORKSPACE":r.ROOT}))
+    raw = r.reviewed_input(a.plan,a.sha256,"dispatch")
+    try:
+        plan = json.loads(raw.decode("utf-8-sig"),object_pairs_hook=r.unique_object)
+    except (ValueError,RecursionError):
+        raise ValueError("invalid dispatch JSON") from None
+    r.events["fields"](plan,"schema search tree media")
+    require(type(plan["schema"]) is int and plan["schema"] == 1)
+    spec = plan["tree"]
+    r.events["fields"](spec,"path sha256 person xref event")
+    for value in spec.values():
+        r.events["text"](value,r.UNSAFE_CARD)
+    require(re.fullmatch("[A-Z_0-9]+",spec["event"]))
+    r.events["strings"](plan["media"],r.UNSAFE_CARD)
+    reg = r.review["registers"](db,r.boundary,r.REGISTERS)
+    search = plan["search"]
+    ids,check = r.review["check"](db,search,r.events,r.UNSAFE_CARD,reg)
+    pid = spec["person"]
+    require(ids == {pid} and pid in r.review["persons"](reg),"unknown or ambiguous person")
+    path = selected_file(spec["path"],{".ged"},index,tree=True)
+    data = r.read(path,exact=True)
+    require(r.sha(data)==spec["sha256"],"changed tree")
+    tree,refs = tree_report(data,spec,r)
+    media = media_report(index,plan["media"],refs,[spec["xref"],pid,search["locator"]],r.sha)
+    for candidate in media["candidates"]:
+        r.events["text"](candidate["key"],r.UNSAFE_CARD)
+    app = r.catalog_app
+    identity = app.load("identity",r.ROOT)
+    journal = identity.history(r,app)
+    states = identity.live_states(path,r,app,journal)
+    pair = spec["xref"],pid
+    require(states.get(pair,"confirm")=="confirm" and not any(
+        key!=pair and (key[0]==pair[0] or key[1]==pid) and
+        (status=="confirm" or (status=="stale" and states.get(pair)!="confirm"))
+        for key,status in states.items()),"review identity conflict")
+    tree["mapping"] = states.get(pair,"unmapped")
+    api = app.load("capture",r.ROOT)
+    owners = {spec["xref"]} | {f["owner"] for f in tree["facts"]}
+    stored = api.selected({(x,spec["event"]) for x in owners},r,app,
+                          SimpleNamespace(selected_file=selected_file),index)
+    media["saved"] = [x for x in stored if x["tree"]==path and x["tree_current"]]
+    media["other_or_stale"] = len(stored)-len(media["saved"])
+    person = r.review["person"](db,reg,pid,False)
+    coverage = r.review["numeric_coverage"](db,search) if not check["restrictions"] else None
+    r.review["brief_check"](check)
+    return plan,dict(tree=tree,media=media,claim_ids=[c["claim_id"] for c in person["claims"]],
+                     artifact_ids=[c["artifact_id"] for c in person["artifacts"]],
+                     claims=person["claims"][:3],artifacts=person["artifacts"][:3],
+                     details_omitted=len(person["claims"])>3 or len(person["artifacts"])>3,
+                     history=check,ranges=coverage)
+
+
+def fingerprint(r, search):
+    return r.sha(encode({k:search.get(k) for k in (*r.review["PLAN"],*r.review["SCOPE"])}))
+
+
+def slots(db,r):
+    for key,v,card,_ in r.review["cards"](db):
+        if not key.startswith("@"+PREFIX) or card["status"] != "reserved":
+            continue
+        owner, = db.execute("select author from versions where id=?",(v,)).fetchone()
+        yield dict(key=key,version=v,owner=owner),json.loads(card["source"])
+
+
+def finish(db,r,a,recheck):
+    active = [(slot,meta) for slot,meta in slots(db,r) if slot["key"]==a.key]
+    require(len(active)==1,"no active assignment")
+    slot,meta = active[0]
+    require(slot["version"]==a.version and slot["owner"]==a.author,"assignment conflict")
+    restored = meta["workspace"]!=r.workspace_id()
+    require(restored==a.reconcile_restored and (not restored or a.cancel),"reconcile restored assignments")
+    summary = "cancelled without coverage"
+    if a.result:
+        key,version = a.result
+        row = r.head(db,key)
+        require(key.startswith("@") and row and str(row[0])==version and row[0]>a.version,"stale result")
+        body,author = db.execute("select body,author from versions where id=?",(row[0],)).fetchone()
+        card = json.loads(body)
+        prior_ids = {e["id"] for (raw,) in db.execute(
+            "select body from versions where path=? and id<=?",(key,a.version))
+            for e in json.loads(raw).get("searches",[])}
+        require(author==a.author and card.get("schema")==2 and r.review["active"](card) and any(
+            e["id"] not in prior_ids and e["link"]=="confirmed" and e["operator"]==a.author
+            and fingerprint(r,e)==meta["search"]
+            for e in card.get("searches",[])),"unrelated result")
+        for event in card.get("searches",[]):
+            if fingerprint(r,event)==meta["search"] and event["coverage"]=="complete":
+                require(r.review["consistent_range"](event),"invalid coverage")
+                require(not any(h["status"]!="possible" or event["result"]!="found"
+                                for h in r.review["scan_holds"](db,event)),"human reading required")
+        summary = key+" "+version
+    return save(db,r,a.key,a.version,a.author,"cancelled" if a.cancel else "reported",
+                summary,meta,recheck)
+
+
+def save(db,r,key,base,author,state,reason,meta,recheck):
+    rev = r.revision(db)
+    db.rollback()
+    card = dict(id=key[1:],branch="dispatch",kind="handoff",status=state,summary=reason,
+                next="Review coverage before assignment",source=encode(meta).decode(),base=base)
+    v = r.write_cards(db,author,[card],expected=rev,recheck=recheck,dispatch=True)
+    return dict(schema=1,key=key,revision=v,decision=state,owner=author,authorized=False,
+                coverage_complete=False)
+
+
+def inspect(db,r,a,recheck):
+    plan,report = inputs(r,a,db)
+    search,spec = plan["search"],plan["tree"]
+    norm = r.review["norm"]
+    area = r.sha(encode([norm(search.get(k,"")) for k in ("resource","fonds","inventory","locator")]))
+    question = r.sha(encode([spec["person"],spec["event"]]))
+    span = r.review["interval"](search["range"])
+    workspace = r.workspace_id()
+    binding = r.sha(encode([workspace,a.sha256,report["media"]]))
+    meta = dict(area=area,question=question,span=span,workspace=workspace,binding=binding,
+                search=fingerprint(r,search))
+    active = []
+    for slot,old in slots(db,r):
+        same = old["question"]==question
+        overlap = old["area"]==area and (not span or
+                  max(span[0],old["span"][0])<=min(span[1],old["span"][1]))
+        if same or overlap:
+            active.append(dict(slot,same_question=same,overlap=overlap,
+                               same_inputs=old["binding"]==binding))
+    ranges = report["ranges"]
+    decision = ("blocked" if report["history"]["decision"]=="unavailable" else
+                "in_progress" if active else "review_required" if not ranges else
+                "already_reviewed" if not ranges["gaps"] else "narrow_range" if ranges["reviewed"]
+                else "review_repeat" if report["history"]["decision"] in ("repeat_found","repeat_not_found","overlap")
+                else "review_local")
+    rev = r.revision(db)
+    report.update(schema=1,revision=rev,authorized=False,coverage_complete=False,
+                  decision=decision,active=active,plan_sha256=a.sha256)
+    report["review_sha256"] = r.sha(encode([workspace,report]))
+    if a.reserve is None:
+        require(a.review is None and a.reason is None)
+        return report
+    require(r.extended_format(db),"reserve requires cards-v2")
+    require(decision=="review_local" and a.review==report["review_sha256"],"assignment requires fresh review")
+    r.events["text"](a.reason,r.UNSAFE_CARD)
+    key = "@"+PREFIX+r.sha(encode([workspace,rev,meta]))
+    require(not r.head(db,key))
+    def confirm():
+        if recheck:
+            recheck()
+        require(workspace==r.workspace_id() and inputs(r,a,db)[1]["media"]==report["media"],
+                "changed assignment inputs")
+    return save(db,r,key,0,a.reserve,"reserved",a.reason,meta,confirm)
+
+
+def run(db,a,r,recheck):
+    identity = r.ROOT.lstat()
+    with r._sqlite_guard["directory_lock"](r.ROOT/"evidence-v1",identity):
+        require(r.os.path.samestat(identity,r.ROOT.lstat()))
+        db.execute("begin")
+        with contextlib.redirect_stdout(io.StringIO()):
+            r.verify_snapshot(db,True)
+        result = finish(db,r,a,recheck) if a.cmd=="finish" else inspect(db,r,a,recheck)
+    print(json.dumps(result))

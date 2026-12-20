@@ -41,6 +41,71 @@ def document(name):
             or bool(re.fullmatch(r"(?:sources/[\w-]+|previous-draft-[\d-]+|interview-note)\.md", name)))
 
 
+def history_key(key, row):
+    seq = row["seq"].strip()
+    if not re.fullmatch(r"[0-9]+", seq):
+        raise ValueError("invalid history seq")
+    try:
+        return key, int(seq)
+    except ValueError:
+        raise ValueError("invalid history seq") from None
+
+
+def register_delta(kind, prior, data, boundary):
+    """Report lost keys even if the total row count is unchanged."""
+    from collections import Counter, defaultdict
+
+    def rows(raw):
+        result = defaultdict(list)
+        primary = boundary["FIELDS"][kind].split()[0]
+        if raw is not None:
+            for _, row in boundary["register_records"](kind, raw):
+                key = row[primary].strip()
+                if kind == "history":
+                    key = history_key(key, row)
+                result[key].append(row)
+        counts = Counter({k:len(v) for k,v in result.items()})
+        return counts, result
+
+    previous, old = rows(prior)
+    updated, new = rows(data)
+    before = set(headers(prior)) if prior is not None else set()
+    after = set(headers(data))
+    changed = []
+    ambiguous = []
+    for key in sorted(old.keys() & new.keys()):
+        if previous[key] != 1 or updated[key] != 1:
+            ambiguous.append(key)
+            continue
+        a, b = old[key][0], new[key][0]
+        fields = sorted(f for f in before & after if a[f] != b[f])
+        if fields:
+            changed.append(dict(id=key, fields=fields,
+                                cleared=[f for f in fields if a[f].strip() and not b[f].strip()]))
+    return dict(removed_ids=sorted((previous-updated).elements()),
+                added_ids=sorted((updated-previous).elements()),
+                removed_columns=sorted(before-after), added_columns=sorted(after-before),
+                changed_rows=changed, ambiguous_ids=ambiguous)
+
+
+def headers(data):
+    import csv
+    try:
+        return next(csv.reader(io.StringIO(data.decode("utf-8-sig"), newline=""), strict=True), [])
+    except csv.Error as error:
+        raise ValueError("invalid CSV header") from error
+
+
+def column_report(files, boundary):
+    result = {}
+    for name, kind in TABLES.items():
+        required = set(boundary["FIELDS"][kind].split())
+        if name in files or name in REQUIRED:
+            found = set(headers(files[name])) if name in files else set()
+            result[name] = dict(missing=sorted(required-found), additional=sorted(found-required))
+    return result
+
+
 def audit(files, boundary):
     """Check identifiers across the entire revision, including forward references."""
     missing = REQUIRED.difference(files)
@@ -59,10 +124,7 @@ def audit(files, boundary):
             if not key or re.search(r"[;,\x00-\x1f]", key):
                 raise ValueError(f"{loc} invalid {primary}")
             if kind == "history":
-                seq = row["seq"].strip()
-                if not re.fullmatch(r"[0-9]+", seq):
-                    raise ValueError(f"{loc} invalid seq")
-                key = (key, int(seq))
+                key = history_key(key, row)
             if key in ids[kind]:
                 raise ValueError(f"{loc} duplicate identifier")
             ids[kind].add(key)
@@ -103,7 +165,7 @@ def inventory(source):
     return names
 
 
-def scan(source, load, boundary, check_folder):
+def scan(source, load, boundary, check_folder, *, inspect_json=False):
     check_folder(source)
     boundary["workspace"](source)
     names = inventory(source)
@@ -121,6 +183,11 @@ def scan(source, load, boundary, check_folder):
         if b"\0" in data:
             raise ValueError("binary case input")
         data.decode("utf-8-sig")
+    if inspect_json:
+        columns = column_report(files, boundary)
+        if any(c["missing"] for c in columns.values()):
+            print(json.dumps(dict(schema=1, error="missing_required_fields", importable=False, columns=columns)))
+            raise SystemExit(2)
     counts = audit(files, boundary)
     excluded = sorted(names.difference(mapping))
     hashes = {key: reader.sha(data) for key, data in files.items()}
@@ -187,11 +254,14 @@ def run(args, r, app):
         target = other
     else:
         def read_source():
-            return scan(other, app.load, boundary, app.check_folder)
+            return scan(other, app.load, boundary, app.check_folder,
+                        inspect_json=opt.action == "inspect" and opt.json)
         files, counts, excluded, digest = read_source()
         if opt.action == "inspect":
             if opt.json:
                 print(json.dumps(dict(schema=1, sha256=digest, rows=counts, excluded=excluded,
+                                      columns=column_report(files,boundary),importable=True,
+                                      scope="recognized_files_only",review_exclusions=bool(excluded),
                                       included={key:r.sha(data) for key,data in files.items()}),
                                  sort_keys=True))
                 return

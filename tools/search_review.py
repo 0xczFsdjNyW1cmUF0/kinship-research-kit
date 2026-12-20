@@ -110,6 +110,76 @@ def matches(db, plan, correcting=None):
     return rows
 
 
+def folios(value):
+    match = re.fullmatch(r"([1-9][0-9]{0,11})(r|v|л|об)(?:\s*[-–—]\s*([1-9][0-9]{0,11})(r|v|л|об))?",value.strip().lower())
+    if match:
+        lo = 2*int(match[1]) + (match[2] in ("v","об"))
+        hi = 2*int(match[3]) + (match[4] in ("v","об")) if match[3] else lo
+        if lo<=hi:
+            return lo,hi
+
+
+def scan_rows(db,legacy=None):
+    for key,vid,card,_ in cards(db):
+        if not key.startswith("@krk-scan-"):
+            continue
+        try:
+            item = json.loads(card["source"])
+            original = {k:item[k] for k in ("schema","file","sha256","resource","locator","range","reason","author")}
+            expected = "@krk-scan-"+hashlib.sha256(json.dumps(original,sort_keys=True).encode()).hexdigest()
+            status = card["status"]
+            valid = (card["branch"]=="scan-review" and card["kind"]=="handoff" and key==expected
+                     and type(item["schema"]) is int and item["schema"]==1
+                     and all(isinstance(v,str) and v.strip() for k,v in original.items() if k!="schema")
+                     and re.fullmatch("[0-9a-f]{64}",item["sha256"]))
+            writer, = db.execute("select author from versions where id=?",(vid,)).fetchone()
+            if status=="pending":
+                valid = valid and item==original and writer==item["author"] and card["base"]==0
+            else:
+                valid = (valid and status in ("possible","unclear","excluded")
+                         and set(item)==set(original)|{"human","original_read","reading","reviewer"}
+                         and item["human"] is True and item["original_read"] is True
+                         and writer==item["reviewer"] and writer.casefold()!=item["author"].casefold()
+                         and isinstance(item["reading"],str) and item["reading"].strip()
+                         and card["base"]>0)
+        except (ValueError,TypeError,KeyError,RecursionError):
+            valid = False
+        if not valid:
+            if legacy is not None:
+                legacy.append(dict(key=key,version=vid))
+            continue
+        if status in ("excluded","possible"):
+            try:
+                current = hashlib.sha256(read_scan(item["file"],exact=True)).hexdigest()==item["sha256"]
+            except (OSError,ValueError):
+                current = False
+            if not current:
+                item["previous_verdict"] = status
+                status = "stale"
+        yield dict(item,key=key,version=vid,status=status)
+
+
+def scan_holds(db,plan,rows=None):
+    for item in (scan_rows(db) if rows is None else rows):
+        if item["status"]=="excluded" or any(norm(item[k])!=norm(plan[k]) for k in ("resource","locator")):
+            continue
+        a,b = interval(item["range"]),interval(plan["range"])
+        if not a and not b:
+            a,b = folios(item["range"]),folios(plan["range"])
+        if a and b and max(a[0],b[0])>min(a[1],b[1]):
+            parse = folios if folios(item["range"]) else interval
+            if plan.get("coverage")!="complete" or parse(plan["reviewed"])==b:
+                continue
+        yield dict(key=item["key"],version=item["version"],result="human_reading",
+                   status=item["status"],range=item["range"])
+
+
+def consistent_range(event):
+    parse = folios if folios(event["range"]) else interval
+    requested = parse(event["range"])
+    return not requested or requested==parse(event["reviewed"])
+
+
 def guard(db, key, card, invalid):
     if not active(card):
         return
@@ -117,10 +187,12 @@ def guard(db, key, card, invalid):
     previous = json.loads(prior[0]) if prior else {}
     unchanged = previous.get("searches",[]) if previous and active(previous) else []
     pending = []
+    scans = list(scan_rows(db)) if card.get("searches") else []
     for event in card.get("searches",[]):
         if event["coverage"] == "complete" and event not in unchanged:
-            requested, reviewed = interval(event["range"]), interval(event["reviewed"])
-            if requested and requested != reviewed:
+            if any(h["status"]!="possible" or event["result"]!="found" for h in scan_holds(db,event,scans)):
+                raise invalid("human_reading_required")
+            if not consistent_range(event):
                 raise invalid("invalid_coverage")
         if event in unchanged:
             pending.append(event)
@@ -136,6 +208,56 @@ def guard(db, key, card, invalid):
             raise invalid("repeat_requires_reference "+repeats[0]["key"]+" "+str(repeats[0]["version"]))
 
 
+def numeric_coverage(db, plan, *, parse=interval, hits=None):
+    """Union of explicit complete card intervals, never inferred CSV coverage."""
+    target = parse(plan["range"])
+    if not target or not plan["people"] or not all(plan.get(k) for k in SCOPE):
+        return None
+    start, end = target
+    spans = []
+    for key, version, event in events(db):
+        if (event["link"] != "confirmed" or event["coverage"] != "complete"
+                or event["result"] not in ("found","not_found")
+                or set(plan["people"]) != set(event["people"])
+                or sorted(plan["variants"]) != sorted(event["variants"])
+                or any(plan[k] != event.get(k) for k in ("resource","locator","period","query",*SCOPE))):
+            continue
+        span = parse(event["range"])
+        if not span or span != parse(event["reviewed"]):
+            continue
+        lo, hi = max(start, span[0]), min(end, span[1])
+        if lo <= hi:
+            spans.append((lo, hi))
+            if hits is not None:
+                hits.append(event["result"])
+    reviewed = []
+    gaps = []
+    cursor = start
+    for lo, hi in sorted(spans):
+        if lo > cursor:
+            gaps.append([cursor, lo-1])
+        if reviewed and lo <= cursor:
+            reviewed[-1][1] = max(reviewed[-1][1], hi)
+        else:
+            reviewed.append([lo, hi])
+        cursor = max(cursor, hi+1)
+    if cursor <= end:
+        gaps.append([cursor,end])
+    return dict(reviewed=reviewed, gaps=gaps)
+
+
+def brief_check(result):
+    rows = result.pop("matches")
+    result["counts"] = dict(Counter(m["decision"] for m in rows))
+    result["examples"] = [{k:m[k] for k in ("key","version","event","decision","result","reviewed","uncovered")} for m in rows[:3]]
+    result["details_omitted"] = bool(rows)
+    for field in ("register_candidates","unassigned_candidates"):
+        candidates = result[field]
+        result[field+"_count"] = len(candidates)
+        result[field] = candidates[:3]
+        result["details_omitted"] |= len(candidates) > 3
+
+
 def check(db, plan, validators, unsafe, reg):
     require = validators["require"]
     require(isinstance(plan,dict) and PLAN <= plan.keys() <= PLAN.union(SCOPE),"invalid_plan")
@@ -149,16 +271,35 @@ def check(db, plan, validators, unsafe, reg):
     state = next((name for name in order if any(m["decision"] == name for m in rows)),"new")
     restrictions = [dict(key=k,version=v,event=e["id"],result=e["result"]) for k,v,e in events(db)
                     if e["resource"] == plan["resource"] and e["result"] in ("blocked","unread")]
+    restrictions.extend(scan_holds(db,plan))
     legacy = []
+    unassigned = []
+    wanted = words(plan["query"])
     for path,v,n,row in reg.get("log",[]):
-        if ids.intersection(split_ids(row,"target_person_ids")) and row.get("query") and words(row["query"]) == words(plan["query"]):
+        people = split_ids(row,"target_person_ids")
+        query = row.get("query","")
+        if not query:
+            continue
+        if query.lstrip().startswith(("{","[")):
+            try:
+                query = json.dumps(json.loads(query),ensure_ascii=False)
+            except (ValueError, RecursionError):
+                pass
+        same_source = norm(row.get("source_or_domain","")) == norm(plan["resource"])
+        if ids.intersection(people) and (words(query) == wanted or
+                                         (same_source and wanted and wanted <= words(query))):
             legacy.append(origin(path,v,n))
-    if legacy and state=="new":
+        elif (not people and wanted and norm(row.get("source_or_domain","")) == norm(plan["resource"])
+              and wanted <= words(query)):
+            # Structured skill queries can contain additional field names.
+            # A lexical match without a person ID is only a lead.
+            unassigned.append(origin(path,v,n))
+    if (legacy or unassigned) and state=="new":
         state = "candidate"
     if restrictions:
         state = "unavailable"
     return ids,dict(decision=state,matches=rows,restrictions=restrictions,access_checked=False,
-                    register_candidates=legacy,coverage_complete=False)
+                    register_candidates=legacy,unassigned_candidates=unassigned,coverage_complete=False)
 
 
 def registers(db, boundary, tables):
@@ -208,6 +349,7 @@ def person(db,reg,term,brief):
         if pid in split_ids(row,"target_person_ids"):
             report["logs"].append(dict(origin=origin(path,v,n),id=row["search_id"],result=row["result_status"],
                                        coverage="unknown",next=row.get("next_step","")))
+    scans = list(scan_rows(db))
     for key,v,card,_ in cards(db):
         if not active(card):
             continue
@@ -221,6 +363,10 @@ def person(db,reg,term,brief):
             fields = ("id","date","timestamp","resource","locator","period","range","reviewed","result","coverage","link",*SCOPE)
             item = {k:event[k] for k in fields if k in event} if brief else event
             resource = next(r for r in card["resources"] if r["key"]==event["resource"])
+            holds = list(scan_holds(db,event,scans))
+            if holds:
+                item = dict(item,scan_reviews=holds,recorded_coverage=item["coverage"],coverage="unknown")
+                report["gaps"].append("human scan review "+event["id"])
             target.append(dict(key=key,version=v,collection=resource["collection"],**item))
             if event["coverage"] != "complete":
                 report["gaps"].append(event["id"]+" "+event["coverage"])
@@ -250,7 +396,8 @@ def summary(db, since):
     rows = [card for _,vid,card,_ in cards(db) if vid>since and active(card)
             and card["kind"] in ("finding","hypothesis","check")]
     searches = [s for c in rows for s in c.get("searches",[])]
-    return dict(unconfirmed_events=sum(s["link"]!="confirmed" for s in searches),
+    scans = [x for x in scan_rows(db) if x["status"]!="excluded"]
+    return dict(open_scan_reviews_total=len(scans),unconfirmed_events=sum(s["link"]!="confirmed" for s in searches),
                 since=since,research_cards=len(rows),unlinked=sum(not c.get("people") for c in rows),
                 events=len(searches),unknown_coverage=sum(s["coverage"]=="unknown" for s in searches),
                 justified_repeats=sum(justified(db,s) for s in searches),

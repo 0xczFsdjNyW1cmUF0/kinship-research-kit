@@ -23,7 +23,7 @@ class Release(unittest.TestCase):
     def test_readme_local_links(self):
         import re
         root = Path(__file__).resolve().parents[1]
-        for name in ("README.md", "README.en.md"):
+        for name in ("README.md", "README.en.md", "GUIDE.md", "GUIDE.en.md"):
             doc = (root/name).read_text(encoding="utf-8")
             links = re.findall(r"\]\(([^)]+)\)", doc)
             for url in links:
@@ -32,6 +32,14 @@ class Release(unittest.TestCase):
                                             for h in re.findall(r"^#+ (.+)$", doc, re.M)])
                 elif not url.startswith("https://"):
                     self.assertIn(url, release["FILES"])
+
+    def test_agent_links_after_guide_split(self):
+        import re
+        root = Path(__file__).resolve().parents[1]
+        setup = (root/"AGENT-SETUP.md").read_text(encoding="utf-8")
+        for filename,anchor in re.findall(r"\]\((README[^#)]+)#([^)]+)\)",setup):
+            doc = (root/filename).read_text(encoding="utf-8")
+            self.assertIn(anchor,[h.lower().replace(" ","-") for h in re.findall(r"^#+ (.+)$",doc,re.M)])
 
     def test_readme_benchmark_matches_release(self):
         import re

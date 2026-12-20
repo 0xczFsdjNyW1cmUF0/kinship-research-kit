@@ -50,17 +50,20 @@ def validate_register(key, data, prior=None):
         raise ValueError("refusing to empty populated register " + key)
 
 
-def validate_case(db):
+def validate_case(db, proposed=None):
     files = {path.removeprefix("registers/"): body for path,body in db.execute(
         "select v.path,v.body from current c join versions v using(id) "
         "where v.path glob 'registers/*.csv'")}
-    if files.keys() & {"person-register.csv", "relationship-register.csv", "claims-history.csv"}:
+    files.update(proposed or {})
+    case_present = bool(files.keys() & {"person-register.csv", "relationship-register.csv", "claims-history.csv"})
+    if case_present:
         case_format["audit"](files, boundary)
         files = {k:v for k,v in files.items() if k not in case_format["TABLES"]}
     for name, data in files.items():
         key = "registers/" + name
         if key in REGISTERS:
             validate_register(key, data)
+    return case_present
 
 
 def eligible(key):
@@ -198,7 +201,7 @@ def verify(db,live=False):
         db.rollback()
 
 events = runpy.run_path(str(Path(__file__).with_name("search_events.py")))
-review = runpy.run_path(str(Path(__file__).with_name("search_review.py")))
+review = runpy.run_path(str(Path(__file__).with_name("search_review.py")),init_globals={"read_scan":read})
 FORMAT_VIEW = "CREATE VIEW card_format_v2 AS SELECT 2 AS version"
 
 
@@ -473,6 +476,12 @@ def verify_snapshot(db,live):
             raise ValueError('archive paths')
         for k,h in archive.items():
             if sha(z.read(k))!=h: raise ValueError('archive '+k)
+    files = verify_documents(db,retired,live)
+    print('verified archive',len(archive),'versions',count,'live',live,flush=True)
+    return files,retired
+
+
+def verify_documents(db,retired,live=True):
     files=dict(db.execute("select v.path,digest from current c join versions v using(id) where kind='markdown'"))
     if live:
         drift=[]
@@ -487,8 +496,9 @@ def verify_snapshot(db,live):
         missing=set(files)-retired
         if drift or missing:
             raise ValueError(f"drift total={len(drift)+len(missing)} paths omitted; use store drift --json")
-    print('verified archive',len(archive),'versions',count,'live',live,flush=True)
-    return files,retired
+    return files
+
+
 def init():
     """Create the immutable baseline of a fresh workspace."""
     if DB.exists() or ZIP.exists(): raise ValueError('already initialized')
@@ -513,33 +523,75 @@ def init():
         verify(db,True)
         db.execute('pragma journal_mode=wal')
     stage.rename(DB)
-def ingest(db,author,expected,approved=None):
+
+
+def ingest(db, author, expected, approved=None, *, preview=False, confirm_loss=None):
     check_author(author)
-    if not approved or len({p for p,h in approved})!=len(approved):
+    if not approved or len({p for p,h in approved}) != len(approved):
         raise ValueError('explicit unique file and SHA-256 pairs required')
-    changes=[]
+    registers = {}
+    proposed = {}
+    changes = []
+    versions = []
     with db:
-        db.execute('begin immediate')
-        retired=validate_state(db,writing=True)
-        if revision(db)!=expected: raise ValueError('revision conflict')
+        if preview:
+            db.execute("begin")
+            with contextlib.redirect_stdout(io.StringIO()):
+                _, retired = verify_snapshot(db, False)
+        else:
+            db.execute('begin immediate')
+            retired = validate_state(db, writing=True)
+        if revision(db) != expected:
+            raise ValueError('revision conflict')
         check_document_paths(db, (k for k,_ in approved))
-        for k,digest in approved:
-            if not eligible(k) or k in retired: raise ValueError('ineligible or archived path '+k)
-            b=read(k,exact=True)
-            if sha(b)!=digest: raise ValueError('unreviewed content '+k)
-            h=head(db,k)
-            if k in REGISTERS:
-                prior=db.execute('select body from versions where id=?',(h[0],)).fetchone()[0] if h else None
-                validate_register(k,b,prior)
-            if not h or h[1]!=digest:
-                if k=='WORKLOG.md' and h and not b.startswith(db.execute('select body from versions where id=?',(h[0],)).fetchone()[0]):
+        # Review all register losses before staging any writes. Other documents
+        # still need just two reads, regardless of the size of the batch.
+        for key, checksum in approved:
+            if not eligible(key) or key in retired:
+                raise ValueError('ineligible or archived path '+key)
+            if key not in REGISTERS:
+                continue
+            data = read(key, exact=True)
+            if sha(data) != checksum:
+                raise ValueError('unreviewed content '+key)
+            h = head(db, key)
+            prior = db.execute('select body from versions where id=?',(h[0],)).fetchone()[0] if h else None
+            validate_register(key, data, prior)
+            proposed[key.removeprefix("registers/")] = data
+            registers[key] = case_format["register_delta"](REGISTERS[key], prior, data, boundary)
+        loss = None
+        if any(item["removed_ids"] or item["removed_columns"] for item in registers.values()):
+            payload = [workspace_id(), expected, approved, registers]
+            loss = sha(json.dumps(payload, sort_keys=True).encode())
+        if not preview and loss != confirm_loss:
+            raise ValueError("register loss decision mismatch; review store import --preview")
+        for key, checksum in approved:
+            data = proposed[key.removeprefix("registers/")] if key in REGISTERS else read(key,exact=True)
+            if sha(data) != checksum:
+                raise ValueError('unreviewed content '+key)
+            h = head(db, key)
+            if h and h[1] == checksum:
+                continue
+            if key == 'WORKLOG.md' and h:
+                prior, = db.execute('select body from versions where id=?',(h[0],)).fetchone()
+                if not data.startswith(prior):
                     raise ValueError('non-append WORKLOG')
-                changes.append((k,add(db,k,b,author)))
-        for k,digest in approved:
-            if sha(read(k,exact=True))!=digest: raise ValueError('concurrent change '+k)
-        validate_case(db)
-        check_fts(db,writing=True)
-    print('imported',changes)
+            changes.append(key)
+            if not preview:
+                versions.append((key,add(db,key,data,author)))
+        checked = validate_case(db, proposed if preview else None)
+        if not preview:
+            check_fts(db, writing=True)
+        for key, checksum in approved:
+            if sha(read(key,exact=True)) != checksum:
+                raise ValueError('concurrent change '+key)
+    if preview:
+        print(json.dumps(dict(schema=1, revision=expected, changed=changes, registers=registers,
+                              loss_sha256=loss, references_checked=checked, written=False)))
+    else:
+        print('imported',versions)
+
+
 def revision(db):
     return db.execute('select coalesce(max(id),0) from versions').fetchone()[0]
 def check_branch(key):
@@ -583,14 +635,14 @@ def record(db,author,payload):
     write_cards(db, author, [payload])
 
 
-def write_cards(db, author, cards, expected=None, recheck=None):
+def write_cards(db, author, cards, expected=None, recheck=None, *, dispatch=False, decision=False, scan=False):
     check_author(author)
     batch = expected is not None
     history = events["History"]()
     seen, records = set(), []
     with db:
         db.execute("begin immediate")
-        validate_state(db, writing=True, history=history)
+        retired = validate_state(db, writing=True, history=history)
         base = revision(db)
         if batch and base != expected:
             raise ValueError("revision_conflict")
@@ -599,6 +651,10 @@ def write_cards(db, author, cards, expected=None, recheck=None):
             try:
                 validate_payload(payload, extended)
                 key = "@" + payload["id"]
+                if (key.startswith("@krk-dispatch-") != dispatch or
+                        key.startswith("@krk-decision-") != decision or
+                        key.startswith("@krk-scan-") != scan):
+                    raise events["Invalid"]("reserved_namespace")
                 if key in seen:
                     raise events["Invalid"]("duplicate_card")
                 seen.add(key)
@@ -618,9 +674,13 @@ def write_cards(db, author, cards, expected=None, recheck=None):
             vid = add(db,key,data,author,payload["kind"],payload["branch"])
             records.append(dict(line=line,key=key,version=vid))
         check_fts(db,writing=True)
+        if dispatch or decision or scan:
+            verify_documents(db,retired)
         if recheck is not None:
             recheck()
             db.check_paths()
+    if dispatch or decision or scan:
+        return vid
     if batch:
         print(json.dumps(dict(schema=1,base=base,revision=vid,records=records)))
     else:
@@ -763,7 +823,7 @@ def report_live(db, scan, args):
     return int(args.cmd == "status" and state != "clean")
 
 
-def reviewed_input(path, digest, label):
+def reviewed_input(path, digest, label, *, limit=None):
     path = Path(path)
     if (not path.is_absolute() or path.parent.resolve(strict=True) != path.parent
             or any(parent.samefile(ROOT) for parent in path.parents)):
@@ -775,13 +835,13 @@ def reviewed_input(path, digest, label):
         parent = path.parent.lstat()
         if parent.st_uid != os.getuid() or parent.st_mode & 0o077:
             raise ValueError(f"private {label} directory required")
-    raw = boundary["read_private"](path)
+    raw = boundary["read_private"](path,limit=limit)
     if sha(raw) != digest:
         raise ValueError(f"unapproved {label} digest")
     return raw
 
 
-def import_manifest(db, author, path, digest):
+def import_manifest(db, author, path, digest, **options):
     raw = reviewed_input(path, digest, "manifest")
     plan = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
     if (not isinstance(plan, dict) or set(plan) != {"schema","workspace","base","files"}
@@ -797,7 +857,7 @@ def import_manifest(db, author, path, digest):
                 or not isinstance(row["sha256"], str) or not re.fullmatch("[a-f0-9]{64}",row["sha256"])):
             raise ValueError("invalid manifest entry")
         approved.append((row["path"], row["sha256"]))
-    ingest(db, author, plan["base"], approved)
+    ingest(db, author, plan["base"], approved, **options)
 
 
 def reference(db, a):
@@ -843,8 +903,21 @@ def projection(db,a):
     with contextlib.redirect_stdout(io.StringIO()):
         verify_snapshot(db,False)
     rev = revision(db)
-    reg = review["registers"](db,boundary,REGISTERS)
     code = 0
+    evidence_mode = a.cmd in ("claim","impact")
+    if evidence_mode:
+        api = runpy.run_path(str(Path(__file__).with_name("evidence.py")))
+        def snapshot(cutoff):
+            return api["Snapshot"](db, cutoff, case_format, boundary)
+        if a.cmd == "claim":
+            result = snapshot(rev if a.at is None else a.at).claim(a.term, brief=a.brief)
+        else:
+            if not 0 < a.since <= rev:
+                raise ValueError("unavailable version cutoff")
+            result = api["impact"](snapshot(a.since), snapshot(rev))
+        result["transaction_boundary_known"] = False
+    else:
+        reg = review["registers"](db,boundary,REGISTERS)
     if a.cmd == "check-search":
         try:
             plan = json.load(sys.stdin,object_pairs_hook=unique_object)
@@ -854,6 +927,11 @@ def projection(db,a):
             return 2
         if not result["restrictions"] and (not ids or not ids.issubset(review["persons"](reg))):
             result["decision"] = "unknown_person"
+        result["ranges"] = None
+        if ids and ids.issubset(review["persons"](reg)) and not result["restrictions"]:
+            result["ranges"] = review["numeric_coverage"](db,plan)
+        if a.brief:
+            review["brief_check"](result)
         decision = result["decision"]
         code = 0 if decision=="new" else 10 if decision.startswith("repeat_") else 11
     elif a.cmd == "person":
@@ -862,7 +940,7 @@ def projection(db,a):
         if not 0 <= a.since <= rev:
             raise ValueError("unknown revision")
         result = review["summary"](db,a.since)
-    else:
+    elif a.cmd == "person-backfill":
         result = review["backfill"](db,reg)
     result.update(schema=1,revision=rev,scope="stored case only",live="unchecked",authorized=False)
     if a.json:
@@ -1322,19 +1400,34 @@ def context_page(text, rev, budget, cursor, partial):
     return page(lo)
 
 
-def main(scan=None, *, recheck=None):
+def main(scan=None, *, recheck=None, app=None):
     boundary['location'](ROOT)
     os.umask(0o077)
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest='cmd',required=True)
+    gate = sub.add_parser("dispatch",allow_abbrev=False)
+    gate.add_argument("plan")
+    gate.add_argument("sha256")
+    gate.add_argument("--json",action="store_true",required=True)
+    gate.add_argument("--reserve")
+    gate.add_argument("--review")
+    gate.add_argument("--reason")
+    close = sub.add_parser("finish",allow_abbrev=False)
+    close.add_argument("key")
+    close.add_argument("--reconcile-restored",action="store_true")
+    close.add_argument("--version",type=positive,required=True)
+    close.add_argument("--author",required=True)
+    outcome = close.add_mutually_exclusive_group(required=True)
+    outcome.add_argument("--cancel",action="store_true")
+    outcome.add_argument("--result",nargs=2,metavar=("CARD","VERSION"))
     session = sub.add_parser("search-session", allow_abbrev=False,
                              help="read JSON search requests, one per line, on one verified snapshot")
     session.add_argument("--ready", action="store_true", help="emit one readiness record before reading requests")
     session.add_argument("--max-scratch-mib", type=scratch_mib, default=SESSION_SHARED_MIB,
                          help="parallel snapshot size ceiling in MiB (default and maximum %(default)s, 0 for serial checks)")
-    for cmd in ('person','person-backfill','summary','check-search','drift','reference','status','verify','backup','record','import','search','read','delta','history','cards','locate','context'):
+    for cmd in ('claim','impact','person','person-backfill','summary','check-search','drift','reference','status','verify','backup','record','import','search','read','delta','history','cards','locate','context'):
         p=sub.add_parser(cmd,allow_abbrev=False)
-        if cmd in ("context","person","summary","search"):
+        if cmd in ("claim","impact","context","person","summary","search"):
             p.add_argument("--max-bytes",type=positive)
             p.add_argument("--cursor")
         if cmd in ('record','import'):p.add_argument('--author',required=True)
@@ -1343,11 +1436,22 @@ def main(scan=None, *, recheck=None):
             p.add_argument("--revision", type=int)
         if cmd=='import':
             p.add_argument('--base',type=int)
+            decision = p.add_mutually_exclusive_group()
+            decision.add_argument("--preview",action="store_true")
+            decision.add_argument("--confirm-loss",metavar="SHA256")
             group=p.add_mutually_exclusive_group(required=True)
             group.add_argument('--file',nargs=2,action='append',metavar=('PATH','SHA256'))
             group.add_argument('--manifest',nargs=2,metavar=('PATH','SHA256'))
-        if cmd in ("drift","person","person-backfill","summary","check-search","search"):
+        if cmd in ("claim","impact","drift","person","person-backfill","summary","check-search","search"):
             p.add_argument("--json",action="store_true")
+        if cmd=="check-search":
+            p.add_argument("--brief", action="store_true")
+        if cmd=="claim":
+            p.add_argument("term", metavar="CLAIM_ID")
+            p.add_argument("--at", type=positive)
+            p.add_argument("--brief", action="store_true")
+        if cmd=="impact":
+            p.add_argument("--since", type=positive, required=True)
         if cmd=="person":
             p.add_argument("term")
             p.add_argument("--brief",action="store_true")
@@ -1396,7 +1500,13 @@ def main(scan=None, *, recheck=None):
     if not HOME.exists(): raise ValueError('missing primary store')
     private(HOME)
     if a.cmd in ('backup','verify'):private(ARCH)
-    with closing(connect(DB,a.cmd in ('import','record'))) as db:
+    write = a.cmd == "record" or (a.cmd == "import" and not a.preview)
+    write = write or a.cmd == "finish" or (a.cmd == "dispatch" and a.reserve is not None)
+    with closing(connect(DB,write)) as db:
+        if a.cmd in ("dispatch","finish"):
+            from types import SimpleNamespace
+            api = runpy.run_path(str(Path(__file__).with_name("dispatch.py")))
+            return api["run"](db,a,SimpleNamespace(**globals(),catalog_app=app),recheck)
         if a.cmd=="search-session":
             return search_session(db, recheck, sys.stdin, max_scratch_mib=a.max_scratch_mib, ready=a.ready)
         if budget is not None:
@@ -1415,15 +1525,16 @@ def main(scan=None, *, recheck=None):
             return
         if a.cmd=='drift' or (a.cmd in ('status','verify') and a.live):
             return report_live(db,scan,a)
-        if a.cmd in ("person","person-backfill","summary","check-search"):
+        if a.cmd in ("claim","impact","person","person-backfill","summary","check-search"):
             return projection(db,a)
         if a.cmd=='reference':return reference(db,a)
         if a.cmd=='import':
+            options = dict(preview=a.preview, confirm_loss=a.confirm_loss)
             if a.manifest:
                 if a.base is not None:parser.error("--manifest includes its own base")
-                return import_manifest(db,a.author,*a.manifest)
+                return import_manifest(db,a.author,*a.manifest,**options)
             if a.base is None:parser.error("--file requires --base")
-            ingest(db,a.author,a.base,a.file)
+            ingest(db,a.author,a.base,a.file,**options)
         elif a.cmd=="record":
             if bool(a.jsonl) != (a.revision is not None):
                 parser.error("--jsonl and --revision must be used together")

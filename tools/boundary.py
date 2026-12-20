@@ -64,10 +64,20 @@ def check_quotes(text):
         raise ValueError("unterminated quoted field")
 
 
-def read_private(path):
+def read_private(path, *, limit=None):
+    def bounded(stream):
+        if limit is None:
+            return stream.read()
+        if os.fstat(stream.fileno()).st_size>limit:
+            raise ValueError("input too large")
+        data = stream.read(limit+1)
+        if len(data)>limit:
+            raise ValueError("input too large")
+        return data
+
     if windows:
         with windows["locked_file"](path) as stream:
-            return stream.read()
+            return bounded(stream)
     before=path.lstat()
     restricted(before)
     with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as stream:
@@ -75,7 +85,7 @@ def read_private(path):
         restricted(info)
         if not os.path.samestat(before,info):
             raise ValueError("input replaced")
-        data=stream.read()
+        data=bounded(stream)
         after=path.lstat()
         restricted(after)
         if not os.path.samestat(after,info) or after.st_ctime_ns!=info.st_ctime_ns:

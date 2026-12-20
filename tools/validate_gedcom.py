@@ -186,7 +186,7 @@ def validate(raw, *, records=None):
     return 1 if (errors or dup or broken or asym) else 0
 
 
-def validated_fields(raw):
+def validated_fields(raw, *, numbered=False):
     """Yield validated fields, joining continuations only to their own parent."""
     import contextlib
     import io
@@ -196,7 +196,7 @@ def validated_fields(raw):
             raise ValueError("invalid GEDCOM, run gedcom for diagnostics")
     fields = []
     stack = []
-    for depth, key, tag, value in records:
+    for number,(depth, key, tag, value) in enumerate(records,1):
         del stack[depth:]
         if tag in ("CONT", "CONC") and depth:
             parent = stack[-1]
@@ -204,6 +204,8 @@ def validated_fields(raw):
             stack.append(parent)
         else:
             field = [depth, key, tag, value]
+            if numbered:
+                field.append(number)
             fields.append(field)
             stack.append(field)
     return fields

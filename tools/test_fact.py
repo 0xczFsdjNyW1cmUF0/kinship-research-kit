@@ -1,0 +1,177 @@
+"""Private, read-only event briefs on fictional records."""
+import json
+import unittest
+
+import test_identity
+
+
+class Fact(unittest.TestCase):
+    cli = test_identity.Identity.cli
+    copy = test_identity.Identity.copy
+    dispatch_plan = test_identity.Identity.dispatch_plan
+    setUp = test_identity.Identity.setUp
+    build = test_identity.Identity.build
+    identity = test_identity.Identity.identity
+    decide = test_identity.Identity.decide
+    receipt = test_identity.Identity.receipt
+
+    def fact(self,*args,profile=False,rc=0,event="BIRT"):
+        raw = self.cli("fact",*self.args,"I1",event,"--json",*args,profile=profile,rc=rc)
+        if not rc:
+            return json.loads(raw)
+
+    def test_isolation(self):
+        report = self.fact()
+        self.assertIsNone(report["person_id"])
+        self.assertEqual(report["claims"],[])
+        self.assertFalse(report["verified_fact"])
+        self.assertEqual(report["next_step"],"review_identity")
+        self.assertIn([8,3,"PAGE","Book 1 page 25"],report["events"][0]["fields"])
+        self.decide(self.identity("queue")["head"])
+        mapped = self.fact(profile=True)
+        self.assertEqual(mapped["person_id"],"P1")
+        self.assertEqual(mapped["claims"][0]["claim_id"],"C1")
+        self.assertEqual(mapped["claims"][0]["scope"],"person_context")
+        self.assertEqual(self.fact(),mapped)
+        self.tree.write_bytes(self.tree.read_bytes().replace(b"NAME One",b"NAME Other"))
+        self.fact(rc=1)
+        self.build()
+        stale = self.fact()
+        self.assertIsNone(stale["person_id"])
+        self.assertEqual(stale["claims"],[])
+
+    def test_copy_and_human_hold(self):
+        self.decide(self.identity("queue")["head"])
+        saved = self.receipt()
+        report = self.fact()
+        copy = next(row for row in report["copies"] if row.get("receipt")==saved["receipt"])
+        self.assertEqual(copy["locator"],"Book 1 p25")
+        self.assertEqual(copy["file"],saved["file"])
+        self.assertEqual(self.fact(event="DEAT")["copies"],[])
+        flag = json.loads(self.cli("scan-review","flag",copy["file"],copy["sha256"],
+            "--resource","demo","--locator","Book 1","--range","25",
+            "--author","operator","--json",data="Unclear surname"))
+        report = self.fact(profile=True)
+        self.assertEqual(report["scan_reviews"][0]["key"],flag["key"])
+        self.assertEqual(report["next_step"],"human_scan_review")
+        self.assertFalse(report["coverage_complete"])
+        self.assertFalse(report["verified_fact"])
+        (self.work/copy["file"]).write_bytes(b"%PDF-Edited")
+        self.fact(rc=1)
+
+    def test_pagination(self):
+        self.tree.write_bytes(self.tree.read_bytes().replace(b"1 BIRT",b"1 BIRT\n2 DATE 1901\n1 BIRT"))
+        self.build()
+        page = self.fact("--limit","1")
+        self.assertEqual(page["counts"]["events"],2)
+        self.assertEqual(page["next_offset"],1)
+        other = self.fact("--limit","1","--offset","1",profile=True)
+        self.assertNotEqual(page["events"][0]["line"],other["events"][0]["line"])
+        self.assertIsNone(other["next_offset"])
+        self.fact("--limit","0",rc=1)
+        self.fact("--offset","-1",rc=1)
+
+    def test_conflicts(self):
+        import test_drift
+        path = self.work/"registers/search-log.csv"
+        path.write_text("search_id,timestamp,target_person_ids,research_goal,result_status,artifact_ids,locator,reviewed\n"
+                        "S1,0,P1,birth,not_found,,Book 1,21-30\nS2,0,P2,birth,not_found,,Book 1,21-30\n")
+        claims = self.work/"registers/claims-register.csv"
+        claims.write_bytes(claims.read_bytes().replace(b"low,A1,",b"low,A1,A1"))
+        self.cli(*test_drift.Drift.manifest(self,test_drift.Drift.report(self)))
+        self.decide(self.identity("queue")["head"])
+        result = self.fact()
+        self.assertEqual(result["next_step"],"compare_original_and_counterevidence")
+        self.assertEqual([x["id"] for x in result["searches"]],["S1"])
+        self.assertIn(dict(kind="possible_negative_overlap",scope="locator_only",search="S1",
+                           page_line=8),result["conflicts"])
+        self.assertIn(dict(kind="counterevidence",scope="person_context",claim_id="C1",
+                           against=["A1"]),result["conflicts"])
+        self.assertFalse(result["coverage_complete"])
+
+    def test_hash_conflict_outside_page(self):
+        import test_drift
+        path = self.work/"registers/artifact-register.csv"
+        header = path.read_bytes().splitlines()[0]
+        path.write_bytes(header+b",local_path,sha256\n"
+            b"A1,Doc,X,1900,P1,ok,C1,,,\n"
+            b"A-0001,Doc,X,1900,P1,ok,C1,,images/copy.jpg,"+b"a"*64+b"\n"
+            b"A-0002,Doc,X,1900,P1,ok,C1,,images/record.png,"+b"b"*64+b"\n")
+        claims = self.work/"registers/claims-register.csv"
+        claims.write_bytes(claims.read_bytes().replace(b"low,A1,",b"low,A-0002,"))
+        self.tree.write_bytes(self.tree.read_bytes().replace(b"1 BIRT",b"1 BIRT\n2 NOTE A-0001 A-0002"))
+        self.cli(*test_drift.Drift.manifest(self,test_drift.Drift.report(self)))
+        self.build()
+        self.decide(self.identity("queue")["head"])
+        result = self.fact("--limit","1",profile=True)
+        self.assertIn("artifact_hash_mismatch",result["gaps"])
+        self.assertEqual(result["next_step"],"verify_artifact_hash")
+        self.assertEqual(result["claims"][0]["scope"],"person_context")
+        self.assertGreater(result["candidate_count"],1)
+        self.assertEqual(result["counts"]["hash_mismatches"],2)
+        other = self.fact("--limit","1","--offset","1")
+        self.assertEqual(other["hash_mismatches"],[["A-0002","images/record.png"]])
+        self.assertEqual(other["gaps"],result["gaps"])
+
+    def test_blocked_search_and_source_file(self):
+        import test_cards
+        self.decide(self.identity("queue")["head"])
+        self.event.update(result="blocked",coverage="none",reviewed=None)
+        test_cards.Cards.write(self,self.card)
+        result = self.fact()
+        self.assertIn("no_event_copy_verified",result["gaps"])
+        self.assertEqual(result["copies"],[])
+        self.assertEqual(result["source_files"][0]["file"],"images/record.png")
+        self.assertIn("blocked",[x["result"] for x in result["searches"]])
+        self.assertIn("search_coverage_incomplete",result["gaps"])
+
+    def test_direct_media(self):
+        self.tree.write_bytes(self.tree.read_bytes().replace(b"1 BIRT",b"1 BIRT\n2 OBJE @M1@"))
+        self.build()
+        result = self.fact()
+        self.assertEqual(result["copies"][0]["file"],"images/record.png")
+        self.assertNotIn("no_event_copy_verified",result["gaps"])
+
+    def test_stale_scan_reopens_hold(self):
+        image = self.work/"images/record.png"
+        image.write_bytes(b"\x89PNG\r\n\x1a\nsynthetic")
+        self.build()
+        flag = json.loads(self.cli("scan-review","flag","images/record.png",test_identity.digest(image),
+            "--resource","demo","--locator","Book 1","--range","25",
+            "--author","operator","--json",data="Unclear surname"))
+        self.cli("scan-review","resolve",flag["key"],"--version",str(flag["version"]),"--human",
+                 "--original-read","--reviewer","reader","--verdict","excluded","--json",data="Other name")
+        self.assertNotIn("human_scan_review",self.fact()["gaps"])
+        image.write_bytes(image.read_bytes()+b"changed")
+        self.build()
+        result = self.fact(profile=True)
+        self.assertEqual(result["scan_reviews"][0]["status"],"stale")
+        self.assertEqual(result["scan_reviews"][0]["scope"],"source_context")
+        self.assertEqual(result["next_step"],"human_scan_review")
+
+    def test_receipt_conflicts_with_registered_digest(self):
+        import test_drift
+        path = self.work/"registers/artifact-register.csv"
+        header = path.read_bytes().splitlines()[0]
+        path.write_bytes(header+b",sha256\nA1,Doc,X,1900,P1,ok,C1,,\n"
+                         b"A-0001,Doc,X,1900,P1,ok,C1,,"+b"a"*64+b"\n")
+        claims = self.work/"registers/claims-register.csv"
+        claims.write_bytes(claims.read_bytes().replace(b"low,A1,",b"low,A-0001,"))
+        self.cli(*test_drift.Drift.manifest(self,test_drift.Drift.report(self)))
+        self.build()
+        saved = self.receipt()
+        unmapped = self.fact()
+        self.assertEqual(unmapped["claims"],[])
+        self.assertEqual(unmapped["hash_mismatches"],[["A-0001",saved["file"]]])
+        self.decide(self.identity("queue")["head"])
+        report = self.fact(profile=True)
+        self.assertEqual(report["claims"][0]["scope"],"person_context")
+        self.assertEqual(report["hash_mismatches"],[["A-0001",saved["file"]]])
+        self.assertEqual(report["next_step"],"verify_artifact_hash")
+        self.assertIn("artifact_hash_mismatch",report["gaps"])
+        path.write_bytes(path.read_bytes().replace(b"a"*64,test_identity.digest(self.work/saved["file"]).encode()))
+        self.cli(*test_drift.Drift.manifest(self,test_drift.Drift.report(self)))
+        self.build()
+        result = self.fact()
+        self.assertEqual(result["claims"][0]["scope"],"shared_artifact")
+        self.assertEqual(result["hash_mismatches"],[])

@@ -1,6 +1,7 @@
 """Private offline research workspace. Run with python3 -IB toolkit.py."""
 import argparse
 from contextlib import closing
+from types import SimpleNamespace
 import hashlib
 import io
 import importlib.util
@@ -28,7 +29,7 @@ sys.addaudithook(offline)
 os.umask(0o077)
 CODE = Path(__file__).resolve().parent
 TOOLS = CODE / "tools"
-KIT_VERSION = "0.1.0-beta.9"
+KIT_VERSION = "0.1.0-rc.1"
 CASE_FORMATS = ("1.79.0", "1.80.0")
 RESEARCH_SKILL = "ex-ussr-kinship-research"
 boundary = {} if sys.argv[1:2] in (["doctor"], ["versions"]) else runpy.run_path(str(TOOLS / "boundary.py"))
@@ -260,6 +261,11 @@ def versions(args):
         else:
             declared = skills[RESEARCH_SKILL]["version"]
             skills[RESEARCH_SKILL]["tested_case_format"] = None if declared is None else declared in CASE_FORMATS
+            # A version label is never a trust decision or a schema check.
+            result["case_compatibility"] = dict(
+                status="tested" if declared in CASE_FORMATS else "unverified",
+                inspect_required=True, automatic_migration=False,
+                local_store_independent=True, review_exclusions=True)
             result.update(skills=skills,skill_set_sha256=digest)
             if opt.expected is not None:
                 result["trust"] = "matched" if digest == opt.expected else "mismatch"
@@ -292,7 +298,7 @@ def doctor(args):
             db.execute("CREATE VIRTUAL TABLE probe USING fts5(body)")
     except sqlite3.Error:
         problems.append("fts5")
-    available = ["case", "init", "restore", "store", "index", "gedcom", "normalize-search", "preflight", "versions"]
+    available = ["case", "init", "restore", "store", "index", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "normalize-search", "preflight", "versions"]
     if not windows:
         available += ["pace", "library", "transfer", "disk"]
     report = dict(schema=1, platform=sys.platform, python=sys.version.split()[0],
@@ -315,6 +321,13 @@ def doctor(args):
         report["search_session"] = "store search-session"
         report["search_session_options"] = ["--max-scratch-mib", "--ready"]
         report["search_session_batch"] = True
+        report["search_coverage_brief"] = True
+        report["dispatch"] = 1
+        report["catalog"] = 1
+        report["catalog_capture"] = True
+        report["case_columns"] = True
+        report["import_preview"] = True
+        report["evidence_reports"] = ["store claim", "store impact"]
     print(json.dumps(report, sort_keys=True))
     return int(bool(problems))
 
@@ -324,7 +337,7 @@ def main():
     location=parser.add_mutually_exclusive_group()
     location.add_argument("--workspace", type=checked_path)
     location.add_argument("--profile", type=checked_path)
-    parser.add_argument("command", choices=["doctor", "versions", "case", "init", "restore", "store", "index", "pace", "gedcom", "preflight", "transfer", "disk", "library", "normalize-search"])
+    parser.add_argument("command", choices=["doctor", "versions", "case", "init", "restore", "store", "index", "pace", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "preflight", "transfer", "disk", "library", "normalize-search"])
     parser.add_argument("args", nargs=argparse.REMAINDER)
     a = parser.parse_args()
     if a.command in ("doctor","versions"):
@@ -432,6 +445,23 @@ def main():
         cfg=json.loads(boundary["read_private"](rules),object_pairs_hook=r.unique_object)
         load("local_index",root).check_disk()
         return load("library",root).run(folder,a.args[0],cfg)
+    def recheck():
+        if a.profile and profile(checked_path(str(a.profile))) != (root,pin):
+            raise ValueError("profile changed")
+        checked_path(str(root))
+        check_folder(root)
+        boundary["workspace"](root)
+        if r.read(MARK, exact=True) != baseline:
+            raise ValueError("baseline changed")
+        if archive_pin is not None:
+            if archive_digest(r) != archive_pin:
+                raise ValueError("archive changed")
+        elif manifest(r) != baseline:
+            raise ValueError("baseline changed")
+    app = SimpleNamespace(load=load,version=KIT_VERSION,recheck=recheck,checked_path=checked_path,check_folder=check_folder,write_new=write_new)
+    extensions = {"scan-review":"scan_review","branch":"branch_plan","mcp":"local_mcp"}
+    if a.command in ("catalog","identity","materials","decisions","branch","scan-review","fact","duplicates","draft","mcp"):
+        return load(extensions.get(a.command,a.command),root).main(a.args,r,app)
     if a.command == "gedcom":
         if len(a.args) != 1 or Path(a.args[0]).suffix.lower() != ".ged":
             parser.error("gedcom requires one relative .ged file")
@@ -443,20 +473,7 @@ def main():
         return load("validate_gedcom", root).validate(data)
     sys.argv = [a.command, *a.args]
     if a.command == "store":
-        def recheck():
-            if a.profile and profile(checked_path(str(a.profile))) != (root,pin):
-                raise ValueError("profile changed")
-            checked_path(str(root))
-            check_folder(root)
-            boundary["workspace"](root)
-            if r.read(MARK, exact=True) != baseline:
-                raise ValueError("baseline changed")
-            if archive_pin is not None:
-                if archive_digest(r) != archive_pin:
-                    raise ValueError("archive changed")
-            elif manifest(r) != baseline:
-                raise ValueError("baseline changed")
-        return r.main(scan, recheck=recheck)
+        return r.main(scan, recheck=recheck, app=app)
     else:
         return load("local_index", root).main()
 
