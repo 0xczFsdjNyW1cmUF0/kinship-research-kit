@@ -9,14 +9,29 @@ r=fixture['r']
 class FTS(unittest.TestCase):
     setUp=fixture['Test'].setUp
 
+    def test_memory_pairs_are_isolated(self):
+        if not sqlite3.threadsafety or not r.shared_memory_supported():
+            self.skipTest("requires shared memory VFS")
+        with r.memory_pair() as first, r.memory_pair() as second:
+            for value, (writer, reader) in enumerate((first, second)):
+                writer.execute("create table marker(value)")
+                writer.execute("insert into marker values(?)", (value,))
+                writer.commit()
+            for value, (_, reader) in enumerate((first, second)):
+                self.assertEqual(reader.execute("select * from marker").fetchall(), [(value,)])
+
     @unittest.skipUnless(sqlite3.threadsafety, "requires independent SQLite connections")
-    def test_session_overlaps_checks_on_private_copies(self):
+    def test_session_overlaps_checks_on_one_private_snapshot(self):
+        if not r.shared_memory_supported():
+            self.skipTest("requires shared memory VFS")
+        writers = []
         import threading
         started = threading.Event()
         validating = threading.Event()
         native, rows = r.native_fts, r.check_rows
         owner = threading.get_ident()
         def verify(scratch):
+            writers.append(scratch)
             self.assertNotEqual(threading.get_ident(), owner)
             self.assertEqual(scratch.execute("pragma trusted_schema").fetchone(), (0,))
             self.assertEqual(scratch.execute("pragma temp_store").fetchone(), (2,))
@@ -31,13 +46,19 @@ class FTS(unittest.TestCase):
             self.assertTrue(started.wait(5))
             validating.set()
             return rows(copy, verify_digests)
-        with patch.object(r, "native_fts", verify), patch.object(r, "check_rows", compare):
-            r.search_session(self.db, lambda: None, [])
+        def requests():
+            self.assertEqual(len(writers), 1)
+            with self.assertRaises(sqlite3.ProgrammingError):
+                writers[0].execute("select 1")
+            yield '{"term":"old"}'
+        with patch.object(r, "native_fts", verify), patch.object(r, "check_rows", compare), \
+                contextlib.redirect_stdout(io.StringIO()):
+            r.search_session(self.db, lambda: None, requests())
 
     def test_session_serial_checks_under_budget_or_thread_limits(self):
         for safety, budget in [(0, 256), (sqlite3.threadsafety, 0)]:
             with patch.object(sqlite3, "threadsafety", safety), \
-                    patch.object(r, "check_fts", side_effect=AssertionError), \
+                    patch.object(r, "parallel_checks", side_effect=AssertionError), \
                     patch.object(r, "native_fts", wraps=r.native_fts) as native, \
                     patch.object(r, "check_rows", wraps=r.check_rows) as rows:
                 r.search_session(self.db, lambda: None, [], max_scratch_mib=budget)
@@ -45,11 +66,76 @@ class FTS(unittest.TestCase):
                 rows.assert_called_once()
                 self.assertIs(rows.call_args.kwargs["verify_digests"], True)
 
-    def test_session_budget_boundary(self):
-        pages, = self.db.execute("pragma page_count").fetchone()
-        size, = self.db.execute("pragma page_size").fetchone()
-        self.assertFalse(r.session_parallel_checks(self.db, pages * size - 1))
-        self.assertEqual(r.session_parallel_checks(self.db, pages * size), bool(sqlite3.threadsafety))
+    def test_session_memory_limit_with_growth(self):
+        def database(mib):
+            class Size:
+                def execute(self, query):
+                    return self
+                def fetchone(self):
+                    return (next(self.values),)
+            db = Size()
+            db.values = iter((mib * 256, 4096))
+            return db
+        with patch.object(sqlite3, "threadsafety", 1):
+            for size in (1, 251, 256, 257, 512, 1024):
+                self.assertTrue(r.session_parallel_checks(database(size), 1024))
+            self.assertFalse(r.session_parallel_checks(database(1025), 4096))
+            self.assertFalse(r.session_parallel_checks(database(257), 256))
+            self.assertFalse(r.session_parallel_checks(database(1), 0))
+
+    def test_session_unavailable_memdb_uses_one_serial_verification(self):
+        with patch.object(r, "shared_memory_supported", return_value=False), \
+                patch.object(r, "parallel_checks", side_effect=AssertionError), \
+                patch.object(r, "native_fts", wraps=r.native_fts) as check:
+            r.search_session(self.db, lambda: None, [])
+            check.assert_called_once()
+
+    def test_session_probe_and_journal_refusals(self):
+        from unittest.mock import Mock
+        for reason in ("no such vfs: memdb", "no such table: probe"):
+            with patch.object(sqlite3, "connect", side_effect=sqlite3.OperationalError(reason)):
+                self.assertFalse(r.shared_memory_supported())
+        with patch.object(sqlite3, "connect", side_effect=sqlite3.OperationalError("locked")):
+            with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                r.shared_memory_supported()
+        for step in range(3):
+            db = Mock()
+            modes = [[(value,)] for value in ("exclusive", "memory", "normal")]
+            modes[step] = []
+            db.execute.return_value.fetchall.side_effect = modes
+            with self.assertRaisesRegex(ValueError, "journal"):
+                r.memory_journal(db)
+
+    def test_session_rejects_copy_only_corruption(self):
+        original = r.schema_contract
+        for budget in (0, 1024):
+            altered = False
+            def damaged(db):
+                nonlocal altered
+                if db is not self.db and not altered:
+                    db.execute("delete from current")
+                    db.commit()
+                    altered = True
+                original(db)
+            with patch.object(r, "schema_contract", damaged), \
+                    self.assertRaisesRegex(ValueError, "current pointers"):
+                r.search_session(self.db, lambda: None, [], max_scratch_mib=budget)
+            self.assertFalse(self.db.in_transaction)
+        self.assertEqual(self.db.execute("select count(*) from current").fetchone(), (1,))
+
+    def test_session_concurrent_commit_before_first_request(self):
+        rows = r.check_rows
+        def compare(copy, verify_digests=False):
+            self.assertFalse(self.db.in_transaction)
+            with contextlib.closing(r.connect(r.DB, True)) as other, other:
+                other.execute("delete from lines")
+            return rows(copy, verify_digests)
+        def requests():
+            self.fail("consumed input after a concurrent commit")
+            yield ""
+        with patch.object(r, "check_rows", compare), self.assertRaisesRegex(ValueError, "source changed"):
+            r.search_session(self.db, lambda: None, requests())
+        self.assertFalse(self.db.in_transaction)
 
     def test_session_rejects_broken_index_in_both_modes(self):
         for sql, error in [("update lines_docsize set sz=x'00'", sqlite3.DatabaseError),

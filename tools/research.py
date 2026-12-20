@@ -385,16 +385,20 @@ def check_fts(db,writing=False,*,verify_digests=False):
             count = check_rows(db,verify_digests)
             native_fts(scratch)
             return retired, count
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            try:
-                checked = pool.submit(native_fts, scratch)
-            except RuntimeError:
-                raise ValueError("verification worker unavailable") from None
-            retired = _validate_contents(db)
-            count = check_rows(db,verify_digests)
-            checked.result()
-            return retired, count
+        return parallel_checks(db, scratch, verify_digests)
+
+
+def parallel_checks(db, scratch, verify_digests):
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            checked = pool.submit(native_fts, scratch)
+        except RuntimeError:
+            raise ValueError("verification worker unavailable") from None
+        retired = _validate_contents(db)
+        count = check_rows(db,verify_digests)
+        checked.result()
+        return retired, count
 
 ROLES = {f".zcode/agents/{name}.md" for name in
          ("researcher", "maintenance", "lib-reader", "handwriting")}
@@ -948,8 +952,9 @@ def session_query(line):
     return q
 
 
-# Limit the extra database payload, not the size of a searchable archive.
-DEFAULT_SESSION_SCRATCH_MIB = 256
+# Eligibility ceiling for the shared memory VFS, not a process memory limit.
+# Larger snapshots still work with the ordinary private SQLite pager.
+SESSION_SHARED_MIB = 1024
 
 
 def scratch_mib(value):
@@ -959,44 +964,110 @@ def scratch_mib(value):
     return n
 
 
-def session_parallel_checks(copy, max_bytes):
-    if not sqlite3.threadsafety or max_bytes <= 0:
+def session_parallel_checks(source, max_mib):
+    if not sqlite3.threadsafety or max_mib <= 0:
         return False
-    pages, = copy.execute("pragma page_count").fetchone()
-    size, = copy.execute("pragma page_size").fetchone()
-    return 0 < pages * size <= max_bytes
+    pages, = source.execute("pragma page_count").fetchone()
+    size, = source.execute("pragma page_size").fetchone()
+    return 0 < pages * size <= min(max_mib, SESSION_SHARED_MIB) * 1024**2
 
 
-def search_session(source, recheck, requests, *, max_scratch_mib=DEFAULT_SESSION_SCRATCH_MIB):
-    """One verified, process-local copy. Never hold a disk read transaction while waiting."""
-    if recheck is None:
-        raise ValueError("workspace guard required")
-    with closing(sqlite3.connect(":memory:")) as copy:
-        initial = session_stamp(source)
+def memory_settings(db):
+    if db.execute("pragma database_list").fetchall() != [(0, "main", "")]:
+        raise ValueError("private memory database unavailable")
+    db.execute("pragma trusted_schema=off")
+    db.execute("pragma temp_store=memory")
+
+
+@contextmanager
+def memory_pair():
+    # SQLite memdb shares bytes inside this process only. Keep the connections'
+    # page caches and locks independent. Never name a DB after a workspace.
+    import secrets
+    uri = "file:/krk-" + secrets.token_hex(24) + "?vfs=memdb&cache=private"
+    with closing(sqlite3.connect(uri, uri=True, check_same_thread=False)) as writer, \
+            closing(sqlite3.connect(uri, uri=True)) as reader:
+        memory_settings(writer)
+        memory_settings(reader)
+        yield writer, reader
+
+
+def shared_memory_supported():
+    """Probe only disposable data. Never retry a failed workspace verification."""
+    import secrets
+    marker = secrets.token_hex(16)
+    try:
+        with memory_pair() as (writer, reader):
+            writer.execute("create virtual table probe using fts5(body)")
+            writer.execute("insert into probe values(?)", (marker,))
+            writer.commit()
+            reader.execute("begin")
+            if reader.execute("select body from probe").fetchall() != [(marker,)]:
+                return False
+            writer.execute("insert into probe(probe) values('integrity-check')")
+            writer.rollback()
+            return reader.execute("select body from probe").fetchall() == [(marker,)]
+    except sqlite3.OperationalError as exc:
+        if str(exc) in ("no such vfs: memdb", "no such table: probe"):
+            return False
+        raise
+
+
+def memory_journal(writer):
+    # A backup can carry a WAL header. Switch only the in-memory destination
+    # before opening its read transaction, without creating disk sidecars.
+    for pragma, expected in (("locking_mode=exclusive", "exclusive"),
+                             ("journal_mode=memory", "memory"),
+                             ("locking_mode=normal", "normal")):
+        if writer.execute("pragma " + pragma).fetchall() != [(expected,)]:
+            raise ValueError("private memory journal unavailable")
+
+
+@contextmanager
+def session_snapshot(source, max_mib):
+    with contextlib.ExitStack() as stack:
         source.execute("begin")
         try:
             schema_contract(source)
-            source.backup(copy)
+            if session_parallel_checks(source, max_mib) and shared_memory_supported():
+                writer, copy = stack.enter_context(memory_pair())
+            else:
+                writer = copy = stack.enter_context(closing(sqlite3.connect(":memory:")))
+                memory_settings(copy)
+            source.backup(writer)
         finally:
             source.rollback()
-        copy.execute("pragma trusted_schema=off")
-        copy.execute("pragma temp_store=memory")
-        schema_contract(copy)
-        parallel = session_parallel_checks(copy, max_scratch_mib * 1024**2)
-        if not parallel:
-            native_fts(copy)
-            copy.rollback()
+        if writer is not copy:
+            memory_journal(writer)
+        schema_contract(writer)
+        if writer is copy:
+            native_fts(writer)
+            writer.rollback()
         copy.execute("pragma query_only=on")
         if copy.execute("pragma query_only").fetchone() != (1,):
             raise ValueError("read-only snapshot unavailable")
         copy.execute("begin")
-        if parallel:
-            # Only the FTS command needs a writable handle. Its scratch copy
-            # comes from this snapshot, never a second read of the live store.
-            retired, _ = check_fts(copy, verify_digests=True)
-        else:
+        if writer is copy:
             retired = _validate_contents(copy)
             check_rows(copy, verify_digests=True)
+        else:
+            schema_contract(copy)
+            try:
+                retired, _ = parallel_checks(copy, writer, True)
+            finally:
+                writer.rollback()
+                writer.close()
+        yield copy, retired
+
+
+def search_session(source, recheck, requests, *, max_scratch_mib=SESSION_SHARED_MIB):
+    """One verified, process-local copy. Never hold a disk read transaction while waiting."""
+    if recheck is None:
+        raise ValueError("workspace guard required")
+    initial = session_stamp(source)
+    with session_snapshot(source, max_scratch_mib) as (copy, retired):
+        if session_stamp(source) != initial:
+            raise ValueError("source changed during session setup")
         rev = revision(copy)
         for line in requests:
             q = session_query(line)
@@ -1226,8 +1297,8 @@ def main(scan=None, *, recheck=None):
     sub=parser.add_subparsers(dest='cmd',required=True)
     session = sub.add_parser("search-session", allow_abbrev=False,
                              help="read JSON search requests, one per line, on one verified snapshot")
-    session.add_argument("--max-scratch-mib", type=scratch_mib, default=DEFAULT_SESSION_SCRATCH_MIB,
-                         help="extra SQLite snapshot payload limit in MiB (default %(default)s, 0 for serial checks)")
+    session.add_argument("--max-scratch-mib", type=scratch_mib, default=SESSION_SHARED_MIB,
+                         help="parallel snapshot size ceiling in MiB (default and maximum %(default)s, 0 for serial checks)")
     for cmd in ('person','person-backfill','summary','check-search','drift','reference','status','verify','backup','record','import','search','read','delta','history','cards','locate','context'):
         p=sub.add_parser(cmd,allow_abbrev=False)
         if cmd in ("context","person","summary","search"):

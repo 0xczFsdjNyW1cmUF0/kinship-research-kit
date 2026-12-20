@@ -74,11 +74,11 @@ Medians in seconds on macOS, Python 3.13, SQLite 3.54.1. For each collection siz
 
 **The first question costs more.** Kit creates and verifies a SQLite snapshot in memory before returning results. No disk transaction stays open between questions. Allow memory for the snapshot throughout the session.
 
-When SQLite supports it, Kit can check the full-text index on a temporary copy while validating documents, lines and digests on the main snapshot. By default, databases up to 256 MiB qualify for the extra copy. This limit covers SQLite pages. Total process memory will be higher. Larger databases use sequential checks.
+The development version checks the full-text index, documents, lines and digests on one snapshot. With thread support and SQLite’s `memdb` shared memory backend, checks run in parallel for databases up to 1,024 MiB. Otherwise Kit runs the same checks sequentially. A failed check stops the session.
 
-In a preliminary comparison with beta.7 on a full working folder copy on macOS, the first reply took 4.44 s instead of 6.11 s. Peak resident memory rose from 350 to 636 MiB. These are medians of three runs per version. Allow for each process when starting multiple sessions at once.
+In a local comparison of two development builds on macOS, peak resident memory fell from 635 to 324 MiB and the first reply took 4.52 s instead of 4.76 s. These are medians of three runs on a full workspace copy with a 251 MiB SQLite database. Earlier parallel checks required a second copy. Each agent keeps its own snapshot, so limit concurrent sessions when memory is tight and close finished sessions.
 
-If `doctor.search_session_options` includes `--max-scratch-mib`, use `store search-session --max-scratch-mib 0` when memory is tight. Kit performs the same checks sequentially without the second copy. Failed checks stop the session.
+If `doctor.search_session_options` includes `--max-scratch-mib`, you can lower the threshold for parallel checks. Set it to `0` for sequential checks. The threshold covers the total size of database pages. Process memory can exceed that size even in sequential mode.
 
 Check `doctor.search_session`, launch `ledger store search-session` and send one JSON object per line. These examples use the 1,000-file demo below while its temporary directory still exists.
 

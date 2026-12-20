@@ -386,18 +386,26 @@ class Drift(unittest.TestCase):
 
     def test_session_resource_failure_is_private(self):
         # Exercise the actual CLI error boundary without exhausting host memory.
-        import sqlite3
-        if not sqlite3.threadsafety:
-            self.skipTest("parallel checks disabled")
+        import runpy, sqlite3
+        supported = sqlite3.threadsafety and runpy.run_path(
+            str(CODE/"tools/research.py"))["shared_memory_supported"]()
         code = """
-import runpy, sys
+import runpy, sys, sqlite3
 from unittest.mock import patch
-exc = MemoryError if sys.argv.pop(1) == 'memory' else RuntimeError
+memory = sys.argv.pop(1) == 'memory'
 sys.argv.pop(0)
-with patch('concurrent.futures.ThreadPoolExecutor.submit', side_effect=exc('private detail')):
+connect = sqlite3.connect
+def limited(name, *args, **kwargs):
+    if name == ':memory:':
+        raise MemoryError('private detail')
+    return connect(name, *args, **kwargs)
+if memory:
+    sys.argv.extend(['--max-scratch-mib', '0'])
+with (patch('sqlite3.connect', limited) if memory else
+      patch('concurrent.futures.ThreadPoolExecutor.submit', side_effect=RuntimeError('private detail'))):
     runpy.run_path(sys.argv[0], run_name='__main__')
 """
-        for failure in ("memory", "thread"):
+        for failure in (("memory", "thread") if supported else ("memory",)):
             cmd = [sys.executable, "-IB", "-X", "utf8", "-c", code, failure,
                    CODE/"toolkit.py", "--profile", self.profile, "store", "search-session"]
             proc = subprocess.run(cmd, input=b'{"term":"test"}\n', capture_output=True)
