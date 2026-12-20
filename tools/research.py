@@ -64,14 +64,14 @@ def validate_case(db):
 def eligible(key):
     if key.startswith("@"):
         return False
-    if boundary["windows"]:
-        boundary["windows"]["check_key"](key)
-    p=Path(key)
-    return (bool(p.parts) and not p.is_absolute() and '..' not in p.parts
-            and p.as_posix()==key
-            and not any(x.casefold() in ('work-tmp','discard','originals','gedcom-working','__pycache__')
-                        or (x.startswith('.')) for x in p.parts)
-            and (p.suffix.lower() in ('.md','.markdown') or key in REGISTERS or key in case_format["EXTRA"]))
+    # Inspect the original separators. Empty components reject absolute paths,
+    # doubled separators and trailing slashes. Dot components include . and ..
+    parts = boundary["windows"]["check_key"](key) if boundary["windows"] else key.split("/")
+    for part in parts:
+        if (not part or part.startswith(".") or
+                part.casefold() in ('work-tmp','discard','originals','gedcom-working','__pycache__')):
+            return False
+    return parts[-1].lower().endswith(('.md','.markdown')) or key in REGISTERS or key in case_format["EXTRA"]
 
 def historical(key):
     # Old text and hidden agent notes stay in the database, never on disk as active instructions.
@@ -258,6 +258,9 @@ def check_document_paths(db, additions=(), *, check_eligibility=False):
 
 def validate_state(db, *, writing=False, history=None):
     schema_contract(db)
+    return _validate_contents(db, writing=writing, history=history)
+
+def _validate_contents(db, *, writing=False, history=None):
     if writing:
         for digest,body in db.execute("select digest,body from versions where kind='markdown'"):
             if sha(body)!=digest:
@@ -366,19 +369,24 @@ def check_fts(db,writing=False,*,verify_digests=False):
         return count
     if not db.in_transaction:
         raise ValueError('FTS requires a read snapshot')
+    # Pin and validate the schema before copying any untrusted SQLite objects.
+    # All other checks still use this transaction, never a cached revision.
+    schema_contract(db)
     # Only the scratch database changes threads. Its owner waits before closing it.
     with closing(sqlite3.connect(':memory:',check_same_thread=False)) as scratch:
         db.backup(scratch)
         if not sqlite3.threadsafety:
+            retired = _validate_contents(db)
             count = check_rows(db,verify_digests)
             native_fts(scratch)
-            return count
+            return retired, count
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=1) as pool:
             checked=pool.submit(native_fts,scratch)
+            retired = _validate_contents(db)
             count = check_rows(db,verify_digests)
             checked.result()
-            return count
+            return retired, count
 
 ROLES = {f".zcode/agents/{name}.md" for name in
          ("researcher", "maintenance", "lib-reader", "handwriting")}
@@ -429,8 +437,7 @@ def check_inert_paths(files, retired, archived):
 
 
 def verify_snapshot(db,live):
-    retired=validate_state(db)
-    count=check_fts(db,verify_digests=True)
+    retired,count=check_fts(db,verify_digests=True)
     if db.execute('pragma integrity_check').fetchall()!=[('ok',)] or db.execute('pragma foreign_key_check').fetchall():
         raise ValueError('SQLite integrity')
     archive=dict(db.execute('select b.path,v.digest from baseline b join versions v using(id)'))
@@ -843,8 +850,6 @@ def projection(db,a):
 
 
 def structured_search(db,a,rev,retired,*,batch=False):
-    if a.limit >= 2**63-1 or a.offset >= 2**63:
-        raise ValueError("invalid range")
     params = []
     if a.unordered:
         tokens = review["words"](a.term)
@@ -893,8 +898,17 @@ def structured_search(db,a,rev,retired,*,batch=False):
 
 
 def output(db,a):
+    if a.cmd == 'search':
+        if not (1 <= a.limit < 2**63-1 and 0 <= a.offset < 2**63):
+            raise ValueError('invalid range')
+        terms = (a.term,*getattr(a,'also',()))
+        if any(not t.strip() for t in terms):
+            raise ValueError('empty term')
     db.execute('begin')
-    retired = validate_state(db)
+    if a.cmd == 'search' or (a.cmd == 'context' and getattr(a,'no_handoff',False)):
+        retired,_ = check_fts(db)
+    else:
+        retired = validate_state(db)
     rev=revision(db)
     if a.cmd=='read':
         version=a.version if a.version is not None else (head(db,a.key) or [None])[0]
@@ -940,7 +954,6 @@ def output(db,a):
         else:
             matches = sha(read(key,exact=True)) == h
         if omit:
-            check_fts(db)
             print("INCOMPLETE: handoff omitted; stored cards only")
         elif not matches:
             raise ValueError("stale handoff CHECKPOINT-DETAILS.md; use store drift --json and review before import")
@@ -958,11 +971,7 @@ def output(db,a):
             obj=json.loads(body)
             print(path,vid,obj['status'],obj['summary'],obj['source'],obj['next'])
         return
-    if a.limit<1 or a.offset<0: raise ValueError('invalid range')
     if a.cmd=='search':
-        terms=(a.term,*getattr(a,'also',()))
-        if any(not t.strip() for t in terms):raise ValueError('empty term')
-        check_fts(db)
         if getattr(a,"person",None) is not None or any(getattr(a,k,False) for k in ("json","unordered")):
             if len(terms)!=1:
                 if not a.json:
@@ -984,6 +993,7 @@ def output(db,a):
                 _page(db,argparse.Namespace(**{**vars(a),'term':term}),rev,pending,retired)
             sys.stdout.write(pending.getvalue())
         return
+    if a.limit<1 or a.offset<0: raise ValueError('invalid range')
     _page(db,a,rev,sys.stdout,retired)
 
 def _page(db,a,rev,stream,retired):

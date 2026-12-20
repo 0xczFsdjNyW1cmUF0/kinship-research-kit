@@ -13,6 +13,38 @@ CODE = Path(__file__).resolve().parents[1]
 
 
 class Platforms(unittest.TestCase):
+    def test_document_key_equivalence(self):
+        from itertools import product
+        store = runpy.run_path(str(CODE/"tools/research.py"))
+        eligible = store["eligible"]
+        win = store["boundary"]["windows"]
+        # Compare with the previous path rules, including native Windows refusals.
+        def previous(key):
+            if key.startswith("@"):
+                return False
+            if win:
+                win["check_key"](key)
+            path = Path(key)
+            return (bool(path.parts) and not path.is_absolute() and ".." not in path.parts
+                    and path.as_posix()==key
+                    and not any(p.casefold() in ("work-tmp","discard","originals","gedcom-working","__pycache__")
+                                or p.startswith(".") for p in path.parts)
+                    and (path.suffix.lower() in (".md",".markdown") or key in store["REGISTERS"]
+                         or key in store["case_format"]["EXTRA"]))
+        def result(fn, key):
+            try:
+                return fn(key)
+            except ValueError:
+                return "rejected"
+        prefixes = ("", "/", "./", "../", "a//", "a/../", "a/./", "тест/Путь 1/", "@card/",
+                    "a/WORK-tmp/", "d/discard/", "Originals/", "gedcom-working/", "a/__pycache__/",
+                    ".git/", "CON/", "a\\", "C:/", "a.md/", "registers/")
+        names = ("", ".md", "a.MD", "a.markdown", "a.md/", "a.txt", "a.md.", "x..md", "Моя запись.md",
+                 "NUL.md", "search-log.csv", "case-intake.yaml", "a.md:stream", "e\u0301.md", "@x.md")
+        for prefix, name in product(prefixes,names):
+            key = prefix + name
+            self.assertEqual(result(eligible,key), result(previous,key), key)
+
     def test_windows_keys(self):
         check = runpy.run_path(str(CODE/"tools/windows_fs.py"))["check_key"]
         self.assertEqual(check("reports/Дело 1.md"), ("reports", "Дело 1.md"))

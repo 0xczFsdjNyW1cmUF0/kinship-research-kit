@@ -9,6 +9,43 @@ r=fixture['r']
 class FTS(unittest.TestCase):
     setUp=fixture['Test'].setUp
 
+    @unittest.skipUnless(sqlite3.threadsafety, "requires independent SQLite connections")
+    def test_native_check_overlaps_path_validation_after_schema(self):
+        import threading
+        started = threading.Event()
+        paths = threading.Event()
+        native, documents = r.native_fts, r.check_document_paths
+        def verify(copy):
+            started.set()
+            self.assertTrue(paths.wait(5))
+            native(copy)
+        def validate(db, *args, **kwargs):
+            self.assertTrue(started.wait(5))
+            paths.set()
+            return documents(db,*args,**kwargs)
+        with patch.object(r,'native_fts',verify), patch.object(r,'check_document_paths',validate):
+            self.assertIn("old",self.search())
+
+    def test_untrusted_schema_rejected_before_copy(self):
+        self.db.execute("drop trigger no_update")
+        self.db.commit()
+        with patch.object(type(self.db),'backup',side_effect=AssertionError):
+            with self.assertRaisesRegex(ValueError,'schema'):
+                self.search()
+
+    def test_bad_pointer_blocks_single_query_on_both_paths(self):
+        self.db.execute('delete from current')
+        self.db.commit()
+        args=SimpleNamespace(cmd='search',term='old',limit=1,offset=0,also=[],full=True,
+                             literal=False,path=None)
+        for safety in {0, sqlite3.threadsafety}:
+            out=io.StringIO()
+            with self.subTest(safety=safety), patch.object(sqlite3,'threadsafety',safety):
+                with contextlib.redirect_stdout(out), self.assertRaisesRegex(ValueError,'current pointers'):
+                    r.output(self.db,args)
+                self.db.rollback()
+                self.assertEqual(out.getvalue(),'')
+
     def test_digest_check_includes_versions_without_indexed_lines(self):
         blank = r.ROOT/"empty.md"
         blank.write_bytes(b" \n")
@@ -72,7 +109,14 @@ class FTS(unittest.TestCase):
             self.assertEqual(check.call_count,3)
 
     def test_reject_empty_before_output(self):
-        with self.assertRaisesRegex(ValueError,'empty term'):self.search(' ')
+        with patch.object(type(self.db),'backup',side_effect=AssertionError):
+            with self.assertRaisesRegex(ValueError,'empty term'):
+                self.search(' ')
+            for limit,offset in ((0,0),(1,-1),(2**63-1,0),(8,2**63)):
+                args=SimpleNamespace(cmd='search',term='old',limit=limit,offset=offset)
+                with self.assertRaisesRegex(ValueError,'invalid range'):
+                    r.output(self.db,args)
+                self.db.rollback()
 
     def test_same_revision_corruption(self):
         self.search('old')
