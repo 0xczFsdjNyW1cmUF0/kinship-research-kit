@@ -49,6 +49,9 @@ class Register(unittest.TestCase):
   with self.assertRaises(ValueError):boundary['normalize_search'](b'unknown,header\n')
 
 class ConversionCLI(unittest.TestCase):
+ def setUp(self):
+  from test_platforms import isolate_skill_home
+  isolate_skill_home(self)
  def test_both_modes_and_refusals(self):
   import subprocess,tempfile,hashlib,sys
   tool=Path(__file__).resolve().parents[1]/'toolkit.py'
@@ -92,6 +95,9 @@ class InstalledRoles(unittest.TestCase):
   self.assertFalse(r['installed_role'](role,{role}))
 
 class Collection(unittest.TestCase):
+ def setUp(self):
+  from test_platforms import isolate_skill_home
+  isolate_skill_home(self)
  def test_nested_library(self):
   import tempfile,subprocess,sys
   with tempfile.TemporaryDirectory() as tmp:
