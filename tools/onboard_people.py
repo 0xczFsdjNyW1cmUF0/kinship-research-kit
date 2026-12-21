@@ -188,6 +188,15 @@ def fact(text):
             return key,match[2]
 
 
+def continuation(text):
+    """Consecutive labelled fields can precede a correction to the whole entry."""
+    if not text or len(text)>4096 or "|" in text:
+        return []
+    tail = re.sub(r"^[-*+•]\s+","",text).replace("**","").replace("__","")
+    parts = [fact(s.strip()) for s in re.split("[;,]",tail)]
+    return parts if all(parts) else []
+
+
 # Literal parish formula only. Do not infer the child's identity from adjacent text.
 WORD = r"[А-ЯЁІѢ][а-яёіѣъ]{1,39}"
 COUPLE = re.compile(r"(?<![\w-])("+WORD+r"(?: +"+WORD+r"){1,2}) +и +"
@@ -257,9 +266,8 @@ def note_rows(text):
                 or clean.startswith((">","<")) or INSTRUCTION.search(clean)):
             clean = ""
         if current and clean and not level and "|" not in clean:
-            tail = re.sub(r"^[-*+•]\s+","",clean).replace("**","").replace("__","")
-            parts = [fact(s.strip()) for s in re.split("[;,]",tail)]
-            if parts and all(parts):
+            parts = continuation(clean)
+            if parts:
                 current[2].extend(parts)
                 current[4] = line
                 continue
@@ -345,7 +353,7 @@ def contextual(rows,text):
     lines = [s.strip() for s in io.StringIO(text,newline=None)]
     blocked = fence = None
     cursor = 0
-    table_end = 0
+    table_end = field_end = 0
     rejected_block = False
     for row in rows:
         while cursor<row["line"]:
@@ -375,6 +383,14 @@ def contextual(rows,text):
         if label and len(label)<256 and (DOUBT.search(label) or INSTRUCTION.search(label)):
             withhold(row,row["end_line"])
         end = row["end_line"]
+        if "text_hints" in row:
+            # A free-text name may not have a corresponding structured record.
+            # Look past its fields before deciding whether the passage survives.
+            if field_end<=end:
+                field_end = end
+                while field_end<len(lines) and continuation(lines[field_end]):
+                    field_end += 1
+            end = field_end
         if "|" in lines[end-1]:
             if table_end<end:
                 table_end = end

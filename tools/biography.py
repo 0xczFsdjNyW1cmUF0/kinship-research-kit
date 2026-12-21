@@ -481,7 +481,10 @@ def intake(r, app, registers, routing):
             # A correction can follow several fields. Preserve the entire rejected
             # range so the passage scan cannot resurrect the first line alone.
             withheld = []
-            for record in parser.extract(text,"."+suffix):
+            # HTML, mail and office inputs are already extracted plain text.
+            # Use their layout only to suppress corrected passages.
+            layout = "."+suffix if status=="ok" else ".txt"
+            for record in parser.extract(text,layout):
                 if record.get("withheld"):
                     start,end = record["line"],record["end_line"]
                     if withheld and start<=withheld[-1][1]+1:
