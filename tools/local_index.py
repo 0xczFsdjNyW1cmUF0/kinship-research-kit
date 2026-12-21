@@ -412,12 +412,14 @@ def vision_data(raw):
 ocr = runpy.run_path(str(Path(__file__).with_name("print_ocr.py")))
 
 
-def vision(name,word=None,*,tesseract=None):
+def vision(name,word=None,*,tesseract=None,expected=None,include_lines=False):
     if check_disk()<=5*1024**3:
         raise ValueError("low disk: stop batch, coordinate before proceeding")
     if Path(name).suffix.lower() not in ('.jpg','.jpeg','.png'):
         raise ValueError("local PNG/JPEG required")
     data=read(name)
+    if expected is not None and sha(data)!=expected:
+        raise ValueError("changed print image")
     if not data.startswith((b'\xff\xd8\xff',b'\x89PNG\r\n\x1a\n')):
         raise ValueError("invalid image signature")
     if tesseract:
@@ -451,9 +453,11 @@ def vision(name,word=None,*,tesseract=None):
         raise ValueError("invalid cache")
     lines=result['lines']
     hits=[i for i,l in enumerate(lines,1) if word and fold(word) in fold(l['text'])]
-    return dict(file=name,cache=path.relative_to(ROOT).as_posix(),reused=reused,lines=len(lines),
+    summary = dict(file=name,cache=path.relative_to(ROOT).as_posix(),reused=reused,lines=len(lines),
                 weak=[i for i,l in enumerate(lines,1) if l['confidence']<0.7],
                 hits=hits,visual="unverified" if lines else "blank")
+
+    return (summary,lines) if include_lines else summary
 
 def batch(a):
     data=read(a.manifest)

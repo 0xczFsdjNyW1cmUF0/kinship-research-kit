@@ -143,7 +143,7 @@ class Materials:
         pin = self.r.sha(self.gate.encode([self.r.workspace_id(), self.r.sha(raw), str(target), manifest]))
         return manifest, pin
 
-    def verify(self, folder, digest):
+    def verify(self, folder, digest, *, max_member=None):
         self.app.check_folder(folder)
         self.app.check_folder(folder/"files")
         require(set(os.listdir(folder)) == {"manifest.json", "files"})
@@ -154,6 +154,7 @@ class Materials:
         for entry in manifest["files"]:
             require(isinstance(entry, dict) and isinstance(entry["path"], str)
                     and type(entry["bytes"]) is int and 0 <= entry["bytes"] < 2**63-1)
+            require(max_member is None or entry["bytes"]<=max_member,"package member exceeds recovery limit")
             sizes[entry["path"]] = entry["bytes"]
         paths = [entry["path"] for entry in manifest["files"]]
         self.validate_paths(paths)
@@ -213,7 +214,15 @@ def main(args, r, app):
         if name != "verify":
             p.add_argument("target")
         p.add_argument("--json", action="store_true")
+    p = sub.add_parser("rescue",allow_abbrev=False)
+    p.add_argument("artifact")
+    p.add_argument("target")
+    p.add_argument("--approve")
+    p.add_argument("--package",nargs=2,metavar=("FOLDER","MANIFEST_SHA256"))
+    p.add_argument("--json",action="store_true",required=True)
     a = parser.parse_args(args)
+    if a.action=="rescue":
+        return rescue(a,r,app)
     api = Materials(r, app)
     source = external(a.input, r, app)
     pack = a.action in ("inspect", "pack")
@@ -244,3 +253,97 @@ def main(args, r, app):
         require(result["space_available"], "disk reserve")
         result.update(sha256=api.create(target, manifest, read, recheck, pack=pack))
     print(json.dumps(result, sort_keys=True))
+
+
+def archived_notes(db,r,app,digests):
+    """Only indexed, hash-verified text versions. Never traverse a locator."""
+    intake = app.load("intake",r.ROOT)
+    allowed = intake.document_filter(r,app,app.load("local_index",r.ROOT),app.load("onboard_move",r.ROOT))
+    found = {}
+    for version,key,digest,initial,size in db.execute(
+            "select v.id,v.path,v.digest,b.id is not null,length(v.body) from versions v "
+            "left join baseline b on b.id=v.id where v.kind='markdown' order by v.id"):
+        if (digest not in digests or Path(key).suffix.casefold() not in {".md",".txt",".markdown"}
+                or not allowed(key) or Path(key).name.casefold()=="continue-prompt.txt"
+                or "profiles" in {p.casefold() for p in Path(key).parts}
+                or Path(key).name.casefold() in r.boundary["POLICY_NAMES"]):
+            continue
+        r.events["text"](key,r.UNSAFE_CARD)
+        rows = found.setdefault(digest,[])
+        if len(rows)<33:
+            rows.append(dict(file=key,sha256=digest,version=version,bytes=size,initial_archive=bool(initial)))
+    return found
+
+
+def rescue(a,r,app):
+    """Restore a reviewed digest into a new private folder, with no executable filename."""
+    from contextlib import closing, redirect_stdout
+    import io
+    target = external(a.target,r,app,new=True)
+    require(not app.load("skill_changes",r.ROOT).protected_output(target,app))
+    parent = target.parent.lstat()
+    workspace = r.workspace_id()
+    with closing(r.connect(r.DB)) as db:
+        db.execute("begin")
+        with redirect_stdout(io.StringIO()):
+            r.verify_snapshot(db,True)
+        files = r.case_format["stored"](db)
+        r.case_format["audit"](files,r.boundary)
+        rows = list(r.boundary["register_records"]("artifacts",files["artifact-register.csv"]))
+        selected = [row for _,row in rows if row["artifact_id"].strip()==a.artifact]
+        require(len(selected)==1,"unknown artifact")
+        r.events["text"](a.artifact,r.UNSAFE_CARD)
+        digest = selected[0].get("sha256","").strip().lower()
+        require(re.fullmatch(HASH,digest),"registered digest required")
+        if a.package:
+            api = Materials(r,app)
+            folder = external(a.package[0],r,app)
+            require(not target.is_relative_to(folder),"keep recovery outside the backup")
+            manifest,read = api.verify(folder,a.package[1],max_member=api.capture.LIMIT)
+            copies = [m for m in manifest["files"] if m["sha256"]==digest
+                      and Path(m["path"]).suffix.casefold() in api.gate.MEDIA]
+            require(copies,"no matching media in verified package")
+            entry = copies[0]
+            r.events["text"](entry["path"],r.UNSAFE_CARD)
+            require(0<entry["bytes"]<=api.capture.LIMIT,"unsupported recovery size")
+            item = dict(file=entry["path"],bytes=entry["bytes"],sha256=digest,manifest_sha256=a.package[1])
+            body = read(entry["path"])
+            require(r.sha(body)==digest,"backup file changed")
+            try:
+                extension = api.capture.suffix(body)
+            except ValueError:
+                raise ValueError("selective media recovery requires PNG, JPEG, PDF or TIFF") from None
+        else:
+            copies = archived_notes(db,r,app,{digest}).get(digest,[])
+            require(copies,"no matching stored text version")
+            item = copies[0]
+            require(0<item["bytes"]<=MAX_JSON,"unsupported recovery size")
+            body, = db.execute("select body from versions where id=?",(item["version"],)).fetchone()
+            require(r.sha(body)==digest,"version changed")
+            extension = ".txt"
+        shared = sum(row.get("sha256","").strip().lower()==digest for _,row in rows)
+        result = dict(schema=1,workspace=workspace,revision=r.revision(db),artifact_id=a.artifact,
+                      sha256=digest,source=item,shared_digest_rows=shared,output=digest+extension,
+                      human_review_required=True,original_verified=False,register_changed=False)
+        plan = r.sha(app.load("dispatch",r.ROOT).encode([result,str(target),a.package]))
+        result.update(review_sha256=plan,restored=False)
+        if a.approve is not None:
+            require(plan==a.approve,"stale recovery plan")
+            require(shutil.disk_usage(target.parent).free>=RESERVE+len(body),"disk reserve")
+            with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+                stage = Path(tmp)/"data"
+                r.private(stage)
+                output = stage/result["output"]
+                app.write_new(output,body)
+                require(r.boundary["read_private"](output,limit=len(body))==body)
+                with redirect_stdout(io.StringIO()):
+                    r.verify_snapshot(db,True)
+                if a.package:
+                    api.verify(folder,a.package[1],max_member=api.capture.LIMIT)
+                external(a.target,r,app,new=True)
+                app.recheck()
+                require(workspace==r.workspace_id() and os.path.samestat(parent,target.parent.lstat()))
+                r.case_format["publish"](stage,target)
+            result["restored"] = True
+        app.recheck()
+        print(json.dumps(result,sort_keys=True))

@@ -1,6 +1,6 @@
 """Review possible local copies without following register paths or changing links."""
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import closing, redirect_stdout
 import io
 import json
@@ -208,7 +208,7 @@ def reference_kind(row):
     return "description" if value else "empty"
 
 
-def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,registered=False,tree=None,document_offset=None,compare=None,candidate_limit=3,recover=False,origins=()):
+def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,registered=False,tree=None,document_offset=None,compare=None,candidate_limit=3,recover=False,origins=(),prints=()):
     _,existing,_ = app.load("register_sync",r.ROOT).discover(r,app)
     if not existing:
         raise ValueError("active workspace required")
@@ -228,7 +228,7 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
             catalog = dict(catalog,documents=hashes)
             records = list(r.boundary["register_records"]("artifacts",files["artifact-register.csv"]))
             pins = list(records) if registered else []
-            explicit = list(compare or [])+list(origins)
+            explicit = list(compare or [])+list(origins)+list(prints)
             def pinned():
                 return app.load("intake",r.ROOT).registered(r,app,pins,tree,explicit) if pins or tree or explicit else {}
             selected = pinned()
@@ -360,8 +360,21 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                 result.update(byte_coverage=dict(coverage),without_complete_pins_by_reference=dict(unresolved_kinds))
             if investigate:
                 if recover:
+                    media = app.load("link_media",r.ROOT)
                     result["recovery"] = app.load("link_origins",r.ROOT).recover(
                         r,app,queue,hashes,selected,dict(origins),categories,holds,retired,offset,limit,artifact,held_files,held_digests)
+                    recovery = result["recovery"]
+                    allowed = list(explicit)
+                    for _,row in records:
+                        allowed.append((row.get("local_path"),row.get("sha256","").strip().lower()))
+                        allowed.extend(components(row) or ())
+                    verified = {k:d for k,d in allowed if k not in retired and selected.get(k)==d}
+                    printed,ocr_report = media.print_index(r,app,prints)
+                    media.enrich(recovery,queue,{**hashes,**verified},printed,db,r,app,held_files,held_digests)
+                    recovery["page_counts"] = dict(Counter(e["decision"] for e in recovery["items"]))
+                    recovery["ocr"] = ocr_report
+                    if prints:
+                        result.update(read_only=False,ocr_cache_only=True)
                 else:
                     result["review"] = app.load("link_review",r.ROOT).review(
                         r,app,catalog,files,queue,holds,offset,limit,artifact,cursor,document_offset,compare,candidate_limit)
@@ -404,6 +417,7 @@ def main(args,r,app,recheck):
     parser.add_argument("--investigate",action="store_true")
     parser.add_argument("--recover",action="store_true")
     parser.add_argument("--reuse-origins",nargs=2,metavar=("REPORT","SHA256"))
+    parser.add_argument("--print-image",action="append",default=[],nargs=2,metavar=("PATH","SHA256"))
     parser.add_argument("--origin",action="append",default=[],nargs=2,metavar=("PATH","SHA256"))
     parser.add_argument("--registered",action="store_true")
     parser.add_argument("--compare",action="append",nargs=2,metavar=("PATH","SHA256"))
@@ -427,6 +441,10 @@ def main(args,r,app,recheck):
         a.origin,expected = app.load("link_origins",r.ROOT).reuse(r,*a.reuse_origins)
         if workspace!=expected:
             raise ValueError("workspace changed before recovery")
+    if a.print_image and (not a.recover or len(a.print_image)>8 or len(dict(a.print_image))!=len(a.print_image)
+            or any(not k.lower().endswith((".jpg",".jpeg",".png")) or not re.fullmatch("[a-f0-9]{64}",d)
+                   for k,d in a.print_image)):
+        parser.error("use --recover with up to eight distinct reviewed print images")
     if a.origin and (not a.recover or len(a.origin)>64 or len(dict(a.origin))!=len(a.origin)
                      or any(not k or not re.fullmatch("[a-f0-9]{64}",d) or k.lower().endswith(".ged") for k,d in a.origin)):
         parser.error("use --recover with up to 64 distinct pinned documents")
@@ -447,7 +465,7 @@ def main(args,r,app,recheck):
         parser.error("--tree requires --investigate")
     if a.document_offset is not None and (a.brief or not a.investigate or a.document_offset<0):
         parser.error("document pages require detailed investigation")
-    result = inspect(r,app,a.offset,0 if a.brief else a.limit,a.investigate,a.artifact,a.candidate_offset,a.registered,a.tree,a.document_offset,a.compare,a.candidate_limit or 3,a.recover,a.origin)
+    result = inspect(r,app,a.offset,0 if a.brief else a.limit,a.investigate,a.artifact,a.candidate_offset,a.registered,a.tree,a.document_offset,a.compare,a.candidate_limit or 3,a.recover,a.origin,a.print_image)
     recheck()
     if a.recover and not workspace==result["recovery"]["workspace"]==r.workspace_id():
         raise ValueError("workspace changed during recovery")
