@@ -30,7 +30,10 @@ def coordinates(value):
     multiple = len(frames)<2 and bool(re.search(r"\b(?:кадры|frames|scans)\b",text))
     for pattern in (FRAME,FNUM):
         for match in pattern.finditer(text):
-            if re.match(r"\s*(?:[-–—,;]|и\b|to\b)\s*f?\d",text[match.end():match.end()+64]):
+            # Comma-separated fNNNN tokens were already parsed individually.
+            # An interval or an unlabelled list may include unparsed frames.
+            if re.match(r"\s*(?:(?:[-–—…]|\.{2,3}|(?:to|по|до)\b)\s*f?\d|(?:[,;]|и\b)\s*(?!f[0-9]{3,7}\b)f?\d)",
+                        text[match.end():match.end()+64]):
                 multiple = True
     return cases,frames,multiple
 
