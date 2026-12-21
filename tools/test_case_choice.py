@@ -75,13 +75,19 @@ class Choice(unittest.TestCase):
         report = self.choose()
         self.assertTrue(all(not c["documents"] for c in report["candidates"]))
 
-    @unittest.skipUnless(os.name == "posix", "POSIX permissions")
     def test_unsafe_copy_blocks_selection(self):
         people = self.second / "person-register.csv"
-        people.chmod(0o644)
+        if os.name == "nt":
+            from test_platforms import grant_read_attributes
+            grant_read_attributes(people)
+        else:
+            people.chmod(0o644)
         with self.assertRaises((ValueError, PermissionError)):
             self.choose()
         people.unlink()
-        people.symlink_to(self.src / people.name)
+        if os.name == "nt":
+            os.link(self.src / people.name, people)
+        else:
+            people.symlink_to(self.src / people.name)
         with self.assertRaises((ValueError, OSError)):
             self.choose()

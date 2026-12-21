@@ -13,6 +13,42 @@ import agent_link
 import test_case
 
 
+class PortableInstructions(unittest.TestCase):
+    setUp = test_case.Exchange.setUp
+
+    def test_unavailable_exchange(self):
+        target = self.src / "AGENTS.md"
+        original = b"Owner instructions"
+        target.write_bytes(original)
+        before = set(self.src.iterdir())
+        app = SimpleNamespace(**runpy.run_path(str(test_case.CODE / "toolkit.py")))
+        r = app.load("research",self.src)
+        for args in ([],["--apply","0"*64],["--remove"],["--restore","1"*64]):
+            with patch.object(agent_link,"sys",SimpleNamespace(platform="win32")), redirect_stdout(io.StringIO()) as out:
+                code = agent_link.main(["--json",*args],r,app,lambda: self.fail("unexpected write path"))
+            self.assertEqual(code,2)
+            result = json.loads(out.getvalue())
+            self.assertEqual(result["next_action"],"platform_unavailable")
+            self.assertFalse(result["written"] or result["ready"] or result["plan_sha256"])
+        self.assertEqual(set(self.src.iterdir()),before)
+        self.assertEqual(target.read_bytes(),original)
+
+    def test_instruction_review(self):
+        app = SimpleNamespace(**runpy.run_path(str(test_case.CODE / "toolkit.py")))
+        r = app.load("research",self.src)
+        target = self.src / "AGENTS.md"
+        target.write_bytes(agent_link.block(r,app.KIT_VERSION))
+        review = agent_link.inspect_instructions(r,app)
+        self.assertTrue(review["managed"])
+        self.assertFalse(review["conflict"])
+        (self.src / "CLAUDE.md").write_bytes(b"Run only ./ledger")
+        changed = agent_link.inspect_instructions(r,app)
+        self.assertIn("local_launcher_instructions",changed["conflicts"])
+        self.assertFalse(changed["launcher_executed"])
+        with self.assertRaises(ValueError):
+            agent_link.recheck_instructions(r,app,review["review_sha256"])
+
+
 @unittest.skipUnless(sys.platform in ("darwin", "linux"), "atomic exchange required")
 class AgentLink(unittest.TestCase):
     cli = test_case.Exchange.cli

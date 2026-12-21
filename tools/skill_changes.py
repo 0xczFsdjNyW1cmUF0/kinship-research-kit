@@ -23,10 +23,17 @@ def read(path):
         raise ValueError("unsafe skill input")
     with os.fdopen(os.open(path,flags),"rb") as stream:
         opened = os.fstat(stream.fileno())
-        if not os.path.samestat(before,opened):
+        # Path and handle timestamps can have different meanings on Windows.
+        # Compare each with its own prior sample, including the path after read.
+        def signature(info):
+            return (info.st_dev,info.st_ino,info.st_mode,info.st_size,info.st_nlink,
+                    info.st_mtime_ns,info.st_ctime_ns)
+        if (not os.path.samestat(before,opened) or opened.st_nlink!=1
+                or opened.st_size!=before.st_size or not stat.S_ISREG(opened.st_mode)):
             raise ValueError("changed skill input")
         raw = stream.read(before.st_size+1)
-        if len(raw)!=before.st_size or before.st_ctime_ns!=os.fstat(stream.fileno()).st_ctime_ns:
+        if (len(raw)!=before.st_size or signature(opened)!=signature(os.fstat(stream.fileno()))
+                or signature(before)!=signature(path.lstat()) or path.resolve(strict=True)!=path):
             raise ValueError("changed skill input")
     return raw
 

@@ -29,13 +29,37 @@ def load_tests(loader, tests, pattern):
     # these suites. The doctor -k test_core probe must stay independent.
     if os.name == "nt" and pattern == "test_platforms.py" and not loader.testNamePatterns:
         tests.addTests(loader.loadTestsFromName("test_catalog.RenamedArtifacts"))
-        for module in ("project_flow","agent_link","relink","skill_changes","intake", "case_choice", "local_first", "skill_db", "register_sync", "search_once", "catalog_refresh", "branch_plan", "decisions", "draft", "duplicates", "fact",
+        # Updating an existing AGENTS.md requires POSIX atomic exchange.
+        # Windows must still verify instruction checks and refuse unsafe writes.
+        tests.addTests(loader.loadTestsFromName("test_agent_link.PortableInstructions"))
+        for module in ("project_flow","relink","skill_changes","intake", "case_choice", "local_first", "skill_db", "register_sync", "search_once", "catalog_refresh", "branch_plan", "decisions", "draft", "duplicates", "fact",
                        "identity", "local_mcp", "materials", "pilot", "scan_review", "onboard", "onboard_move", "onboard_check", "onboard_sets", "onboard_overlap", "onboard_union", "onboard_trees", "onboard_dedup", "onboard_people", "onboard_ged", "onboard_graph", "onboard_text", "mixed_archive"):
             tests.addTests(loader.loadTestsFromName("test_"+module))
     return tests
 
 
 class Platforms(unittest.TestCase):
+    def test_windows_suite_contract(self):
+        # The signed Windows runner rejects any skipped platform tests.
+        # Inspect the selection without executing Windows calls on POSIX.
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        def cases(suite):
+            for item in suite:
+                if isinstance(item, unittest.TestSuite):
+                    yield from cases(item)
+                else:
+                    yield item
+        with patch.dict(load_tests.__globals__,os=SimpleNamespace(name="nt")):
+            selected = list(cases(load_tests(unittest.TestLoader(),unittest.TestSuite(),"test_platforms.py")))
+        names = {case.id() for case in selected}
+        self.assertIn("test_case_choice.Choice.test_unsafe_copy_blocks_selection", names)
+        self.assertIn("test_agent_link.PortableInstructions.test_unavailable_exchange", names)
+        for case in selected:
+            self.assertNotEqual(type(case).__name__, "_FailedTest",case.id())
+            self.assertFalse(getattr(case, "__unittest_skip__", False), case.id())
+            self.assertFalse(getattr(getattr(case,case._testMethodName), "__unittest_skip__", False),case.id())
+
     def test_document_key_equivalence(self):
         from itertools import product
         store = runpy.run_path(str(CODE/"tools/research.py"))

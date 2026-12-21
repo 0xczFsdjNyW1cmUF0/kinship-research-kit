@@ -11,6 +11,40 @@ class Changes(unittest.TestCase):
     cli = test_case.Exchange.cli
     inspect = test_case.Exchange.inspect
 
+    def test_skill_handle_and_path_metadata(self):
+        import os
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        path = self.home/"fixture.md"
+        path.write_bytes(b"first")
+        fstat = os.fstat
+        calls = 0
+        def metadata(fd):
+            nonlocal calls
+            calls += 1
+            info = fstat(fd)
+            fields = {k:getattr(info,k) for k in ("st_dev","st_ino","st_size","st_mtime_ns","st_nlink","st_mode")}
+            return SimpleNamespace(**fields,st_ctime_ns=info.st_ctime_ns+1)
+        with patch.object(os,"fstat",side_effect=metadata):
+            self.assertEqual(skill_changes.read(path),b"first")
+        self.assertGreaterEqual(calls,2)
+        def changed(fd):
+            info = metadata(fd)
+            info.st_ctime_ns += calls
+            return info
+        with patch.object(os,"fstat",side_effect=changed), self.assertRaises(ValueError):
+            skill_changes.read(path)
+
+    def test_skill_changed_after_open(self):
+        from unittest.mock import patch
+        path = self.home/"fixture.md"
+        other = self.home/"other.md"
+        path.write_bytes(b"first")
+        other.write_bytes(b"other")
+        samples = [path.lstat(),other.lstat()]
+        with patch.object(Path,"lstat",side_effect=samples), self.assertRaises(ValueError):
+            skill_changes.read(path)
+
     def fake(self):
         folder = self.home/"fixture"
         folder.mkdir()
