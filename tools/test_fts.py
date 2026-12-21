@@ -1,5 +1,5 @@
 """Offline checks for sharing a single verified read snapshot."""
-import contextlib,io,runpy,sqlite3,unittest
+import contextlib,io,os,runpy,sqlite3,unittest
 from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
@@ -47,6 +47,41 @@ class FTS(unittest.TestCase):
             with contextlib.redirect_stdout(out), self.assertRaises(ValueError):
                 r.search_session(self.db,lambda:None,[json.dumps(obj)])
             self.assertEqual(out.getvalue(),"")
+
+    def test_session_memdb_metadata(self):
+        from unittest.mock import Mock
+        db = Mock()
+        name = "/dev/null/krk-" + "a"*48
+        def settings(filename, journal="memory", expected=name):
+            db.execute.return_value.fetchall.side_effect = [
+                [(0, "main", filename)], [(journal,)]]
+            r.memory_settings(db, expected)
+        settings("")
+        settings(name)
+        for actual, journal, expected in ((name, "memory", None), (name+"x", "memory", name),
+                                          (name, "delete", name), ("", "wal", name)):
+            with self.assertRaisesRegex(ValueError, "private memory"):
+                settings(actual, journal, expected)
+
+    @unittest.skipUnless(os.name=="posix", "requires POSIX null device")
+    def test_memdb_cannot_create_disk_files(self):
+        from urllib.parse import urlsplit, parse_qs
+        if not r.shared_memory_supported():
+            self.skipTest("requires shared memory VFS")
+        connect = sqlite3.connect
+        with patch.object(sqlite3,"connect",wraps=connect) as opened:
+            with r.memory_pair() as (writer,reader):
+                writer.execute("create table marker(value)")
+                self.assertEqual(reader.execute("select * from marker").fetchall(),[])
+        self.assertEqual(len(opened.call_args_list),2)
+        for call in opened.call_args_list:
+            uri = urlsplit(call.args[0])
+            self.assertTrue(call.kwargs["uri"])
+            self.assertEqual(parse_qs(uri.query),dict(vfs=["memdb"],cache=["private"],mode=["rw"]))
+            self.assertRegex(uri.path,r"^/dev/null/krk-[a-f0-9]{48}$")
+            for suffix in ("","-wal","-shm","-journal"):
+                with self.assertRaises(NotADirectoryError):
+                    os.lstat(uri.path+suffix)
 
     def test_session_memory_pairs_are_isolated(self):
         if not sqlite3.threadsafety or not r.shared_memory_supported():

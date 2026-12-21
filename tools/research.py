@@ -1346,8 +1346,14 @@ def session_parallel_checks(source, max_mib):
     return 0 < pages * size <= min(max_mib, SESSION_SHARED_MIB) * 1024**2
 
 
-def memory_settings(db):
-    if db.execute("pragma database_list").fetchall() != [(0, "main", "")]:
+def memory_settings(db, logical_name=None):
+    # Some memdb builds (including Debian 12) report the logical VFS name.
+    # A plain :memory: connection must still report an empty filename.
+    databases = db.execute("pragma database_list").fetchall()
+    if (databases != [(0, "main", "")] and
+            (logical_name is None or databases != [(0, "main", logical_name)])):
+        raise ValueError("private memory database unavailable")
+    if db.execute("pragma journal_mode").fetchall() != [("memory",)]:
         raise ValueError("private memory database unavailable")
     db.execute("pragma trusted_schema=off")
     db.execute("pragma temp_store=memory")
@@ -1358,11 +1364,23 @@ def memory_pair():
     # SQLite memdb shares bytes inside this process only. Keep the connections'
     # page caches and locks independent. Never name a DB after a workspace.
     import secrets
-    uri = "file:/krk-" + secrets.token_hex(24) + "?vfs=memdb&cache=private"
+    # mode=rw forbids filesystem creation. On POSIX a name under the null
+    # device cannot have a disk backing or a journal, even if a VFS is wrong.
+    logical_name = None
+    token = "/krk-" + secrets.token_hex(24)
+    if os.name == "posix":
+        logical_name = "/dev/null" + token
+        try:
+            os.lstat(logical_name)
+        except NotADirectoryError:
+            pass
+        else:
+            raise ValueError("private memory namespace unavailable")
+    uri = "file:" + (logical_name or token) + "?vfs=memdb&cache=private&mode=rw"
     with closing(sqlite3.connect(uri, uri=True, check_same_thread=False)) as writer, \
             closing(sqlite3.connect(uri, uri=True)) as reader:
-        memory_settings(writer)
-        memory_settings(reader)
+        memory_settings(writer, logical_name)
+        memory_settings(reader, logical_name)
         yield writer, reader
 
 
