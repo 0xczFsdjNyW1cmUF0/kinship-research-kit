@@ -1,0 +1,232 @@
+"""Private, derived provenance links. Never follow a locator or change an artifact."""
+from collections import Counter, defaultdict
+import io
+import json
+from pathlib import Path
+import re
+
+
+MAX_LINKS = 32
+HEX = re.compile("[a-f0-9]{64}")
+
+
+def reuse(r,path,digest):
+    """Reuse only reviewed selection, never an old result or revision."""
+    raw = r.reviewed_input(path,digest,"origin report",limit=16*1024**2)
+    try:
+        report = json.loads(raw.decode("utf-8"),object_pairs_hook=r.unique_object)
+        recovery = report["recovery"]
+        origins = recovery["origin_pins"]
+        if (type(report["schema"]) is int and report["schema"]==1
+                and recovery["workspace"]==r.workspace_id()
+                and isinstance(origins,dict)
+                and all(isinstance(d,str) for d in origins.values())):
+            return list(origins.items()),recovery["workspace"]
+    except (ValueError,TypeError,KeyError,RecursionError):
+        pass
+    raise ValueError("invalid origin report or different workspace")
+
+
+def locator(row):
+    # Preserve query, fragment, case and trailing slash. Do not equate multi-source fields.
+    value = row.get("source_url_or_path","").strip()
+    match = re.fullmatch(r"(https?://[^\s;]+)(?: \([^()]*\))?",value)
+    return match[1] if match else None
+
+
+def metadata(r,app,documents,queries,digests,tokenize,extra):
+    """Compare exact citations. Never emit source lines, URLs or document bodies."""
+    reader = app.load("link_sources",r.ROOT)
+    plain = app.load("onboard_text",r.ROOT)
+    hits,history = defaultdict(list),defaultdict(list)
+    stats = Counter()
+    omitted = set()
+    budget = reader.MAX_INPUT
+    for key,digest in sorted(documents.items(),key=lambda x:(x[0] not in extra,x[0])):
+        original = key.removesuffix(".data") if key.startswith("imported-documents/") else key
+        ext = Path(original).suffix.casefold()
+        if ext not in {".json",".txt",".md",".tsv"}:
+            continue
+        try:
+            raw = reader.checked(r,key,digest,min(plain.input_limit(ext,search=True),budget))
+            budget -= len(raw)
+            if ext==".txt":
+                text,legacy = plain.plain_document(original,raw)
+                if legacy:
+                    stats["partial_decode"] += 1
+            else:
+                text = plain.decode(raw)
+        except reader.Limit:
+            stats["limited"] += 1
+            continue
+        except (plain.Refused,UnicodeError):
+            stats["encoding"] += 1
+            continue
+        card = ext==".json"
+        if card:
+            if text.count(",")+text.count("{")+text.count("[")>100000:
+                stats["limited"] += 1
+                continue
+            try:
+                obj = json.loads(text,object_pairs_hook=r.unique_object)
+            except (ValueError,RecursionError):
+                stats["invalid_json"] += 1
+                continue
+            if not isinstance(obj,dict):
+                continue
+            if key in extra and obj and all(isinstance(v,str) and HEX.fullmatch(v) for v in obj.values()):
+                # A manifest is a historical assertion, never a path to open.
+                for path,h in obj.items():
+                    if h in digests:
+                        for aid,names in digests[h]:
+                            if any(path==n or path.endswith("/"+n) for n in names):
+                                if len(history[aid])<MAX_LINKS:
+                                    history[aid].append(dict(file=key,sha256=digest))
+                                else:
+                                    omitted.add(aid)
+                continue
+            if not isinstance(obj.get("text"),str):
+                continue
+            lines = iter([obj.get("url")])
+        else:
+            lines = io.StringIO(text,newline="")
+        seen = set()
+        for number,value in enumerate(lines,1):
+            if not isinstance(value,str):
+                continue
+            url = value if card else value.strip()
+            if url not in queries or url in seen:
+                continue
+            seen.add(url)
+            stats["hits"] += 1
+            kind = "json_card" if card else "source_header" if number==1 else "citation"
+            # Inspect only the bounded passage following the exact citation.
+            if card:
+                body = obj["text"][:4096]
+            else:
+                start = lines.tell()
+                passage = text[start:start+4096]
+                body = re.split(r"(?m)^\s*https?://",passage,maxsplit=1)[0]
+            terms = tokenize(re.sub(r"\S*://\S+"," ",body))
+            for aid,query in queries[url]:
+                if len(hits[aid])<MAX_LINKS:
+                    hits[aid].append(dict(file=key,sha256=digest,line=None if card else number,
+                                          kind=kind,shared_words=len(query & terms),characters=len(body)))
+                else:
+                    omitted.add(aid)
+    stats["input_bytes"] = reader.MAX_INPUT-budget
+    stats["incomplete"] = bool(omitted or stats["partial_decode"] or stats["limited"] or stats["encoding"] or stats["invalid_json"])
+    return hits,history,dict(stats),omitted
+
+
+def recover(r,app,rows,documents,selected,extra,categories,holds,retired,offset,limit,artifact,
+            held_files,held_digests):
+    links = app.load("relink",r.ROOT)
+    tokenize = app.load("link_review",r.ROOT).words
+    pool = dict(documents)
+    pool.update(extra)
+    groups = defaultdict(list)
+    targets = []
+    for line,row,state in rows:
+        aid = row["artifact_id"].strip()
+        group = row.get("independence_group","").strip()
+        path = row.get("local_path","")
+        digest = row.get("sha256","").strip().lower()
+        if (group and group.casefold() not in {"unknown","none","n/a","-","?"}
+                and path and path not in retired and selected.get(path)==digest
+                and aid not in holds and state not in {"conflict","invalid_digest"}):
+            groups[group].append((aid,path,digest,row))
+        if categories[aid]=="no_complete_pins" and (artifact is None or artifact==aid):
+            targets.append((line,aid,row,state))
+    if artifact and not targets:
+        raise ValueError("expected an artifact without complete pins")
+    page = targets[offset:offset+limit]
+    queries,digests = defaultdict(list),defaultdict(list)
+    names = {}
+    for _,aid,row,_ in page:
+        r.events["text"](aid,r.UNSAFE_CARD)
+        url = locator(row)
+        if url:
+            terms = tokenize(row.get("summary","")+" "+row.get("archival_reference",""))
+            queries[url].append((aid,{w for w in terms if len(w)>=4 and not w.isdecimal()}))
+        names[aid] = {n for n in links.references(row.get("source_url_or_path","")) if n}
+        if row.get("local_path"):
+            names[aid].add(row["local_path"])
+        h = row.get("sha256","").strip().lower()
+        if HEX.fullmatch(h):
+            digests[h].append((aid,names[aid]))
+    citations,history,stats,omitted = metadata(r,app,pool,queries,digests,tokenize,extra)
+    aliases = links.aliases(pool)
+    result = []
+    counts = Counter()
+    for line,aid,row,state in page:
+        raw = row.get("sha256","").strip().lower()
+        digest = raw if HEX.fullmatch(raw) else None
+        ref = row.get("source_url_or_path","").strip()
+        group = row.get("independence_group","").strip()
+        related = []
+        truncated = aid in omitted
+        for other,path,h,peer in groups.get(group,[]):
+            r.events["text"](other,r.UNSAFE_CARD)
+            common = [field for field in ("archival_reference","record_date","person_ids","related_claim_ids")
+                      if row.get(field,"").strip() and row[field]==peer.get(field)]
+            if common:
+                if len(related)>=MAX_LINKS:
+                    truncated = True
+                    break
+                related.append(dict(artifact_id=other,file=path,sha256=h,shared_fields=common))
+        sources = citations[aid]
+        reference,locations = links.resolve(row,aliases,pool)
+        identical = aliases.get(("digest",digest),set()) if digest else set()
+        # A suffix is only a warning, never authority to infer a replacement.
+        exact = names[aid].intersection(pool)
+        suffix = {key for key in extra if any(key.endswith("/"+n) for n in names[aid])}-exact
+        found = set(identical).union(exact,locations,suffix)
+        truncated |= len(found)>MAX_LINKS
+        matches = [dict(file=k,sha256=pool[k],hash_matches=pool[k]==digest if digest else None,
+                        basis="exact_path" if k in exact else "path_suffix" if k in suffix else
+                              "digest" if k in identical else "migration_alias")
+                   for k in sorted(found,key=lambda k:(k not in exact,k not in identical,k))[:MAX_LINKS]]
+        bad = bool(digest and (any(pool[k]!=digest for k in exact) or reference=="digest_review"))
+        disputed = bool(digest and any(pool[k]!=digest for k in suffix))
+        numbers = set(re.findall(r"(?<!\d)\d{7,18}(?!\d)",ref))
+        media = [dict(file=k,sha256=h) for k,h in sorted(extra.items())
+                 if Path(k).suffix.lower() in {".jpg",".jpeg",".png",".pdf",".tif",".tiff"}
+                 and numbers.intersection(re.findall(r"\d+",Path(k).stem))]
+        truncated |= len(media)>MAX_LINKS
+        manual = (aid in holds or any(k in held_files or pool[k] in held_digests for k in found)
+                  or any(m["file"] in held_files or m["sha256"] in held_digests for m in sources+media+history[aid]))
+        if manual:
+            decision = "human_scan_review"
+        elif raw and not digest:
+            decision = "invalid_digest"
+        elif state in {"conflict","invalid_digest"} or bad:
+            decision = "digest_conflict"
+        elif disputed and not exact:
+            decision = "review_historical_path"
+        elif truncated:
+            decision = "incomplete"
+        elif digest:
+            decision = ("digest_missing" if not identical else
+                        "byte_match" if len(identical)==1 and reference not in {"partial","ambiguous"}
+                        and state!="ambiguous" else "review_copies")
+        elif state=="ambiguous" or reference in {"partial","ambiguous"}:
+            decision = "review_components"
+        elif sources:
+            decision = "source_context"
+        elif related:
+            decision = "related_material"
+        elif matches or media:
+            decision = "review_path"
+        else:
+            decision = "unresolved"
+        counts[decision] += 1
+        result.append(dict(artifact_id=aid,line=line,decision=decision,state=state,reference_state=reference,
+                           digest_conflict=bad or state=="conflict",suffix_mismatch=disputed,
+                           invalid_digest=bool(raw and not digest),scan_review=manual,
+                           registered_sha256=digest,files=matches,source_links=sources,manifest_links=history[aid],
+                           same_origin=related,number_hints=media[:MAX_LINKS],incomplete=truncated,
+                           original_verified=False,independence_verified=False,human_review_required=True))
+    end = offset+limit
+    return dict(workspace=r.workspace_id(),origin_pins=extra,items=result,total=len(targets),page_counts=dict(counts),metadata=stats,
+                next_offset=end if end<len(targets) else None,links_modified=False)

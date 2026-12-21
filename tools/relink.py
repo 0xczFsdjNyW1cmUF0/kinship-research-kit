@@ -208,7 +208,7 @@ def reference_kind(row):
     return "description" if value else "empty"
 
 
-def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,registered=False,tree=None,document_offset=None,compare=None,candidate_limit=3):
+def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,registered=False,tree=None,document_offset=None,compare=None,candidate_limit=3,recover=False,origins=()):
     _,existing,_ = app.load("register_sync",r.ROOT).discover(r,app)
     if not existing:
         raise ValueError("active workspace required")
@@ -228,10 +228,11 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
             catalog = dict(catalog,documents=hashes)
             records = list(r.boundary["register_records"]("artifacts",files["artifact-register.csv"]))
             pins = list(records) if registered else []
+            explicit = list(compare or [])+list(origins)
             def pinned():
-                return app.load("intake",r.ROOT).registered(r,app,pins,tree,compare) if pins or tree or compare else {}
+                return app.load("intake",r.ROOT).registered(r,app,pins,tree,explicit) if pins or tree or explicit else {}
             selected = pinned()
-            if any(selected.get(k)!=d or k in retired for k,d in compare or ()):
+            if any(selected.get(k)!=d or k in retired for k,d in explicit):
                 raise ValueError("unavailable or changed comparison file")
             for key,digest in db.execute("select v.path,v.digest from versions v join current c using(id) "
                                          "where v.kind='markdown'"):
@@ -358,9 +359,13 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
             if registered:
                 result.update(byte_coverage=dict(coverage),without_complete_pins_by_reference=dict(unresolved_kinds))
             if investigate:
-                result["review"] = app.load("link_review",r.ROOT).review(
-                    r,app,catalog,files,queue,holds,offset,limit,artifact,cursor,document_offset,compare,candidate_limit)
-                if registered:
+                if recover:
+                    result["recovery"] = app.load("link_origins",r.ROOT).recover(
+                        r,app,queue,hashes,selected,dict(origins),categories,holds,retired,offset,limit,artifact,held_files,held_digests)
+                else:
+                    result["review"] = app.load("link_review",r.ROOT).review(
+                        r,app,catalog,files,queue,holds,offset,limit,artifact,cursor,document_offset,compare,candidate_limit)
+                if registered and not recover:
                     for entry in result["review"]["items"]:
                         entry["byte_coverage"] = categories[entry["artifact_id"]]
                 if compare:
@@ -397,6 +402,9 @@ def main(args,r,app,recheck):
     parser.add_argument("--json",required=True,action="store_true")
     parser.add_argument("--brief",action="store_true")
     parser.add_argument("--investigate",action="store_true")
+    parser.add_argument("--recover",action="store_true")
+    parser.add_argument("--reuse-origins",nargs=2,metavar=("REPORT","SHA256"))
+    parser.add_argument("--origin",action="append",default=[],nargs=2,metavar=("PATH","SHA256"))
     parser.add_argument("--registered",action="store_true")
     parser.add_argument("--compare",action="append",nargs=2,metavar=("PATH","SHA256"))
     parser.add_argument("--tree",nargs=2,metavar=("PATH","SHA256"))
@@ -407,6 +415,21 @@ def main(args,r,app,recheck):
     parser.add_argument("--limit",type=int,default=20)
     parser.add_argument("--offset",type=int,default=0)
     a = parser.parse_args(args)
+    if a.recover:
+        if (a.brief or a.compare or a.tree or a.document_offset is not None
+                or a.candidate_limit is not None or a.candidate_offset):
+            parser.error("use --recover separately from candidate and comparison options")
+        a.registered = a.investigate = True
+    workspace = r.workspace_id() if a.recover else None
+    if a.reuse_origins:
+        if not a.recover or a.origin:
+            parser.error("reuse a reviewed selection only with --recover and without --origin")
+        a.origin,expected = app.load("link_origins",r.ROOT).reuse(r,*a.reuse_origins)
+        if workspace!=expected:
+            raise ValueError("workspace changed before recovery")
+    if a.origin and (not a.recover or len(a.origin)>64 or len(dict(a.origin))!=len(a.origin)
+                     or any(not k or not re.fullmatch("[a-f0-9]{64}",d) or k.lower().endswith(".ged") for k,d in a.origin)):
+        parser.error("use --recover with up to 64 distinct pinned documents")
     if not 1<=a.limit<=100 or a.offset<0:
         raise ValueError("invalid relink page")
     recheck()
@@ -424,6 +447,8 @@ def main(args,r,app,recheck):
         parser.error("--tree requires --investigate")
     if a.document_offset is not None and (a.brief or not a.investigate or a.document_offset<0):
         parser.error("document pages require detailed investigation")
-    result = inspect(r,app,a.offset,0 if a.brief else a.limit,a.investigate,a.artifact,a.candidate_offset,a.registered,a.tree,a.document_offset,a.compare,a.candidate_limit or 3)
+    result = inspect(r,app,a.offset,0 if a.brief else a.limit,a.investigate,a.artifact,a.candidate_offset,a.registered,a.tree,a.document_offset,a.compare,a.candidate_limit or 3,a.recover,a.origin)
     recheck()
+    if a.recover and not workspace==result["recovery"]["workspace"]==r.workspace_id():
+        raise ValueError("workspace changed during recovery")
     print(json.dumps(result,sort_keys=True,separators=(",",":")))

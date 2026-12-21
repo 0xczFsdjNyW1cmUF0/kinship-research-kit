@@ -393,6 +393,7 @@ def lifecycle(action,args,r,app,recheck):
     if pending:
         return finish("reconcile_export",2)
     if counts["artifacts"]>counts["exact"]:
+        report["recovery_argv"] = ["project","relink","--recover","--json"]
         report["review_argv"] = ["project","relink","--investigate","--brief","--json"]
     if counts["conflict"] or counts["invalid_digest"]:
         return finish("review_link_conflicts",2)

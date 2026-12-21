@@ -147,3 +147,4 @@
 !/tools/test_search_once.py
 !/tools/catalog_refresh.py
 !/tools/test_catalog_refresh.py
+!/tools/link_origins.py

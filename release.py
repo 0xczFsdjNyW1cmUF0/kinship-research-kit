@@ -28,6 +28,7 @@ tools/test_agent_link.py
 tools/migration_recovery.py
 tools/link_sources.py
 tools/link_review.py
+tools/link_origins.py
 tools/helper_skills.py
 tools/relink.py
 tools/test_relink.py
