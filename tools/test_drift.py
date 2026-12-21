@@ -545,3 +545,8 @@ with (patch('sqlite3.connect', limited) if memory else
             self.assertEqual(proc.stdout, b"")
             expected = b"insufficient memory" if failure == "memory" else b"verification worker unavailable"
             self.assertEqual(proc.stderr.strip(), b"STOP: " + expected)
+
+
+def load_tests(loader, tests, pattern):
+    from test_platforms import extend_windows
+    return extend_windows("drift", loader, tests, pattern)

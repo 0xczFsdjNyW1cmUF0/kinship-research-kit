@@ -450,3 +450,8 @@ class Exchange(unittest.TestCase):
         self.cli(*args)
         self.cli("case","audit")
         self.cli("store","verify","--live")
+
+
+def load_tests(loader, tests, pattern):
+    from test_platforms import extend_windows
+    return extend_windows("case", loader, tests, pattern)

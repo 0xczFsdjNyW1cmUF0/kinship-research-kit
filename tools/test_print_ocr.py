@@ -153,3 +153,8 @@ class NativeTesseract(unittest.TestCase):
                         adapter["setup"]()
                     with self.assertRaisesRegex(ValueError, "incomplete Tesseract run"):
                         adapter["recognize"](page, engine)
+
+
+def load_tests(loader, tests, pattern):
+    from test_platforms import extend_windows
+    return extend_windows("print_ocr", loader, tests, pattern)

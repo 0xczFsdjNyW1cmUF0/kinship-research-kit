@@ -200,3 +200,8 @@ class Cards(unittest.TestCase):
                               "--jsonl",path,sha256(data).hexdigest(),rc=1)
             self.assertEqual(output,"")
         self.assertEqual(self.report()["revision"],rev)
+
+
+def load_tests(loader, tests, pattern):
+    from test_platforms import extend_windows
+    return extend_windows("cards", loader, tests, pattern)

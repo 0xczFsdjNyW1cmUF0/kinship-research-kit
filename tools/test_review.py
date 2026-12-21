@@ -698,3 +698,8 @@ class Review(unittest.TestCase):
         self.assertIn("insufficient assignment space",self.stderr)
         self.copy(False)
         verify(first,1)
+
+
+def load_tests(loader, tests, pattern):
+    from test_platforms import extend_windows
+    return extend_windows("review", loader, tests, pattern)

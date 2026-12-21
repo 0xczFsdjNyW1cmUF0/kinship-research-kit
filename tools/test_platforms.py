@@ -24,18 +24,32 @@ def grant_read_attributes(item):
     security.SetFileSecurity(str(item), flags, sd)
 
 
-def load_tests(loader, tests, pattern):
-    # Both Windows runners select this file. General discovery already includes
-    # these suites. The doctor -k test_core probe must stay independent.
-    if os.name == "nt" and pattern == "test_platforms.py" and not loader.testNamePatterns:
-        tests.addTests(loader.loadTestsFromName("test_catalog.RenamedArtifacts"))
-        # Updating an existing AGENTS.md requires POSIX atomic exchange.
-        # Windows must still verify instruction checks and refuse unsafe writes.
-        tests.addTests(loader.loadTestsFromName("test_agent_link.PortableInstructions"))
-        for module in ("project_flow","relink","skill_changes","intake", "case_choice", "local_first", "skill_db", "register_sync", "search_once", "catalog_refresh", "branch_plan", "decisions", "draft", "duplicates", "fact",
-                       "identity", "local_mcp", "materials", "pilot", "scan_review", "onboard", "onboard_move", "onboard_check", "onboard_sets", "onboard_overlap", "onboard_union", "onboard_trees", "onboard_dedup", "onboard_people", "onboard_ged", "onboard_graph", "onboard_text", "mixed_archive"):
-            tests.addTests(loader.loadTestsFromName("test_"+module))
+# The native Windows runner reports completed groups, never raw logs.
+# Keep the platform smoke tests separate from extended integration suites.
+WINDOWS_GROUPS = {
+    "platforms": ("agent_link.PortableInstructions",),
+    "drift": ("skill_changes", "skill_db", "register_sync", "search_once", "local_mcp"),
+    "cards": ("local_first", "branch_plan", "decisions", "draft", "pilot"),
+    "review": ("duplicates", "fact", "identity", "scan_review", "relink", "catalog_refresh"),
+    "case": ("case_choice", "intake", "project_flow", "onboard", "onboard_move",
+             "onboard_check", "onboard_sets", "onboard_overlap", "onboard_union",
+             "onboard_trees", "onboard_dedup", "onboard_people", "onboard_ged",
+             "onboard_graph", "onboard_text"),
+    "print_ocr": ("catalog.RenamedArtifacts", "materials", "mixed_archive"),
+}
+
+
+def extend_windows(group, loader, tests, pattern):
+    # General discovery includes all modules already. Keep filtered doctor
+    # probes independent from the full integration selection.
+    if os.name == "nt" and pattern == f"test_{group}.py" and not loader.testNamePatterns:
+        for module in WINDOWS_GROUPS[group]:
+            tests.addTests(loader.loadTestsFromName("test_" + module))
     return tests
+
+
+def load_tests(loader, tests, pattern):
+    return extend_windows("platforms", loader, tests, pattern)
 
 
 class Platforms(unittest.TestCase):
@@ -50,9 +64,22 @@ class Platforms(unittest.TestCase):
                     yield from cases(item)
                 else:
                     yield item
-        with patch.dict(load_tests.__globals__,os=SimpleNamespace(name="nt")):
-            selected = list(cases(load_tests(unittest.TestLoader(),unittest.TestSuite(),"test_platforms.py")))
+        import importlib
+        selected = []
+        for group, modules in WINDOWS_GROUPS.items():
+            hook = importlib.import_module("test_" + group).load_tests
+            loader = unittest.TestLoader()
+            pattern = f"test_{group}.py"
+            with patch.dict(extend_windows.__globals__, os=SimpleNamespace(name="nt")):
+                batch = list(cases(hook(loader, unittest.TestSuite(), pattern)))
+                self.assertEqual(hook(loader, unittest.TestSuite(), "test*.py").countTestCases(), 0)
+                loader.testNamePatterns = ["*test_core*"]
+                self.assertEqual(hook(loader, unittest.TestSuite(), pattern).countTestCases(), 0)
+            for module in modules:
+                self.assertTrue(any(t.id().startswith("test_" + module + ".") for t in batch), module)
+            selected.extend(batch)
         names = {case.id() for case in selected}
+        self.assertEqual(len(names), len(selected))
         self.assertIn("test_case_choice.Choice.test_unsafe_copy_blocks_selection", names)
         self.assertIn("test_agent_link.PortableInstructions.test_unavailable_exchange", names)
         for case in selected:
