@@ -8,7 +8,7 @@ Kinship Research Kit helps find it before another archive visit. Pair Kit with [
 
 > “What supports this birth date? Show me the page and any conflicting evidence. Reuse the scan if we have it. Let me read the handwriting if you're unsure.”
 
-**Ten claims in one request in the local 0.1.0-rc.1 build.** In a local trial, one Kit batch took 1.53 s versus 8.99 s for ten separate calls. The response used 2,053 tokens instead of 4,162. [See the comparison](#results-on-real-data).
+**Find the relevant lines first. Open the records that matter.** In a real archive, the local 0.1.0-rc.1 build returned 52 hits in 3,861 tokens with excerpts. Full Kit lines took 13,509 tokens. Your agent can request the exact citation in the same session. [See the comparison](#results-on-real-data).
 
 ## What changes in practice
 
@@ -42,9 +42,9 @@ First ten claims in one case, 69 local documents. We counted supporting and oppo
 
 | Method | Time | Output tokens |
 |---|---:|---:|
-| Script reading skill CSVs, checking hashes and returning rows | 0.038 s | 6,501 |
-| Kit, ten separate summaries | 8.99 s | 4,162 |
-| **Kit, one batch summary** | **1.53 s** | **2,053** |
+| Script reading skill CSVs, checking hashes and returning rows | 0.039 s | 6,501 |
+| Kit, ten separate summaries | 9.41 s | 4,162 |
+| **Kit, one batch summary** | **1.61 s** | **2,053** |
 
 A focused CSV lookup was faster. Kit also verifies the store and reports gaps and prior searches. The summary was 68% shorter than the full rows. Filtering CSV output can also save tokens. We did not measure whole-session usage or billing.
 
@@ -52,20 +52,22 @@ A focused CSV lookup was faster. Kit also verifies the store and reports gaps an
 <summary>What the other checks on this copy showed</summary>
 
 - Two independent agents found 11 supporting references and no opposing ones. One of the 11 had a matching file but an incomplete set. Commands took about 1.7 s with the skill and about 23 s with Kit including startup checks. This was one pair of runs. Neither used the network.
-- On the full project copy of 46,792 files, we looked up five IDs in 572 current and 1,708 archived text files. All 52 hits matched by file, line number and text. One Python scan including the ZIP took 0.93 s. A Kit full-text batch with verification took 5.74 s and five queries in one session took 7.28 s. Medians of three runs under concurrent load. Direct scanning won for simple line retrieval.
-- The batch summary combines file checks, gaps and search history for multiple claims. Returning full matching lines can take more tokens than a direct filter.
+- Ten birth events took 8.78 s in separate Kit calls and 0.96 s in one batch. The detailed reports matched. A compact review took 1.14 s and returned 1,254 tokens with counts, gaps and next steps.
+- Of 46,792 files, the five-ID search covered 572 current and 1,708 archived text files. All 52 hits across 49 distinct lines were checked against the source text. Medians of three trials on an Intel Mac.
+- A Python scan including the ZIP returned full lines in 0.84 s and 12,172 tokens, excerpts in 0.84 s and 3,518 tokens. Kit with store verification returned full lines in 4.90 s and 13,509 tokens, excerpts in 4.73 s and 3,861 tokens. Direct filtering was faster.
+- Five follow-up questions in one Kit session with one full line requested for each took 8.82 s and 5,909 response tokens. Reviewing original documents remains essential.
 
 </details>
 
 <details>
-<summary>Earlier trials on training data with skill 1.80.0</summary>
+<summary>Trials on training data with skill 1.80.0</summary>
 
 | Fictional case | Tokens, skill → with Kit | Time, skill → with Kit |
 |---|---:|---:|
-| Locate 30 unread pages | 16,822 → 393 | 370 → 459 ms |
-| Find one birth citation | 1,410 → 181 | 646 → 708 ms |
-| Collect 10 death citations | 11,886 → 1,814 | 502 → 434 ms |
-| Find 100 christening citations | 120,523 → 17,924 | 517 → 436 ms |
+| Locate 30 unread pages | 16,822 → 424 | 329 → 402 ms |
+| Find one birth citation | 1,410 → 191 | 343 → 361 ms |
+| Collect 10 death citations | 11,886 → 1,914 | 353 → 363 ms |
+| Find 100 christening citations | 120,523 → 18,924 | 485 → 414 ms |
 
 We compared standard skill 1.80.0 output with brief Kit responses on prepared data. Gap calculation needs confirmed `cards-v2` events. A narrow SQL query or line filter can be faster and smaller. Measurements cover command time and response tokens. Total research costs remain unknown. [Method](examples/research-benchmark.md) · [Two-agent pilot](examples/pilot.md).
 
@@ -78,13 +80,13 @@ The first three measurements are tokens. The rest time one batch and five querie
 
 | Files | Full text | Lines | Kit | Files, ms | Kit, ms | 5 scans, ms | Session, ms |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 972 | 381 | 768 | 2016 | 948 |
-| 10000 | 5071 | 717 | 984 | 909 | 1274 | 5365 | 1702 |
-| 50000 | 5071 | 717 | 984 | 3806 | 4553 | 17343 | 5238 |
+| 1000 | 4951 | 711 | 877 | 266 | 480 | 1466 | 594 |
+| 10000 | 5071 | 717 | 889 | 764 | 1226 | 3728 | 1334 |
+| 50000 | 5071 | 717 | 889 | 3254 | 4381 | 16127 | 5117 |
 
 <!-- KRK benchmark 0.1.0-rc.1 -->
 
-On 50,000 files, five questions in one Kit session took 5.24 s versus 17.34 s for five direct scans. Two runs per mode on one Intel Mac under concurrent load. A single scan, a batch and a session answer different needs. [Benchmark report](examples/benchmark.json).
+On 50,000 files, five questions in one Kit session took 5.12 s versus 16.13 s for five direct scans. Two runs per mode on one Intel Mac. A single scan, a batch and a session answer different needs. [Benchmark report](examples/benchmark.json).
 
 </details>
 
@@ -94,7 +96,8 @@ Here `krk` runs Kit for a verified case. `CAT` and `HASH` stand for the catalog 
 
 | Question | Short command | Example response |
 |---|---|---|
-| Which claims have local files? | `krk research prepare --claim C1 --also C2 --brief --json` | `"details_omitted":true` |
+| Where do both spellings occur? | `krk lookup Ivanov Ivakov` | `"excerpts_only":true` |
+| Which claims have local files? | `krk lookup --claim C1 --claim C2` | `"details_omitted":true` |
 | Where can I find a missing link? | `krk project relink --investigate --json` | `"suggestions_only":true` |
 | Do the registers agree? | `krk sync-registers --json` | `"next_action":"case_audit"` |
 | Where is the birth citation? | `krk fact CAT HASH I1 BIRT --json` | `"locator":"Book 1 p25"` |
@@ -132,7 +135,7 @@ Ask your agent to follow [setup](AGENT-SETUP.md) and try the [fictional case](GU
 
 ### Interactive search
 
-Batch known variants with `krk store search Ivanov --also Ivakov`. Use `krk store search-session` for follow-up questions and `krk store search Ivanov` for a single query.
+Batch variants with `krk lookup Ivanov Ivakov` (uses `--also`). For follow-ups, run `krk lookup --follow` (brief `store search-session`). For one question use `krk lookup Ivanov`. [Expand a line and follow incomplete pages](GUIDE.en.md).
 
 ### Check a stored revision
 

@@ -174,6 +174,28 @@ This [synthetic example](#example-with-1000-files) measures the output of one co
 2. **Each answer suggests the next question.** Keep one `store search-session` open. Look up a surname, spot a spelling variant and check that variant in one transcript.
 3. **One lookup.** Use plain `store search`.
 
+### Compact local answers
+
+Check `doctor.lookup` first. Use the same verified installation and workspace throughout.
+
+| Input | What the agent gets |
+|---|---|
+| `lookup Ivanov Ivakov` | One brief search batch. Add `--literal` for substrings instead of FTS phrases. |
+| `lookup --person P1` | Counts by exact register ID. An unknown ID returns exit 2 without matching a name. |
+| `lookup --claim C1 --claim C2` | Evidence totals and gaps for each claim. Review a proposed search separately with `research prepare --plan-stdin`. |
+| `lookup --catalog CAT SHA --event I1 BIRT --event I1 DEAT` | Counts, conflicts and next steps per event. Use `fact CAT SHA I1 BIRT --json` for the citations. |
+| `lookup --catalog CAT SHA --file FILE FILE_SHA` | Duplicate counts checked against local bytes. Review paths with `duplicates CAT SHA FILE FILE_SHA --json`. |
+
+For text, `lookup --follow` starts `store search-session --brief`. Send one JSON object per line. A query such as `{"term":"Ivanov","also":["Ivakov"]}` returns ordered pages. Each number in `pages[i].hits` indexes `hits`, and `hits[j].doc` indexes `documents`. Both start at zero. One line can serve multiple queries. Its excerpt may show only the first term. Text, paths and locators are private.
+
+Follow each non-null `next_offset` separately using that term, unchanged filters, limit and revision. If the offset did not advance, split the batch or raise `reply_bytes` (`--reply-bytes` outside the session). The default is 4,096 bytes per brief JSON reply, including the newline. Allowed range is 1,024 to 1,048,576 bytes. Brief search returns at most 256 rows per term per page. Batch up to 32 terms, distinct claims or events at once.
+
+Even with `incomplete:false`, an excerpt may be clipped. Use the actual document key, version and one-based line number to request the full stored line. For example, send `{"read":{"key":"note.md","version":2,"line":1}}` in the same session and join successive `text` fields using `offset` from each `next_offset`. Outside a session, use `store read note.md --version 2 --start 1 --end 1`. Verify original files and check live status. Invalid UTF-8 blocks exact session reads. Preserve original bytes for manual inspection.
+
+### Check a skill transition
+
+Keep a separate backup with media. Pin the standard export with `case inspect BEFORE --json`. After the approved migration and a test restore in separate directories, run `project compat --roundtrip BEFORE SHA256 MIGRATED RESTORED --json`. It checks register values, column and row order, references and exact rollback bytes. Extra columns are allowed during migration. Excluded files require review. Check `roundtrip.verified` and skill compatibility separately. This check neither runs the migration nor covers external media.
+
 ### Checks before the first reply
 
 **The first question costs more.** Kit creates and verifies a SQLite snapshot in memory before returning results. No disk transaction stays open between questions. Allow memory for the snapshot throughout the session.
