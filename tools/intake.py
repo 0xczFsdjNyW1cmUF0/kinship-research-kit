@@ -18,6 +18,7 @@ def document_filter(r,app,index,move):
     def allowed(key,tree=False):
         path = Path(key)
         if (key in r.REGISTERS or path.stem.casefold() in controls or
+                path.name.casefold() in r.boundary["POLICY_NAMES"] or
                 any(p.startswith(".") or p.casefold() in skip for p in path.parts)):
             return False
         ext = path.suffix.casefold()
@@ -145,12 +146,13 @@ def rank(r,app,groups,scan,existing):
         onboard = app.load("onboard",r.ROOT)
         media = app.load("dispatch",r.ROOT).MEDIA
         skip = app.load("local_index",r.ROOT).SKIP
+        controls = r.boundary["POLICY_NAMES"]
         material_sets = []
         for item in peers:
             scoped = scan.copy()
             info = restrict(r,app,scoped,item["directory"],existing,ranking=True)
             base = app.load("onboard_move",r.ROOT).root_of(item["directory"])
-            keys = {key for key in scoped["files"] if onboard.classification(Path(key),r.case_format["TABLES"],media,skip)
+            keys = {key for key in scoped["files"] if onboard.classification(Path(key),r.case_format["TABLES"],media,skip,controls)
                     in {"tree","document","media","note"}} | set(info["tree_inventory"])
             item["material_candidates"] = len(keys)
             material_sets.append((item,base,keys))

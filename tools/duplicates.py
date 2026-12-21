@@ -103,8 +103,9 @@ def lookup(a, r, app):
                 people[xref].append(pid)
 
     keys = set()
+    controls = catalog.check_policy_origins(cat,r)
     for key, digest in cat["documents"].items():
-        if digest == a.sha256:
+        if digest == a.sha256 and key not in controls:
             gate.selected_file(key, gate.MEDIA | catalog.TEXT, index)
             r.events["text"](key, r.UNSAFE_CARD)
             keys.add(key)

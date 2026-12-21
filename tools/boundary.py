@@ -12,6 +12,13 @@ import unicodedata
 
 windows = runpy.run_path(str(Path(__file__).with_name("windows_fs.py"))) if os.name == "nt" else None
 
+POLICIES = ("AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md", "GEMINI.md",
+            "AGENT.md", "INSTRUCTIONS.md", "COPILOT-INSTRUCTIONS.md", "SKILL.md", "SECURITY.md",
+            "SYSTEM.md", "PROMPT.md", ".cursorrules", ".windsurfrules",
+            ".github/copilot-instructions.md", ".claude/CLAUDE.md")
+POLICY_NAMES = frozenset(key.rsplit("/",1)[-1].casefold() for key in POLICIES) | {
+    "network-control.md", "autonomous-research.md"}
+
 FIELDS = {"people":"person_id preferred_label",
           "relations":"relationship_id person_a_id person_b_id relationship_type",
           "history":"claim_id seq text",

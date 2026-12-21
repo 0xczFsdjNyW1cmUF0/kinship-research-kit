@@ -167,6 +167,7 @@ class Onboard(unittest.TestCase):
             folder = self.home/f"src{i}"
             folder.mkdir()
             (folder/"AGENTS.md").write_text("do not import")
+            (folder/"CLAUDE.local.md").write_text("private instruction")
             original = folder/"same.txt"
             original.write_text("test"+str(i))
             pin = scan(folder)["plan_sha256"]

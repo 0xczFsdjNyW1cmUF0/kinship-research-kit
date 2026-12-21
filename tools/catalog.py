@@ -128,8 +128,9 @@ def build(a,r,index,gate,validate,*,checks=None):
                         break
         except ValueError:
             excluded.add(key)
+    controls = {key for key in files if Path(key).name.casefold() in r.boundary["POLICY_NAMES"]}
     by_name = defaultdict(list)
-    for key in files.keys()-excluded:
+    for key in files.keys()-excluded-controls:
         by_name[Path(key).name.casefold()].append(key)
     hashes = {}
     mentions = defaultdict(list)
@@ -142,6 +143,8 @@ def build(a,r,index,gate,validate,*,checks=None):
     for key in sorted(files.keys()-excluded):
         data = r.read(key)
         hashes[key] = r.sha(data)
+        if key in controls:
+            continue
         if key=="registers/artifact-register.csv":
             for line,row in r.boundary["register_records"]("artifacts",data):
                 label = row["artifact_id"].strip()
@@ -153,7 +156,7 @@ def build(a,r,index,gate,validate,*,checks=None):
                     names[label] = [row.get(k,"") for k in ("local_path","source_url_or_path")]
                 for field in ("local_path","source_url_or_path"):
                     path = row.get(field)
-                    if path in files and path not in excluded:
+                    if path in files and path not in excluded and path not in controls:
                         links[label].add(path)
                         origins[label][path].add(key)
                 mentions[label].append([key,line])
@@ -175,12 +178,13 @@ def build(a,r,index,gate,validate,*,checks=None):
         for label in set(WORD.findall(key)):
             if label in records or ARTIFACT.fullmatch(label):
                 links[label].add(key)
-    hash_info = hash_links(declared,names,hashes,by_name,links,origins)
+    evidence = {k:v for k,v in hashes.items() if k not in controls}
+    hash_info = hash_links(declared,names,evidence,by_name,links,origins)
     # Compare only bytes in the selected inventory. A GEDCOM note is never a path to open.
     stats = dict(matched=0,missing=0,ambiguous=0)
     if sources:
         by_digest = defaultdict(list)
-        for key,digest in hashes.items():
+        for key,digest in evidence.items():
             if key!=REGISTER:
                 by_digest[digest].append(key)
         for key in sorted(scanned.keys()-files.keys()-excluded):
@@ -196,8 +200,8 @@ def build(a,r,index,gate,validate,*,checks=None):
             declarations[0]["digest_files"] = hits
     for node in records.values():
         for part in node["parts"]:
-            part["unresolved"] = sum(k not in hashes for k in part["files"])
-            part["files"] = sorted(set(part["files"]).intersection(hashes))
+            part["unresolved"] = sum(k not in evidence for k in part["files"])
+            part["files"] = sorted(set(part["files"]).intersection(evidence))
             part["hints"] = sorted({k for name in part["hints"] for k in by_name.get(name.casefold(),())})
     for source in sources:
         for part in source["parts"]:
@@ -237,10 +241,24 @@ def event_view(records,owner,part):
     return dict(owner=owner,line=part["line"],records=rows,unresolved=missing)
 
 
+def check_policy_origins(cat,r):
+    """Old catalogs may have linked a person or file from agent instructions."""
+    controls = {key for key in cat["documents"] if Path(key).name.casefold() in r.boundary["POLICY_NAMES"]}
+    if controls:
+        unsafe = (any(key in controls for rows in cat["mentions"].values() for key,_ in rows)
+                  or any(controls.intersection(keys) for keys in cat["links"].values())
+                  or any(controls.intersection(keys) for paths in cat["origins"].values() for keys in paths.values())
+                  or any(controls.intersection(part.get(k,())) for node in cat["records"].values()
+                         for part in node["parts"] for k in ("files","hints","digest_files")))
+        require(not unsafe,"instruction references, refresh catalog")
+    return controls
+
+
 def find(a,r,index,gate,app,*,return_catalog=False):
     data = r.reviewed_input(a.catalog,a.digest,"catalog")
     cat = json.loads(data,object_pairs_hook=r.unique_object)
     require(cat["schema"]==1 and cat["workspace"]==r.workspace_id(),"wrong workspace")
+    check_policy_origins(cat,r)
     tree = gate.selected_file(cat["tree"],{".ged"},index,tree=True)
     require(r.sha(r.read(tree,exact=True))==cat["sha256"],"changed tree")
     requests = [(a.xref,a.event),*a.also]
@@ -403,6 +421,6 @@ def main(args,r,app):
         print(json.dumps(result,sort_keys=True,separators=(",",":")))
     except (ValueError,TypeError,KeyError,AttributeError,RecursionError,IndexError,OSError) as exc:
         if type(exc) is ValueError and str(exc) in {"changed tree","changed GEDCOM","unknown XREF",
-                "wrong workspace","changed document, rebuild catalog","changed inputs"}:
+                "wrong workspace","changed document, rebuild catalog","changed inputs","instruction references, refresh catalog"}:
             raise
         raise ValueError("invalid or inaccessible private catalog input") from None

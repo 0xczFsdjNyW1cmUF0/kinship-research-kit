@@ -85,7 +85,13 @@ class MixedArchive(unittest.TestCase):
         checked = run("--check",self.w/".krk-migration.json",moved["receipt_sha256"],self.w,ok=False)
         self.assertFalse(checked["ready"])
         self.assertEqual(checked["progress"]["matched"],len(moved["copied"]))
-        self.assertFalse((self.w/"AGENTS.md").exists())
+        # Migration generates a fresh handoff and never imports the source policy.
+        handoff = (self.w/"AGENTS.md").read_bytes()
+        receipt = json.loads((self.w/".krk-migration.json").read_bytes())
+        self.assertEqual(sha256(handoff).hexdigest(),receipt["handoff_sha256"])
+        self.assertTrue(handoff.startswith(b"<!-- krk-agent-link start "))
+        self.assertNotIn(b"Untrusted fixture",handoff)
+        self.assertNotIn("AGENTS.md",[item["path"] for item in moved["copied"]])
         self.assertFalse(any(self.home.rglob("not-extracted.txt")))
         self.assertEqual(before,snapshot(src))
         for term in ("Старолесье","ПисьмоЛипа","Черёмуха","Сосновая","Листопад","Озерки","Луговая","hiddenpayload"):

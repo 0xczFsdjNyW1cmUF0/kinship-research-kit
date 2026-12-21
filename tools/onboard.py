@@ -9,7 +9,6 @@ import re
 from pathlib import Path
 import tempfile
 
-CONTROL = {"agents.md", "claude.md", "gemini.md", "skill.md", "instructions.md", "security.md"}
 MAX_BYTES = 128 * 1024**2
 MAX_CATALOG = 256 * 1024**2
 
@@ -23,10 +22,10 @@ def source_id(r):
     return r.sha(encode([str(r.ROOT), info.st_dev, info.st_ino]))
 
 
-def classification(path, tables, media, skip):
+def classification(path, tables, media, skip, controls):
     if any(p.startswith(".") or p.casefold() in skip for p in path.parts):
         return "private_or_reserved"
-    if path.name.casefold() in CONTROL:
+    if path.name.casefold() in controls:
         return "instructions"
     if path.name in tables:
         return "register"
@@ -111,9 +110,10 @@ def inventory(r, app, a, *, isolate=False):
     incompatible = []
     counts = Counter()
     ignored = Counter()
+    controls = r.boundary["POLICY_NAMES"]
     for key in sorted(scan["files"]):
         path = Path(key)
-        kind = classification(path, tables, media, skip)
+        kind = classification(path, tables, media, skip, controls)
         if kind in {"private_or_reserved", "instructions"}:
             ignored[kind] += 1
             continue

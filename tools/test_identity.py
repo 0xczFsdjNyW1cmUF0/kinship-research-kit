@@ -68,6 +68,31 @@ class Identity(unittest.TestCase):
         note.write_bytes(b"edited")
         self.identity("queue",rc=1)
 
+    def test_control_files_are_checked_but_never_cited_as_people(self):
+        policy = self.work/"CLAUDE.local.md"
+        policy.write_bytes(b"One, One. I1 A-0001 record.png\n")
+        (self.work/"NETWORK-CONTROL.md").write_bytes(b"One I1\n")
+        (self.work/"AUTONOMOUS-RESEARCH.md").write_bytes(b"One I1\n")
+        (self.work/"notes.md").write_bytes(b"One.\n")
+        self.build()
+        result = self.identity("queue")
+        self.assertGreaterEqual(result["excluded_instruction_files"],4)
+        cat = json.loads(self.catalog.read_bytes())
+        self.assertIn(policy.name,cat["documents"])
+        self.assertFalse(any(key==policy.name for key,line in cat["mentions"].get("I1",[])))
+        self.assertNotIn(policy.name,cat["origins"].get("I1",{}).get("images/record.png",[]))
+        self.assertEqual([x["document"] for x in result["mentions"]],["tree.ged","notes.md"])
+        policy.write_bytes(b"Changed")
+        self.identity("queue",rc=1)
+
+    def test_legacy_instruction_mentions_require_refresh(self):
+        old = json.loads(self.catalog.read_bytes())
+        old["mentions"].setdefault("I1",[]).append(["AGENTS.md",8])
+        self.catalog.write_text(json.dumps(old))
+        self.cli("catalog","find",self.catalog,digest(self.catalog),"I1","BIRT","--json",rc=1)
+        self.build()
+        self.cli("catalog","find",*self.args,"I1","BIRT","--json")
+
     def test_decisions(self):
         head = self.identity("queue")["head"]
         no = self.decide(head,"reject")

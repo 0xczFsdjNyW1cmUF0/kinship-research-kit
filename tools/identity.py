@@ -229,7 +229,7 @@ def documents(r,gate,index,cat):
         yield key,data
 
 
-def mentions(a,r,gate,index,cat,individuals,people):
+def mentions(a,r,gate,index,cat,individuals,people,controls):
     names = defaultdict(set)
     labels = defaultdict(set)
     for x,row in individuals.items():
@@ -255,6 +255,9 @@ def mentions(a,r,gate,index,cat,individuals,people):
             yield mention(cat["tree"],line,name,"INDI",x,[x])
     lengths = sorted({len(n.split()) for n in names.keys() | labels.keys() if n})
     for key,data in documents(r,gate,index,cat):
+        # Keep the digest check above. Agent rules are not source records.
+        if key in controls:
+            continue
         for line,text in enumerate(data.decode("utf-8-sig").splitlines(),1):
             # Preserve spelling. Match whole names only, never infer from a partial token.
             tokens = list(re.finditer(r"[\w.-]+",text))
@@ -419,7 +422,10 @@ def run(a,r,app,db=None):
         require(0<a.limit<=100 and min(a.offset,a.history_offset,a.states_offset)>=0)
         page = []
         total = 0
-        for total,row in enumerate(mentions(a,r,gate,index,cat,individuals,people),1):
+        names = r.boundary["POLICY_NAMES"]
+        controls = {key for key in cat["documents"] if Path(key).name.casefold() in names}
+        result["excluded_instruction_files"] = len(controls)
+        for total,row in enumerate(mentions(a,r,gate,index,cat,individuals,people,controls),1):
             if a.offset<total<=a.offset+a.limit:
                 row["alternatives"] = [dict(xref=x,person_id=p,state=latest.get((x,p),"pending"),
                     conflict=conflict(x,p,individuals,latest)) for x in row["xrefs"] for p in row["person_ids"]]

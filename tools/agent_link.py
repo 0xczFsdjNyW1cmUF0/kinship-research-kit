@@ -13,10 +13,6 @@ import unicodedata
 
 NAME = "AGENTS.md"
 MAX_CONTROL = 1024**2
-POLICIES = (NAME, "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md", "GEMINI.md",
-            "AGENT.md", "INSTRUCTIONS.md", "COPILOT-INSTRUCTIONS.md", "SKILL.md", "SECURITY.md",
-            "SYSTEM.md", "PROMPT.md", ".cursorrules", ".windsurfrules",
-            ".github/copilot-instructions.md", ".claude/CLAUDE.md")
 LAUNCHERS = frozenset(base + suffix for base in ("ledger", "krk")
                       for suffix in ("", ".sh", ".cmd", ".bat", ".ps1", ".exe"))
 TOKEN = b"krk-agent-link"
@@ -216,7 +212,7 @@ def recheck_instructions(r,app,review_sha256):
 def inspect_instructions(r, app, *, scan=None, agents=None):
     """Report only fixed labels and an aggregate pin for the current root's controls."""
     controls = control_names(r) if scan is None else scan["names"]
-    expected = {key.casefold():key for key in (*POLICIES, *LAUNCHERS)}
+    expected = {key.casefold():key for key in (*r.boundary["POLICIES"], *LAUNCHERS)}
     found = set()
     conflicts = set()
     hashes = []
