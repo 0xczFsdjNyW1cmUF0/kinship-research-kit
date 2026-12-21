@@ -17,7 +17,7 @@ def main(path):
     return validate(raw)
 
 
-def validate(raw, *, records=None):
+def validate(raw, *, records=None, diagnostics=None):
     try:
         ged = raw.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
     except UnicodeDecodeError:
@@ -42,6 +42,7 @@ def validate(raw, *, records=None):
     ids, refs = [], []
     names = {}
     links = collections.defaultdict(set)
+    pointer_lines = {}
     event_families = []
     event_roles = set()
     family_events = set('ANUL CENS DIV DIVF ENGA MARB MARC MARL MARR MARS RESI EVEN'.split())
@@ -115,6 +116,7 @@ def validate(raw, *, records=None):
                 if ref[1] in values or (tag in ('HUSB','WIFE') and values):
                     errors.append((number,'duplicate relationship '+tag))
                 values.add(ref[1])
+                pointer_lines[owner,tag,ref[1]] = number
             elif tag == 'FAMC':
                 event_families.append((owner,ref[1]))
         elif tag in required or relation or (tag in targets and value.startswith('@') and not value.startswith('@@')):
@@ -182,17 +184,25 @@ def validate(raw, *, records=None):
     print('records', dict(counts))
     print('sha256', hashlib.sha256(raw).hexdigest(), 'bytes', len(raw))
     print('duplicate IDs',len(dup),'broken references',len(broken),'asymmetric links',len(asym))
+    inverse = {"FAMS":"HUSB or WIFE","FAMC":"CHIL","HUSB":"FAMS","WIFE":"FAMS","CHIL":"FAMC"}
+    if diagnostics is not None:
+        diagnostics.update(asymmetric_links=len(asym),broken_references=len(broken),duplicate_ids=len(dup),
+                           missing_reciprocals=[])
+    for number,role in sorted((pointer_lines[edge],edge[1]) for edge in asym)[:20]:
+        if diagnostics is not None:
+            diagnostics["missing_reciprocals"].append(dict(line=number,role=role,missing=inverse[role]))
+        print("line",number,role,"missing reciprocal",inverse[role])
     print('families without partners',len(no_spouses),'repeated names',len(namesakes))
     return 1 if (errors or dup or broken or asym) else 0
 
 
-def validated_fields(raw, *, numbered=False):
+def validated_fields(raw, *, numbered=False, diagnostics=None):
     """Yield validated fields, joining continuations only to their own parent."""
     import contextlib
     import io
     records = []
     with contextlib.redirect_stdout(io.StringIO()):
-        if validate(raw, records=records):
+        if validate(raw, records=records, diagnostics=diagnostics):
             raise ValueError("invalid GEDCOM, run gedcom for diagnostics")
     fields = []
     stack = []

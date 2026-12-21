@@ -20,7 +20,8 @@ def refresh(a,r,app,index,gate,catalog):
                   changed=sum(old[k]!=now[k] for k in old.keys() & now.keys()),
                   source_digests=new["source_digests"],documents=len(now),
                   coverage_complete=False,kinship_verified=False,
-                  excluded_unsafe=new["excluded_unsafe"],undecodable=new["undecodable"])
+                  excluded_unsafe=new["excluded_unsafe"],undecodable=new["undecodable"],
+                  partial_decodes=new["partial_decodes"])
     def check():
         app.recheck()
         previous()

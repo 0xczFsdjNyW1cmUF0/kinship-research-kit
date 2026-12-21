@@ -74,7 +74,7 @@ def group_report(directory, files, r, ids, paths):
     return dict(directory=directory, missing=missing, invalid=sorted(invalid), references_valid=valid)
 
 
-def inventory(r, app, a, *, isolate=False):
+def inventory(r, app, a, *, isolate=False, tree_diagnostics=None):
     root = r.ROOT
     app.check_folder(root)
     source = source_id(r)
@@ -164,7 +164,8 @@ def inventory(r, app, a, *, isolate=False):
             groups[path.parent.as_posix()][path.name] = raw
         elif kind == "tree":
             try:
-                fields = validator.validated_fields(raw, numbered=True)
+                details = {}
+                fields = validator.validated_fields(raw, numbered=True, diagnostics=details)
                 records = {}
                 for depth, xref, tag, value, line in fields:
                     if depth == 0:
@@ -175,6 +176,8 @@ def inventory(r, app, a, *, isolate=False):
                     elif tag == "FILE":
                         node["references"].append(value)
             except ValueError:
+                if tree_diagnostics is not None:
+                    tree_diagnostics[key] = details
                 problems.append(key)
                 continue
             trees.append(key)
@@ -472,8 +475,10 @@ def main(args, r, app, recheck, *, isolate=False):
         recheck()
         print(json.dumps(result))
         return 0 if result["ready"] else 2
+    tree_diagnostics = {}
     def rescan():
-        data = inventory(r,app,a,isolate=isolate)
+        tree_diagnostics.clear()
+        data = inventory(r,app,a,isolate=isolate,tree_diagnostics=tree_diagnostics)
         recheck()
         return data
     move = a.collect or a.auto or a.draft or a.start or a.migrate
@@ -538,6 +543,8 @@ def main(args, r, app, recheck, *, isolate=False):
     brief = {key:data[key] for key in ("schema","mode","store","counts","groups","selected_group",
              "selected_tree","tree_paths","unresolved_links","exchange_encoding","excluded_counts","ignored","blockers",
              "ready_to_migrate","kinship_verified","sha256")}
+    if tree_diagnostics:
+        brief["invalid_tree_diagnostics"] = tree_diagnostics
     if "isolation" in data:
         brief["isolation"] = data["isolation"]
     discovery = data["register_discovery"]

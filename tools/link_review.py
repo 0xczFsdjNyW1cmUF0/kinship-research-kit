@@ -31,7 +31,7 @@ def vocabulary_for(labels,rows):
     return vocabulary
 
 
-def review(r,app,catalog,files,rows,resolved,offset,limit,artifact,cursor,document_offset=None,compared=None):
+def review(r,app,catalog,files,rows,resolved,offset,limit,artifact,cursor,document_offset=None,compared=None,candidate_limit=3):
     statuses = {}
     texts,people,stats = app.load("link_sources",r.ROOT).sources(r,app,catalog,statuses)
     labels = {p["person_id"].strip():words(p["preferred_label"]) for _,p in
@@ -171,8 +171,8 @@ def review(r,app,catalog,files,rows,resolved,offset,limit,artifact,cursor,docume
         reference,locations = links.resolve(row,paths,hashes)
         digest = row.get("sha256","").strip().lower()
         identical = set(paths.get(("digest",digest),())) if digest else set()
-        if compared and aid==artifact and compared[1]==digest:
-            identical.add(compared[0])
+        if compared and aid==artifact:
+            identical.update(k for k,d in compared if d==digest)
         copies = len(identical)
         if manual:
             outcome = "human_scan_review"
@@ -197,7 +197,7 @@ def review(r,app,catalog,files,rows,resolved,offset,limit,artifact,cursor,docume
         if not offset<=index<offset+limit:
             continue
         r.events["text"](aid,r.UNSAFE_CARD)
-        more = cursor+3 if max(len(docs),len(trees))>cursor+3 else None
+        more = cursor+candidate_limit if max(len(docs),len(trees))>cursor+candidate_limit else None
         step = ("human_scan_review" if manual else "check_digest_and_original" if conflict else
                 "compare_original_and_citation" if docs else "review_tree_sources" if trees else
                 "review_locator_and_missing_materials")
@@ -210,7 +210,7 @@ def review(r,app,catalog,files,rows,resolved,offset,limit,artifact,cursor,docume
         results.append(dict(artifact_id=aid,line=line,state=state,next_action=step,
              outcome=outcome,reference_state=reference,identical_files=copies,
              candidate_digest_mismatches=sum(x[2]["digest_matches"] is False for x in docs),
-             documents=[d[2] for d in docs[cursor:cursor+3]],people=[t[2] for t in trees[cursor:cursor+3]],
+             documents=[d[2] for d in docs[cursor:cursor+candidate_limit]],people=[t[2] for t in trees[cursor:cursor+candidate_limit]],
              document_candidates=len(docs),person_candidates=len(trees),
              incomplete=more is not None,next_candidate_offset=more,human_review_required=True))
     if artifact and not totals["queued"]:

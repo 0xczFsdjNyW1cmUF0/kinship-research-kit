@@ -233,7 +233,8 @@ def documents(r,gate,index,cat):
         yield key,data
 
 
-def mentions(a,r,gate,index,cat,individuals,people,controls,skipped):
+def mentions(a,r,gate,index,cat,individuals,people,controls,skipped,partial):
+    decode_document = gate.document_reader()
     names = defaultdict(set)
     labels = defaultdict(set)
     for x,row in individuals.items():
@@ -263,8 +264,10 @@ def mentions(a,r,gate,index,cat,individuals,people,controls,skipped):
         if key in controls:
             continue
         try:
-            decoded = data.decode("utf-8-sig")
-        except UnicodeDecodeError:
+            decoded,legacy = decode_document(key,data)
+            if legacy:
+                partial.append(dict(document=key,sha256=cat["documents"][key],reason="legacy_print_symbols"))
+        except ValueError:
             skipped.append(dict(document=key,sha256=cat["documents"][key],reason="invalid_utf8"))
             continue
         for line,text in enumerate(decoded.splitlines(),1):
@@ -435,8 +438,8 @@ def run(a,r,app,db=None):
         names = r.boundary["POLICY_NAMES"]
         controls = {key for key in cat["documents"] if Path(key).name.casefold() in names}
         result["excluded_instruction_files"] = len(controls)
-        skipped = []
-        for total,row in enumerate(mentions(a,r,gate,index,cat,individuals,people,controls,skipped),1):
+        skipped,partial = [],[]
+        for total,row in enumerate(mentions(a,r,gate,index,cat,individuals,people,controls,skipped,partial),1):
             if a.offset<total<=a.offset+a.limit:
                 row["alternatives"] = [dict(xref=x,person_id=p,state=latest.get((x,p),"pending"),
                     conflict=conflict(x,p,individuals,latest)) for x in row["xrefs"] for p in row["person_ids"]]
@@ -444,7 +447,8 @@ def run(a,r,app,db=None):
         result.update(mentions=page,count=total,next_offset=a.offset+a.limit if total>a.offset+a.limit else None)
         result.update(undecodable=len(skipped),skipped_documents=skipped,
                       foreign_cases=cat.get("foreign_cases",0),
-                      gaps=["undecodable_documents"] if skipped else [])
+                      partial_documents=partial,
+                      gaps=(["undecodable_documents"] if skipped else [])+(["partial_decode"] if partial else []))
         scoped = [item for item in events if item["tree"]==cat["tree"]]
         mappings = [dict(xref=x,person_id=p,state=d) for (x,p),d in latest.items()]
         for key,rows,start in (("history",scoped,a.history_offset),("states",mappings,a.states_offset)):

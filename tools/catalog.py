@@ -140,6 +140,8 @@ def build(a,r,index,gate,validate,*,checks=None):
     raw = r.read(tree,exact=True)
     require(r.sha(raw)==a.digest,"changed GEDCOM")
     records = tree_data(raw,validate,r)
+    decode_document = gate.document_reader()
+    partial = 0
     sources = [node for node in records.values() if node["kind"]=="SOUR"
                and any("source_digest" in part for part in node["parts"])]
     foreign = set()
@@ -193,8 +195,10 @@ def build(a,r,index,gate,validate,*,checks=None):
                 mentions[label].append([key,line])
         elif Path(key).suffix.lower() in TEXT:
             try:
-                lines = data.decode("utf-8-sig").splitlines()
-            except UnicodeError:
+                decoded,legacy = decode_document(key,data)
+                partial += legacy
+                lines = decoded.splitlines()
+            except ValueError:
                 skipped += 1
                 continue
             for line,text in enumerate(lines,1):
@@ -250,7 +254,7 @@ def build(a,r,index,gate,validate,*,checks=None):
                 origins={k:{p:sorted(v) for p,v in paths.items()} for k,paths in origins.items()},
                 declared={k:v for k,v in declared.items() if re.fullmatch("[a-f0-9]{64}",v)},
                 hash_info=hash_info,source_digests=stats,
-                foreign_cases=len(foreign),excluded_unsafe=len(excluded),undecodable=skipped,coverage_complete=False)
+                foreign_cases=len(foreign),excluded_unsafe=len(excluded),undecodable=skipped,partial_decodes=partial,coverage_complete=False)
 
 
 def event_view(records,owner,part):

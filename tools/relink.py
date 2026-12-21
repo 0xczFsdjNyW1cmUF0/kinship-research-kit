@@ -208,7 +208,7 @@ def reference_kind(row):
     return "description" if value else "empty"
 
 
-def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,registered=False,tree=None,document_offset=None,compare=None):
+def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,registered=False,tree=None,document_offset=None,compare=None,candidate_limit=3):
     _,existing,_ = app.load("register_sync",r.ROOT).discover(r,app)
     if not existing:
         raise ValueError("active workspace required")
@@ -231,7 +231,7 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
             def pinned():
                 return app.load("intake",r.ROOT).registered(r,app,pins,tree,compare) if pins or tree or compare else {}
             selected = pinned()
-            if compare and (selected.get(compare[0])!=compare[1] or compare[0] in retired):
+            if any(selected.get(k)!=d or k in retired for k,d in compare or ()):
                 raise ValueError("unavailable or changed comparison file")
             for key,digest in db.execute("select v.path,v.digest from versions v join current c using(id) "
                                          "where v.kind='markdown'"):
@@ -264,6 +264,7 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
             pending = list(r.review["scan_rows"](db)) if investigate else []
             held_files = {x["file"] for x in pending if x["status"] in ("pending","unclear","stale")}
             held_digests = {x["sha256"] for x in pending if x["file"] in held_files}
+            categories = {}
             for line,row in records:
                 state,item = evaluate(row,hashes,index,not investigate and offset<=counts["artifacts"]<offset+limit)
                 ok = False
@@ -316,6 +317,7 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                     complete = bool(parts) and verified==len(parts)
                     category = ("primary_and_components" if ok and complete else "primary_only" if ok else
                                 "components_only" if complete else "no_complete_pins")
+                    categories[row["artifact_id"].strip()] = category
                     coverage[category] += 1
                     kind = reference_kind(row)
                     if not ok and not complete:
@@ -329,13 +331,13 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                         digest = row.get("sha256","").strip().lower()
                         if not re.fullmatch("[0-9a-f]{64}",digest):
                             raise ValueError("comparison requires a registered digest")
-                        if digest!=compare[1]:
+                        comparison_matches = [digest==d for _,d in compare]
+                        if not all(comparison_matches):
                             state = "conflict"
                         elif state not in ("ambiguous","conflict","exact"):
                             state = "by_hash"
-                        comparison_matches = digest==compare[1]
-                        locations = [*locations,compare[0]]
-                        if compare[1] in held_digests:
+                        locations = [*locations,*(k for k,_ in compare)]
+                        if any(d in held_digests for _,d in compare):
                             holds.add(aid)
                     if any(k in held_files or d in held_digests or selected.get(k) in held_digests for k,d in parts):
                         holds.add(aid)
@@ -357,11 +359,22 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                 result.update(byte_coverage=dict(coverage),without_complete_pins_by_reference=dict(unresolved_kinds))
             if investigate:
                 result["review"] = app.load("link_review",r.ROOT).review(
-                    r,app,catalog,files,queue,holds,offset,limit,artifact,cursor,document_offset,compare)
+                    r,app,catalog,files,queue,holds,offset,limit,artifact,cursor,document_offset,compare,candidate_limit)
+                if registered:
+                    for entry in result["review"]["items"]:
+                        entry["byte_coverage"] = categories[entry["artifact_id"]]
                 if compare:
-                    result["comparison"] = dict(hash_matches=comparison_matches,identity_verified=False)
-                    if limit:
-                        result["comparison"].update(artifact_id=artifact,file=compare[0],sha256=compare[1])
+                    checks = []
+                    for (key,digest),matched in zip(compare,comparison_matches):
+                        check = dict(hash_matches=matched,identity_verified=False)
+                        if limit:
+                            check.update(artifact_id=artifact,file=key,sha256=digest)
+                        checks.append(check)
+                    if len(checks)==1:
+                        result["comparison"] = checks[0]
+                    else:
+                        result["comparisons"] = checks
+                        result["mixed_digest_matches"] = any(comparison_matches) and not all(comparison_matches)
                 result["next_action"] = "review_local_candidates"
                 with redirect_stdout(io.StringIO()):
                     r.verify_snapshot(db,True)
@@ -385,10 +398,11 @@ def main(args,r,app,recheck):
     parser.add_argument("--brief",action="store_true")
     parser.add_argument("--investigate",action="store_true")
     parser.add_argument("--registered",action="store_true")
-    parser.add_argument("--compare",nargs=2,metavar=("PATH","SHA256"))
+    parser.add_argument("--compare",action="append",nargs=2,metavar=("PATH","SHA256"))
     parser.add_argument("--tree",nargs=2,metavar=("PATH","SHA256"))
     parser.add_argument("--document-offset",type=int)
     parser.add_argument("--artifact")
+    parser.add_argument("--candidate-limit",type=int)
     parser.add_argument("--candidate-offset",type=int,default=0)
     parser.add_argument("--limit",type=int,default=20)
     parser.add_argument("--offset",type=int,default=0)
@@ -396,16 +410,20 @@ def main(args,r,app,recheck):
     if not 1<=a.limit<=100 or a.offset<0:
         raise ValueError("invalid relink page")
     recheck()
+    if a.candidate_limit is not None and (not a.investigate or a.brief or not 1<=a.candidate_limit<=128):
+        parser.error("use --candidate-limit 1..128 with detailed investigation")
     if a.candidate_offset and (a.candidate_offset<0 or not a.artifact or a.brief):
         parser.error("use a nonnegative candidate offset with one detailed artifact")
     if a.artifact is not None and (not a.investigate or not a.artifact.strip() or a.offset):
         parser.error("select an artifact with --investigate and no offset")
     if a.compare and not a.artifact:
         parser.error("--compare requires --artifact and --investigate")
+    if a.compare and (len(a.compare)>2 or len({k for k,_ in a.compare})!=len(a.compare)):
+        parser.error("compare at most two distinct files")
     if a.tree and not a.investigate:
         parser.error("--tree requires --investigate")
     if a.document_offset is not None and (a.brief or not a.investigate or a.document_offset<0):
         parser.error("document pages require detailed investigation")
-    result = inspect(r,app,a.offset,0 if a.brief else a.limit,a.investigate,a.artifact,a.candidate_offset,a.registered,a.tree,a.document_offset,a.compare)
+    result = inspect(r,app,a.offset,0 if a.brief else a.limit,a.investigate,a.artifact,a.candidate_offset,a.registered,a.tree,a.document_offset,a.compare,a.candidate_limit or 3)
     recheck()
     print(json.dumps(result,sort_keys=True,separators=(",",":")))

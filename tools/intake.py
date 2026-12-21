@@ -69,11 +69,11 @@ def registered(r,app,rows,tree=None,compare=None):
     for _,row in rows:
         pins.add((row.get("local_path"),row.get("sha256","").strip().lower()))
         pins.update(components(row) or ())
-    for pin in (tree,compare):
+    for pin in (tree,*(compare or ())):
         if pin and not allowed(pin[0],tree=Path(pin[0]).suffix.casefold()==".ged"):
             raise ValueError("use a working copy")
     if compare:
-        pins.add(tuple(compare))
+        pins.update(map(tuple,compare))
     if tree:
         if Path(tree[0]).suffix.casefold()!=".ged":
             raise ValueError("expected GEDCOM")

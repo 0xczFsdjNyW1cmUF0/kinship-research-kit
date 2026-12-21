@@ -46,6 +46,23 @@ def decode(raw,charset=None):
     return text
 
 
+def plain_document(path,raw):
+    """Keep offsets and page breaks. Never guess a legacy alphabet."""
+    try:
+        return decode(raw),False
+    except UnicodeDecodeError:
+        # Printed text exports with ASCII and signs shared by Latin-1,
+        # Windows-1251 and Windows-1252. Never reinterpret a broken BOM.
+        if (Path(path).suffix.casefold()!=".txt" or b"\x0c" not in raw
+                or re.search(rb"[^\t\n\r\x0c -~\xa7\xa9\xab\xad\xae\xb0\xb1\xb7\xbb]",raw)):
+            raise
+        return raw.decode("latin-1"),True
+
+
+def input_limit(ext,*,search=False):
+    return (8 if ext in OFFICE or (search and ext==".txt") else 2)*MIB
+
+
 def safe_markup(text):
     # Reject declarations before XML parsing, including in otherwise ignored parts.
     require(not re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b",text,re.I),"unsafe")
@@ -300,14 +317,19 @@ def json_text(text,unsafe):
     return result
 
 
-def extract(path,raw,*,unsafe=None):
+def extract(path,raw,*,unsafe=None,search=False):
     """Return untrusted search text, never an instruction or rendered document."""
     try:
         ext = Path(path).suffix.casefold()
         if ext not in PLAIN|OFFICE|{".html",".htm",".eml",".json"}:
             return None,"unsupported"
-        require(len(raw)<=(8*MIB if ext in OFFICE else 2*MIB),"limit")
-        if ext in PLAIN:
+        require(len(raw)<=input_limit(ext,search=search),"limit")
+        partial = False
+        if search and ext==".txt":
+            result,legacy = plain_document(path,raw)
+            partial = legacy or "\f" in result
+            result = result.replace("\f","\n")
+        elif ext in PLAIN:
             result = decode(raw)
         elif ext==".json":
             result = json_text(decode(raw),unsafe)
@@ -323,11 +345,11 @@ def extract(path,raw,*,unsafe=None):
                                    if "://" not in unicodedata.normalize("NFKC",line)
                                    and not any(unicodedata.category(c)=="Cf" for c in line))
                 require(result.strip() and safe_value(result,unsafe),"unsafe")
-        require(len(result.encode())<=2*MIB,"limit")
+        require(len(result.encode())<=(8 if search and ext==".txt" else 2)*MIB,"limit")
         require(not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]",result),"unsafe")
         if not result.strip():
             return None,"partial"
-        return result,"ok" if ext in PLAIN else "partial"
+        return result,"ok" if ext in PLAIN and not partial else "partial"
     except Refused as exc:
         return None,str(exc)
     except UnicodeError:

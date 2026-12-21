@@ -178,10 +178,10 @@ def sources(r,app,catalog,statuses=None):
             stats["unsupported_documents"] += 1
             continue
         try:
-            limit = (8 if ext in reader.OFFICE else 2)*MIB
+            limit = reader.input_limit(ext,search=True)
             raw = checked(r,key,digest,min(limit,MAX_INPUT-stats["input_bytes"]))
             stats["input_bytes"] += len(raw)
-            text,status = reader.extract(original,raw,unsafe=r.UNSAFE_CARD)
+            text,status = reader.extract(original,raw,unsafe=r.UNSAFE_CARD,search=True)
             if status=="limit":
                 raise Limit
             if not text:

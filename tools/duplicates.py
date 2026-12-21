@@ -154,7 +154,7 @@ def lookup(a, r, app):
                 stale_count=len(paths)-verified, next_offset=end if end<len(paths) else None,
                 scope="catalog hash candidates and current capture receipts", register_current=register_current,
                 gaps=dict(excluded_unsafe=cat["excluded_unsafe"], undecodable=cat["undecodable"],
-                          other_new_files_checked=False, other_changed_files_checked=False,
+                          partial_decodes=cat.get("partial_decodes"),other_new_files_checked=False, other_changed_files_checked=False,
                           visual_similarity_checked=False, labels_rechecked=False),
                 verified_fact=False, coverage_complete=False, authorized=False)
 

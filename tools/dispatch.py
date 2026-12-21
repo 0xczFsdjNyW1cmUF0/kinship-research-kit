@@ -21,6 +21,10 @@ def encode(value):
     return json.dumps(value, sort_keys=True, separators=(",",":")).encode()
 
 
+def document_reader():
+    return runpy.run_path(str(Path(__file__).with_name("onboard_text.py")))["plain_document"]
+
+
 def selected_file(path, extensions, index, *, tree=False):
     require(isinstance(path, str) and path and path == Path(path).as_posix()
             and not Path(path).is_absolute() and "\\" not in path and ":" not in path
