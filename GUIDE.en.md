@@ -7,14 +7,14 @@
 After [environment checks](AGENT-SETUP.md), append these commands to `python3 -IB -X utf8 toolkit.py --profile "$PROFILE"`. Keep full reports private.
 
 1. Run `project open --json --brief` on each visit. Add `--into NEW` to migrate one case. Inspect the full preview without `--brief`, then append `append_argv` to the same command. Verify migration from the source with `project resume --json --receipt FILE SHA256 DESTINATION`. Preserve both folders after partial results. Retry only after review in a new destination.
-2. After upgrades run `project compat --json`. The reference is 1.81.0. Reviewed 1.80.0 remains supported. Set KRK_SKILL_ROOT for every command with a custom installation. Standalone means no skill detected. Stop exchange on review or disabled and report the reason to the owner. Preview agent instructions with `project link --json` or add `--remove` to detach. Apply only a reviewed plan with `--apply SHA256`.
+2. After upgrades run `project compat --json`. Kit checks 1.80.0 and 1.81.0 against separate reviewed file sets. Both unmodified releases report `version_relation=exact` and `update_required=false`. Set KRK_SKILL_ROOT for every command with a custom installation. Standalone means no skill detected. Stop exchange on review or disabled and report the reason to the owner. Preview agent instructions with `project link --json` or add `--remove` to detach. Apply only a reviewed plan with `--apply SHA256`.
 3. In the destination run `project relink --json`. Names are hints. Add `--snapshot FILE SHA256 CASE` to open a verified SQLite snapshot read-only. Review CSV reconciliation before applying changes.
 4. Use `research prepare --json --claim C1` with the selected ID. Read each `--page N`. Require human review of uncertain scans. Pipe the search-once event into `research record --json --claim C1 --author writer --review HASH`. For multiple pages repeat `--seen PAGE_HASH` for each. Reconcile exported events with the skill log.
 5. Preview `project close --json`, then add `--revision N` for a backup and index refresh. Back up external materials separately. Add `--export NEW` for an export. Check closed and outstanding gaps. local_ready means local work is possible. It does not certify evidence.
 
 ## Checks before migration
 
-Read `skill_contract` in `doctor --self-test`. Kit targets the reviewed 1.81.0 release. For older installations obtain consent, check a separate installation with `project compat --candidate PATH --json`, run required skill migrations on a case copy, verify registers and rebuild SQLite. Select it with `KRK_SKILL_ROOT` and recheck. If a newer release is incompatible, keep using the skill alone or consider a separate temporary 1.81.0 installation with explicit consent, a backup and a lossless round trip. `project compat --json --issue-out FILE` prepares a private draft. Publication requires permission.
+Read `skill_contract` in `doctor --self-test`. Kit uses 1.81.0 as the reference for unfamiliar versions. A verified 1.80.0 installation needs no upgrade. When `update_required=true`, obtain consent, check a separate installation with `project compat --candidate PATH --json`, run required skill migrations on a case copy, verify registers and rebuild SQLite. Select it with `KRK_SKILL_ROOT` and recheck. If a newer release is incompatible, keep using the skill alone or consider a separate temporary 1.81.0 installation with explicit consent, a backup and a lossless round trip. `project compat --json --issue-out FILE` prepares a private draft. Publication requires permission.
 
 `project helpers --json` selects optional skills for GEDCOM, PDFs, workbooks and documents in the case. Use `--group` to select a case. The agent checks host availability with `--available`, explains the purpose and permissions of missing skills, verifies the source and installs through the host only with consent. Recheck availability afterwards. Declining does not block migration.
 
@@ -54,7 +54,7 @@ After environment checks, run `python3 -IB -X utf8 toolkit.py --profile "$PROFIL
 
 An isolated case omits store history. A nested case in an installation includes direct files, sources, photos and exact local references. Active root registers transfer as CSV only. Use backup and restore for history. Check `preview.isolation`. Multiple trees stay inventoried pending explicit `--tree` selection. Exit 2 indicates outstanding work. When `local_ready=true`, authorized local checks are available even if `ready=false`. Preserve both folders, the receipt and its external SHA-256.
 
-In the destination run `local-first --claim C1 --json` before external searches. To find an example with a document, replace `--claim C1` with `--with-document`. Follow `next_offset`, inspect originals and review the `scan-review` queue. Kit grants no network authority.
+In the destination run `local-first --claim C1 --json` before external searches. To find an example with a document, replace `--claim C1` with `--with-document`. Kit prefers a hash match with a recorded archival reference and falls back to the first hash match. Check the citation yourself. Follow `next_offset`, inspect originals and review the `scan-review` queue. Kit grants no network authority.
 
 ## First run with an existing archive
 
@@ -182,9 +182,14 @@ Check `doctor.lookup` first. Use the same verified installation and workspace th
 |---|---|
 | `lookup Ivanov Ivakov` | One brief search batch. Add `--literal` for substrings instead of FTS phrases. |
 | `lookup --person P1` | Counts by exact register ID. An unknown ID returns exit 2 without matching a name. |
+| `lookup --claim C1 --claim C2 --registered` | Also verify the files and component sets explicitly listed in the register. |
 | `lookup --claim C1 --claim C2` | Evidence totals and gaps for each claim. Review a proposed search separately with `research prepare --plan-stdin`. |
 | `lookup --catalog CAT SHA --event I1 BIRT --event I1 DEAT` | Counts, conflicts and next steps per event. Use `fact CAT SHA I1 BIRT --json` for the citations. |
 | `lookup --catalog CAT SHA --file FILE FILE_SHA` | Duplicate counts checked against local bytes. Review paths with `duplicates CAT SHA FILE FILE_SHA --json`. |
+
+For line locations only, run `lookup Ivanov Ivakov --locators` or send `{"term":"Ivanov","also":["Ivakov"],"locators":true}` to `lookup --follow`. The long form is `store search Ivanov --also Ivakov --brief --json --locators`. A `locators_only=true` reply omits text. Use `read` to open selected lines and follow incomplete pages as you would for excerpts.
+
+`local-first --claim C1 --registered --json` checks explicit path and SHA-256 pairs inside the selected case, including files outside the ordinary catalog. Kit ignores paths embedded in free text. Inspect `primary_verified`, `primary_changed`, `primary_unavailable` and `complete_sets`. A byte match still requires a review of conflicting references, shared digests and human reading holds. Keep `--registered` on all pages of `research prepare` and on `research record` when you choose this mode. If materials change, review them again and get a new receipt.
 
 For text, `lookup --follow` starts `store search-session --brief`. Send one JSON object per line. A query such as `{"term":"Ivanov","also":["Ivakov"]}` returns ordered pages. Each number in `pages[i].hits` indexes `hits`, and `hits[j].doc` indexes `documents`. Both start at zero. One line can serve multiple queries. Its excerpt may show only the first term. Text, paths and locators are private.
 
@@ -715,6 +720,19 @@ With `--investigate --registered`, filter `review.items` by `byte_coverage=no_co
 For a rejected tree, check `onboard --json` for `invalid_tree_diagnostics`. It lists up to 20 one-way family links per tree by line and expected reciprocal tag. Verify the relationship before deciding which side to correct. Kit leaves the tree unchanged.
 
 ### Recover local source links
+
+Start with `project relink --recover --limit 100 --brief --json`. Kit runs all checks before condensing the result. `recovery.register_lines` groups register lines by decision. Check `warnings`, `next_offset`, partial text and skipped entries in `source_counts`. Read the full details before a repair.
+
+For several questions about the same page, replace `--brief` with `--session`. Wait for `ready=true`. Each line below is one JSON request. Substitute register lines and IDs from the verified page. The three numbers in `case` identify the fonds, inventory and case. The frame is optional.
+
+```jsonl
+{"lines":[2,5]}
+{"artifacts":["A1"]}
+{"case":[12,3,456],"frame":7}
+{"refresh":true}
+```
+
+Answers cover the selected page only. An empty case result leaves other matches possible. Invalid requests, IDs outside the page or changed protected inputs close the session with an error. When ordinary files change, send `refresh` before your next question. If the session has already closed, inspect the cause before reopening it. Kit rereads materials and reuses computations for unchanged content. `reused` and `computed` describe the latest refresh. The cache exists only in this process. Close stdin to exit.
 
 Run `project relink --recover --limit 100 --json` on a private working copy. Follow `recovery.next_offset` with `--offset N`. The report covers register rows without complete pins. Use `--artifact ID` to inspect one row. The command rebuilds a read-only index of local links. It never writes the register or GEDCOM.
 
