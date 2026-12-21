@@ -99,13 +99,13 @@ The first three measurements are tokens. The rest time one batch and five querie
 
 | Files | Full text | Lines | Kit | Files, ms | Kit, ms | 5 scans, ms | Session, ms |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 237 | 446 | 1177 | 494 |
-| 10000 | 5071 | 717 | 889 | 764 | 1190 | 3779 | 1405 |
-| 50000 | 5071 | 717 | 889 | 3387 | 4442 | 16442 | 5188 |
+| 1000 | 4951 | 711 | 877 | 266 | 506 | 1260 | 569 |
+| 10000 | 5071 | 717 | 889 | 912 | 1370 | 4436 | 1568 |
+| 50000 | 5071 | 717 | 889 | 3347 | 4540 | 16609 | 5209 |
 
 <!-- KRK benchmark 0.1.0-rc.1 -->
 
-On 50,000 files, five questions in one Kit session took 5.19 s versus 16.44 s for five direct scans. Two runs per mode on one Intel Mac. A single scan, a batch and a session answer different needs. [Benchmark report](examples/benchmark.json).
+On 50,000 files, five questions in one Kit session took 5.21 s versus 16.61 s for five direct scans. Two runs per mode on one Intel Mac. A single scan, a batch and a session answer different needs. [Benchmark report](examples/benchmark.json).
 
 </details>
 
