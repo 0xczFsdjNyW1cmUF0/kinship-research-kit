@@ -2,13 +2,21 @@
 
 [Русский](README.ru.md) · [Connect an agent](AGENT-SETUP.md) · [Guide](GUIDE.en.md)
 
-**How often does your AI agent search for a record you already have?**
+**Why send an AI agent back to the archive for a record you already have?**
 
-Kinship Research Kit helps find it before another archive visit. Pair Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research). The skill guides source selection and evidence review. Kit checks your saved material, surfaces earlier searches and helps agents focus on the remaining gaps. You can also search local notes without the skill.
+Pair Kinship Research Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research). The skill guides source selection and evidence review. Kit checks your files and search history first. Your agent gets the relevant lines and can see which pages still need a look. Local search also works without the skill.
 
-> “What supports this birth date? Show me the page and any conflicting evidence. Reuse the scan if we have it. Let me read the handwriting if you're unsure.”
+**71% fewer response tokens** with excerpts instead of full lines. **9.5× faster** when looking up 100 known IDs in batches instead of one at a time in Kit. [See the real archive tests](#results-on-real-data).
 
-**Find the relevant lines first. Open the records that matter.** In a real archive, the local 0.1.0-rc.1 build returned 52 hits in 3,861 tokens with excerpts. Full Kit lines took 13,509 tokens. Your agent can request the exact citation in the same session. [See the comparison](#results-on-real-data).
+> **Ask your agent**
+>
+> What supports my great-grandfather’s birth date? Check the tree and saved scans first. Show me the page and tell me what still needs checking.
+>
+> **Example reply using fictional records**
+>
+> The GEDCOM cites book 1, page 25. I found the same scan in two folders. The files are identical, so they count as one source. The date is clear, but one letter in the surname is hard to read. I’ll show you the line on the scan. We can skip the download.
+
+[Try a lookup](#questions-to-ask-your-agent) · [Get started](#before-a-search)
 
 ## What changes in practice
 
@@ -25,7 +33,6 @@ Kinship Research Kit helps find it before another archive visit. Pair Kit with [
 <details>
 <summary><strong>First run with a GEDCOM, loose documents or multiple cases</strong></summary>
 
-
 Point your agent at a folder. `project open --json` checks skill compatibility, local instructions and case contents. The agent reviews the migration plan and selects a new destination. After interruption, `project recover` helps resume verification or repeat migration separately.
 
 - **With GEDCOM.** Kit catalogs material and connects citations to tree records. Multiple trees can be combined in a separate draft. Ambiguous pairs remain distinct.
@@ -38,6 +45,21 @@ In a shuffled copy of a real case, Kit preserved **all 76 randomly named files**
 
 ## Results on real data
 
+We tested a local build of Kit 0.1.0-rc.1 on a copy of one archive using an Intel Mac. Token counts cover tool responses in `o200k_base`. We did not measure total agent usage or research costs.
+
+| 100 known IDs | One at a time | Batches of 10 |
+|---|---:|---:|
+| Search time | 36.09 s | **3.79 s** |
+| Response tokens | 81,677 | **57,935** |
+| Matching locations | 914 | 914 |
+
+Batching saved **29% of response tokens** in an open session. Both modes returned the same documents, versions, line numbers and freshness flags. Medians cover ten paired trials with alternating order and a 64 KiB limit per reply. When the next question depends on the answer, use `krk lookup --follow`.
+
+**Keep the context small.** In a separate five-ID lookup, the agent received all 52 hits in **3,861 tokens** with excerpts or 13,509 with full lines. It can request the exact line in the same session.
+
+<details>
+<summary>How Kit compares with direct scans of files and skill registers</summary>
+
 First ten claims in one case, 69 local documents. We counted supporting and opposing references and SHA-256 matches. Median of three runs on an Intel Mac, output tokens in `o200k_base`.
 
 | Method | Time | Output tokens |
@@ -46,16 +68,13 @@ First ten claims in one case, 69 local documents. We counted supporting and oppo
 | Kit, ten separate summaries | 9.41 s | 4,162 |
 | **Kit, one batch summary** | **1.61 s** | **2,053** |
 
-A focused CSV lookup was faster. Kit also verifies the store and reports gaps and prior searches. The summary was 68% shorter than the full rows. Filtering CSV output can also save tokens. We did not measure whole-session usage or billing.
-
-<details>
-<summary>What the other checks on this copy showed</summary>
+A focused CSV lookup was faster. Kit also verifies the store and reports gaps and prior searches. The summary was 68% shorter than the full rows. Filtering CSV output can also save tokens.
 
 - Two independent agents found 11 supporting references and no opposing ones. One of the 11 had a matching file but an incomplete set. Commands took about 1.7 s with the skill and about 23 s with Kit including startup checks. This was one pair of runs. Neither used the network.
 - Ten birth events took **11.16 s separately or 1.12 s in one batch**. Both modes rechecked the evidence before returning identical detailed reports. A compact batch took 1.15 s and returned 1,254 tokens with counts, gaps and next steps. Medians of three runs while other tests were running.
-- Of 46,792 files, the five-ID search covered 572 current and 1,708 archived text files. All 52 hits across 49 distinct lines were checked against the source text. Medians of three trials on an Intel Mac.
-- A Python scan including the ZIP returned full lines in 0.84 s and 12,172 tokens, excerpts in 0.84 s and 3,518 tokens. Kit with store verification returned full lines in 4.90 s and 13,509 tokens, excerpts in 4.73 s and 3,861 tokens. Direct filtering was faster.
-- Five follow-up questions in one Kit session with one full line requested for each took 8.82 s and 5,909 response tokens. Reviewing original documents remains essential.
+- The five-ID search covered 572 current and 1,708 archived text files. All 52 hits across 49 distinct lines were checked against the source text. The following figures are medians from three repeat trials on an Intel Mac.
+- A Python scan including the ZIP returned full lines in 0.74 s and 12,172 tokens, excerpts in 0.76 s and 3,518 tokens. Kit with store verification returned full lines in 4.17 s and 13,509 tokens, excerpts in 4.17 s and 3,861 tokens. Direct filtering was faster.
+- Five follow-up questions in one Kit session with one full line requested for each took 7.28 s and 5,909 response tokens. Reviewing original documents remains essential.
 
 </details>
 
