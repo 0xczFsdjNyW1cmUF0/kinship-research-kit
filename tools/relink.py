@@ -194,6 +194,20 @@ def evaluate(row,hashes,index,details):
                       hints=[candidate(k) for k in sorted(reasons.keys()-matches-conflicts)])
 
 
+def reference_kind(row):
+    """Describe the register field without making a network or existence claim."""
+    value = row.get("source_url_or_path","").strip()
+    if row.get("local_path","").strip():
+        return "registered_path"
+    if re.match(r"(?i)^https?://",value):
+        return "url"
+    if re.match(r"(?i)^(?:[\w-]+[.])+(?:ru|рф|org|com|net|gov|edu|info|by|ua|kz)(?=\s|/|$)",value):
+        return "domain_hint"
+    if value.startswith(("./","../")) or re.fullmatch(r"[^\s:]+[.]\w{1,8}",value):
+        return "path_hint"
+    return "description" if value else "empty"
+
+
 def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,registered=False,tree=None,document_offset=None,compare=None):
     _,existing,_ = app.load("register_sync",r.ROOT).discover(r,app)
     if not existing:
@@ -239,7 +253,11 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
             counts.update(artifacts=0,documents=len(hashes),redacted=catalog["redacted"],
                           foreign_cases=catalog["foreign_cases"])
             if registered:
-                counts["registered_bytes_verified"] = 0
+                components = app.load("intake",r.ROOT).components
+                coverage = defaultdict(int)
+                unresolved_kinds = defaultdict(int)
+                counts.update(registered_bytes_verified=0,component_sets=0,complete_component_sets=0,
+                              components=0,components_verified=0,components_missing=0,components_conflicting=0,malformed_component_sets=0)
             rows = []
             queue = []
             holds = set()
@@ -248,6 +266,7 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
             held_digests = {x["sha256"] for x in pending if x["file"] in held_files}
             for line,row in records:
                 state,item = evaluate(row,hashes,index,not investigate and offset<=counts["artifacts"]<offset+limit)
+                ok = False
                 local = row.get("local_path")
                 if (registered and local in selected and local not in retired
                         and re.fullmatch("[0-9a-f]{64}",row.get("sha256","").strip().lower())):
@@ -262,6 +281,47 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                         if not any(x["file"]==local for x in field):
                             field.append(dict(file=local,sha256=selected[local],hash_matches=ok,reasons=["registered_path"]))
                         item["multiple_hash_matches"] = len(item["matches"])>1
+                parts = components(row) if registered else []
+                if parts is None:
+                    counts["malformed_component_sets"] += 1
+                    if state not in ("invalid_digest","conflict"):
+                        state = "ambiguous"
+                    if item is not None:
+                        item.update(state=state,component_error="review_component_list")
+                    parts = []
+                if parts:
+                    verified = missing = 0
+                    details = []
+                    for key,digest in parts:
+                        actual = selected.get(key) if key not in retired else None
+                        verified += actual==digest
+                        missing += actual is None
+                        if item is not None:
+                            details.append(dict(status="missing") if actual is None else
+                                           dict(file=key,sha256=digest,status="matched" if actual==digest else "conflict"))
+                    conflicts = len(parts)-verified-missing
+                    counts["component_sets"] += 1
+                    counts["complete_component_sets"] += verified==len(parts)
+                    counts["components"] += len(parts)
+                    counts["components_verified"] += verified
+                    counts["components_missing"] += missing
+                    counts["components_conflicting"] += conflicts
+                    if conflicts:
+                        state = "conflict"
+                    elif state not in ("invalid_digest","conflict") and (missing or state=="unresolved"):
+                        state = "ambiguous"
+                    if item is not None:
+                        item.update(components=details,state=state)
+                if registered:
+                    complete = bool(parts) and verified==len(parts)
+                    category = ("primary_and_components" if ok and complete else "primary_only" if ok else
+                                "components_only" if complete else "no_complete_pins")
+                    coverage[category] += 1
+                    kind = reference_kind(row)
+                    if not ok and not complete:
+                        unresolved_kinds[kind] += 1
+                    if item is not None:
+                        item.update(byte_coverage=category,reference_kind=kind)
                 if investigate:
                     aid = row["artifact_id"].strip()
                     _,locations = resolve(row,index["paths"],hashes)
@@ -277,6 +337,8 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                         locations = [*locations,compare[0]]
                         if compare[1] in held_digests:
                             holds.add(aid)
+                    if any(k in held_files or d in held_digests or selected.get(k) in held_digests for k,d in parts):
+                        holds.add(aid)
                     paths = set(locations) | {row.get("local_path"),row.get("source_url_or_path")}
                     if (paths & held_files or row.get("sha256","").strip().lower() in held_digests
                             or any(hashes.get(k) in held_digests for k in paths)):
@@ -291,6 +353,8 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
             result = dict(schema=1,revision=r.revision(db),counts=counts,read_only=True,
                           network_authorized=False,kinship_verified=False,coverage_complete=False,
                           next_action="review_candidates")
+            if registered:
+                result.update(byte_coverage=dict(coverage),without_complete_pins_by_reference=dict(unresolved_kinds))
             if investigate:
                 result["review"] = app.load("link_review",r.ROOT).review(
                     r,app,catalog,files,queue,holds,offset,limit,artifact,cursor,document_offset,compare)

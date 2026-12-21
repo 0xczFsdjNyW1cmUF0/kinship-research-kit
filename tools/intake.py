@@ -28,6 +28,35 @@ def document_filter(r,app,index,move):
     return allowed
 
 
+def components(row):
+    """Parse a trailing, fully pinned list. Never open a path from prose."""
+    notes = row.get("access_notes","").strip()
+    marker = "Каждый SHA-256 относится только к указанному файлу."
+    if marker in notes:
+        if notes.count(marker)!=1:
+            return None
+        notes = notes.partition(marker)[2].strip()
+    elif "|" not in notes or "[" not in notes:
+        return []
+    elif ". " in notes.partition(" | ")[0]:
+        return None
+    entries = notes.split(" | ")
+    if len(entries)<2:
+        return None
+    result = []
+    for entry in entries:
+        match = re.fullmatch(r"([^|\[\]\\:\r\n]+) \[([a-fA-F0-9]{64})\]",entry)
+        if not match:
+            return None
+        name,digest = match.groups()
+        if (not name.isprintable() or name!=name.strip() or name.startswith("~")
+                or any(not part or part.startswith(".") or part.casefold()=="originals"
+                       for part in name.split("/"))):
+            return None
+        result.append((name,digest.lower()))
+    return result if len({k for k,_ in result})==len(result) else None
+
+
 def registered(r,app,rows,tree=None,compare=None):
     """Match only explicitly pinned files, never expand a sibling case."""
     index = app.load("local_index",r.ROOT)
@@ -36,7 +65,10 @@ def registered(r,app,rows,tree=None,compare=None):
     r.boundary["workspace"](r.ROOT,scan)
     if scan["issues"]:
         raise ValueError("incomplete material inventory")
-    pins = {(row.get("local_path"),row.get("sha256","").strip().lower()) for _,row in rows}
+    pins = set()
+    for _,row in rows:
+        pins.add((row.get("local_path"),row.get("sha256","").strip().lower()))
+        pins.update(components(row) or ())
     for pin in (tree,compare):
         if pin and not allowed(pin[0],tree=Path(pin[0]).suffix.casefold()==".ged"):
             raise ValueError("use a working copy")

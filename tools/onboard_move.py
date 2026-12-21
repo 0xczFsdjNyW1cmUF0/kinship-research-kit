@@ -65,6 +65,7 @@ def routing(r, app, report):
 
     # A flat, complete exchange may already have portable, digest-pinned
     # local paths. Match the inventory, never follow a value from the CSV.
+    intake = app.load("intake",r.ROOT)
     pinned = set()
     if complete and root==Path("."):
         register = (Path(selected)/"artifact-register.csv").as_posix()
@@ -72,7 +73,8 @@ def routing(r, app, report):
             if row["path"]==register and row["kind"]=="register":
                 for _,item in r.boundary["register_records"]("artifacts",checked_bytes(r,row)):
                     pinned.add((item.get("local_path"),item.get("sha256","").strip().lower()))
-    allowed = app.load("intake",r.ROOT).document_filter(r,app,app.load("local_index",r.ROOT),
+                    pinned.update(intake.components(item) or ())
+    allowed = intake.document_filter(r,app,app.load("local_index",r.ROOT),
                                                         app.load("onboard_move",r.ROOT))
 
     def target(path, kind):
@@ -231,7 +233,8 @@ def predict_links(app,r,routing):
 
 def unresolved_links(app,new,copied,complete,assets,verified,read_row):
     links = app.load("relink",new.ROOT)
-    allowed = app.load("intake",new.ROOT).document_filter(new,app,app.load("local_index",new.ROOT),
+    intake = app.load("intake",new.ROOT)
+    allowed = intake.document_filter(new,app,app.load("local_index",new.ROOT),
                                                          app.load("onboard_move",new.ROOT))
     documents = {}
     registered_trees = {x.get("registered_copy",x["destination"]) for x in copied
@@ -265,6 +268,13 @@ def unresolved_links(app,new,copied,complete,assets,verified,read_row):
                     check(key,line,value)
         if complete and key=="registers/artifact-register.csv":
             for line,item in new.boundary["register_records"]("artifacts",read_row(row)):
+                parts = intake.components(item)
+                if parts is None:
+                    unresolved.append(dict(path=key,line=line,field="access_notes",reason="review_component_list"))
+                for component,pin in parts or ():
+                    if (component not in documents and component not in registered_trees) or verified.get(component)!=pin:
+                        unresolved.append(dict(path=key,line=line,field="access_notes",
+                                               reason="missing_or_changed_component"))
                 for field in ("local_path","source_url_or_path"):
                     value = item.get(field,"")
                     if not value:

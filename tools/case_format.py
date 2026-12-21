@@ -325,9 +325,9 @@ def material_plan(opt, r, app, files, revision, *, incoming=None):
     plan = dict(schema=1, revision=revision, standard=standard, materials=[], gaps=[],
                 warnings=[], scope="standard_case", material_bytes=0)
     candidates = {}
+    intake = app.load("intake", r.ROOT)
     if opt.with_materials:
         plan["scope"] = "registered_local_materials"
-        intake = app.load("intake", r.ROOT)
         if incoming is None:
             scoped = intake.scope(r, app)
             candidates = {key:key for key in scoped["documents"] | scoped["trees"]}
@@ -343,8 +343,19 @@ def material_plan(opt, r, app, files, revision, *, incoming=None):
                 if allowed(key, tree=Path(key).suffix.casefold()==".ged", registered_tree=True):
                     candidates[key] = key
         check_key = app.load("windows_fs", r.ROOT).check_key
+    def material_rows():
+        for line,row in rows:
+            yield line,row
+            parts = intake.components(row)
+            if parts is None:
+                plan["gaps"].append(dict(line=line,reason="review_component_list"))
+            elif parts and not (opt.with_materials and (incoming is not None or opt.registered)):
+                plan["gaps"].append(dict(line=line,reason="components_not_requested"))
+            elif parts:
+                for key,digest in parts:
+                    yield line,dict(local_path=key,sha256=digest)
     selected = {}
-    for line,row in rows:
+    for line,row in material_rows():
         local = row.get("local_path", "")
         digest = row.get("sha256", "").strip().lower()
         locator = local or row.get("source_url_or_path", "")
