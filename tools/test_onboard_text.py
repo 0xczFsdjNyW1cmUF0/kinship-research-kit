@@ -49,6 +49,27 @@ class Text(unittest.TestCase):
         self.assertEqual((text.strip(),status),("Буквы","partial"))
         self.assertEqual(extract("x.eml",mail.replace(b"utf-8",b"windows-1251")),(None,"encoding"))
 
+    def test_mail_header_only_multipart_defect(self):
+        from email.errors import MultipartInvariantViolationDefect, MissingHeaderBodySeparatorDefect
+        from unittest.mock import patch
+        parser = api["BytesHeaderParser"]
+        original = parser.parsebytes
+        mail = (b"Content-Type: multipart/mixed; boundary=z\n\n--z\n"
+                b"Content-Type: text/plain\n\nbody\n--z--\n")
+        problems = [MultipartInvariantViolationDefect()]
+        def header_only(self, raw):
+            message = original(self,raw)
+            if raw.startswith(b"Content-Type: multipart/"):
+                message.defects[:] = problems
+            return message
+        with patch.object(parser,"parsebytes",header_only):
+            self.assertEqual(extract("x.eml",mail),("body\n","partial"))
+            for bad in (mail.replace(b"--z--",b""),mail.replace(b"boundary=z",b"boundary=y"),
+                        mail.replace(b"mixed",b"unrecognized")):
+                self.assertIsNone(extract("x.eml",bad)[0])
+            problems.append(MissingHeaderBodySeparatorDefect())
+            self.assertEqual(extract("x.eml",mail),(None,"invalid"))
+
     def test_documents(self):
         document = ('<w:document xmlns:w="'+api["WORD"][1:-1]+'"><w:body><w:p>'
                     '<w:r><w:t>Ив</w:t><w:t>ан</w:t><w:instrText>ignore</w:instrText></w:r>'

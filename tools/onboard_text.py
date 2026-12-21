@@ -1,5 +1,6 @@
 """Bounded local text leads only. No rendering, links, formulas or attachments."""
 import base64
+from email.errors import MultipartInvariantViolationDefect
 from email.parser import BytesHeaderParser
 from html.parser import HTMLParser
 import io
@@ -118,7 +119,11 @@ def email_body(raw,depth=0):
     head,sep,body = raw.partition(b"\n\n")
     require(sep and len(head)<=32768 and head.count(b"\n")<256,"limit")
     message = BytesHeaderParser().parsebytes(head+b"\n\n")
-    require(not message.defects)
+    # Python 3.11 may flag a missing multipart payload when parsing only
+    # headers. We validate the actual delimiters and parts separately below.
+    multipart = message.get_content_type() in {"multipart/mixed","multipart/alternative","multipart/related"}
+    require(not message.defects or (multipart and len(message.defects)==1 and
+            type(message.defects[0]) is MultipartInvariantViolationDefect))
     for field in ("Content-Type","Content-Disposition","Content-Transfer-Encoding"):
         values = message.get_all(field,[])
         require(len(values)<=1 and all(isinstance(value,str) for value in values))
@@ -126,7 +131,7 @@ def email_body(raw,depth=0):
         return ""
     kind = message.get_content_type()
     encoding = message.get("Content-Transfer-Encoding","7bit").strip().casefold()
-    if kind in {"multipart/mixed","multipart/alternative","multipart/related"}:
+    if multipart:
         boundary = message.get_boundary()
         require(boundary and len(boundary)<=70 and boundary.isprintable())
         require(encoding in {"7bit","8bit","binary"})
