@@ -285,10 +285,16 @@ class SiblingChecks(unittest.TestCase):
 
 class EventScope(unittest.TestCase):
     def test_batch_refuses_late_change(self):
+        self.check_late_change(True)
+
+    def test_single_refuses_late_change(self):
+        self.check_late_change(False)
+
+    def check_late_change(self, batch):
         import argparse
         import fact
         from unittest.mock import Mock, patch
-        args = argparse.Namespace(also=[("I1","DEAT")],brief=True)
+        args = argparse.Namespace(also=[("I1","DEAT")] if batch else [],brief=True)
         rows = [dict(xref="I1",event=tag,next_offset=None,candidates=[],candidate_count=0)
                 for tag in ("BIRT","DEAT")]
         catalog = dict(tree="tree.ged",sha256="digest")
@@ -298,12 +304,14 @@ class EventScope(unittest.TestCase):
         r.review = {"scan_rows":lambda db,legacy: []}
         api = app.load.return_value
         api.live_states.return_value = {}
-        api.find.side_effect = [({"results":rows},catalog),
-                                ({"results":[rows[0],dict(rows[1],other_captures=1)]},catalog)]
+        previous = {"results":rows} if batch else rows[0]
+        changed = ({"results":[rows[0],dict(rows[1],other_captures=1)]} if batch
+                   else dict(rows[0],other_captures=1))
+        api.find.side_effect = [(previous,catalog),(changed,catalog)]
         with patch.object(fact,"direct_files",return_value=set()), patch.object(fact,"event_report") as report:
             with self.assertRaisesRegex(ValueError,"changed batch dependencies"):
                 fact.locked(args,r,app,db)
-        self.assertEqual(report.call_count,2)
+        self.assertEqual(report.call_count,2 if batch else 1)
         r.verify_snapshot.assert_called_once_with(db,True)
         self.assertEqual(api.find.call_count,2)
 

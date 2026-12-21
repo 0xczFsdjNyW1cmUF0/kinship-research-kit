@@ -235,14 +235,13 @@ def locked(a,r,app,db):
     scans = scan_snapshot(db,r)
     results = [event_report(a,r,db,revision,found,pid,reg,snapshot,direct,scans)
                for found,pid in zip(rows,people)]
-    if a.also:
-        # Recheck the entire union, including off-page candidates, origin
-        # registers, current receipts and live identity dependencies.
-        current = catalog.find(page,r,index,gate,app,return_catalog=True)[0]
-        if (current!=batch or api.live_states(tree_path,r,app,history)!=states
-                or scan_snapshot(db,r)!=scans):
-            raise ValueError("changed batch dependencies")
-        r.verify_documents(db,retired,True)
+    # Recheck the entire union, including off-page candidates, origin
+    # registers, current receipts and live identity dependencies.
+    current = catalog.find(page,r,index,gate,app,return_catalog=True)[0]
+    if (current!=batch or api.live_states(tree_path,r,app,history)!=states
+            or scan_snapshot(db,r)!=scans):
+        raise ValueError("changed batch dependencies")
+    r.verify_documents(db,retired,True)
     app.recheck()
     if api.history(r,app)!=history or r.sha(r.read(tree_path,exact=True))!=tree_digest:
         raise ValueError("changed inputs")
