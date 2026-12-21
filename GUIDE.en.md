@@ -764,7 +764,7 @@ Use `project relink --investigate --registered --tree PATH SHA256 --json` to exa
 
 ### Check several register groups
 
-The receipt binds the reviewed skill contract, including its version. After a skill update, `skill_contract_changed` means the pinned receipt matches the other checks but remains unverified. Run `project compat --json` on the original reviewed installation and select it with `KRK_SKILL_ROOT` to verify the receipt. Keep the current installation intact. If the original is unavailable, preserve the receipt and review the groups in a new destination.
+The receipt binds the reviewed combination of Kit and skill versions. Updating either can cause `skill_contract_changed`. The other recorded checks match, but the receipt remains unverified. To verify it, use the original trusted Kit in a separate location, select the original reviewed skill with `KRK_SKILL_ROOT` and check `project compat --json` first. Leave current installations intact. If that combination is unavailable, preserve the receipt and review the groups in a new destination.
 
 Preview `sync-registers --all --into NEW --json`. Review each directory, file hash, count and mode. Reserved folders are excluded by default. On an authorized private copy, repeat `--include-group DIRECTORY` only for specific reviewed CSV groups under `before` or `skills`. Use the same selectors on all three calls. Apply with `--apply PLAN_SHA256` and independently check the created groups with `--verify RECEIPT_SHA256`. Keep the receipt digest outside the destination. Verification binds the newly created folders and initial state. Check it before editing.
 
