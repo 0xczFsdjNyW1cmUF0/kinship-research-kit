@@ -30,6 +30,8 @@ def classification(path, tables, media, skip, controls):
     if path.name in tables:
         return "register"
     ext = path.suffix.casefold()
+    if ext==".data" and path.parts[0]=="imported-documents":
+        return "document"
     if ext == ".ged":
         return "tree"
     if ext in media:
@@ -324,7 +326,7 @@ def derived_notes(r,app,copied):
         text, status = reader.extract(key,raw,unsafe=r.UNSAFE_CARD)
         entry = dict(path=key,status=status,destination=None,sha256=None)
         details.append(entry)
-        if not text and row["destination"].endswith(".data"):
+        if not text and (row["destination"].endswith(".data") or row["kind"]=="document"):
             entry["metadata_only"] = True
             text = "Metadata only. No searchable content. Review the original locally."
         if not text or (status=="ok" and r.eligible(row["destination"]) and
@@ -571,7 +573,7 @@ def main(args, r, app, recheck, *, isolate=False):
         routing = data["routing"]
         predicted = app.load("onboard_move",r.ROOT).predict_links(app,r,routing)
         brief["plan"] = dict(predicted_unresolved_links=predicted,
-                             copy=len(routing["copy"]), bytes=sum(x["bytes"] for x in routing["copy"]),
+                             copy=len(routing["copy"]), bytes=sum(x["bytes"]*(1+int("registered_copy" in x)) for x in routing["copy"]),
                              excluded=len(routing["excluded"])+len(data["excluded"]),
                              renamed=sum(x["path"]!=x["destination"] for x in routing["copy"]),
                              complete_registers=routing["complete_registers"])

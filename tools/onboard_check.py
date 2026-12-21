@@ -26,6 +26,9 @@ def validate(receipt,r,app):
     for row in receipt["copied"]:
         require(row["verified"] is True and type(row["bytes"]) is int and row["bytes"]>=0
                 and re.fullmatch("[a-f0-9]{64}",row["sha256"]))
+        if "registered_copy" in row:
+            require(row["kind"]=="tree" and row["registered_copy"]==row["path"]
+                    and "originals" in Path(row["path"]).parts and Path(row["path"]).suffix.casefold()==".ged")
         for key,seen in (("path",sources),("destination",targets)):
             name = row[key]
             parts = check_key(name)
@@ -192,7 +195,12 @@ def check(r,app,receipt_path,digest,destination):
             source_changes.append(dict(path=key,state=source))
         if actual!="matched":
             destination_changes.append(dict(path=row["destination"],state=actual))
-        if source==actual=="matched":
+        archive = "matched"
+        if "registered_copy" in row:
+            archive = file_state(target,row["registered_copy"],row)
+            if archive!="matched":
+                destination_changes.append(dict(path=row["registered_copy"],state=archive))
+        if source==actual==archive=="matched":
             matched += 1
     # Detect new files, including unindexed GEDCOM, without opening their
     # contents or returning private control names.
@@ -203,6 +211,7 @@ def check(r,app,receipt_path,digest,destination):
     generated = {"WORKLOG.md","RESEARCH-PLAN.md","CHECKPOINT-DETAILS.md",
                  "registers/search-register.csv","registers/claims-register.csv",
                  "registers/artifact-register.csv","registers/search-log.csv"}
+    generated.update(row["registered_copy"] for row in copied if "registered_copy" in row)
     if "handoff_sha256" in receipt:
         generated.add("AGENTS.md")
         try:

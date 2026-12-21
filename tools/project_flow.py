@@ -222,7 +222,10 @@ def lifecycle(action,args,r,app,recheck):
         report.update(status=state["status"],progress=state["progress"],manual_review=len(state["manual_review"]) if a.brief else state["manual_review"],
                       ready=state["ready"] and info["mode"] in ("compatible","standalone"),
                       local_ready=state["case_imported"] and state["store"]["verified"] and state["index"]["verified"],
-                      recovery_plan=state["plan"],receipt_verified=state["ready"])
+                      recovery_plan=state["plan"],receipt_verified=state["ready"],
+                      receipt_digest_verified=True,all_copies_matched=(
+                          state["progress"]["matched"]==state["progress"]["copied"]
+                          and not state["destination_changes"] and not state["source_changes"]))
         if state["ready"] and not report["ready"]:
             return finish(info["next_action"],2)
         return finish(state["next_action"],0 if state["ready"] else 2)

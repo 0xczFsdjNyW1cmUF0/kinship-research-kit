@@ -63,6 +63,18 @@ def routing(r, app, report):
     names = {}
     seen = set()
 
+    # A flat, complete exchange may already have portable, digest-pinned
+    # local paths. Match the inventory, never follow a value from the CSV.
+    pinned = set()
+    if complete and root==Path("."):
+        register = (Path(selected)/"artifact-register.csv").as_posix()
+        for row in report["files"]:
+            if row["path"]==register and row["kind"]=="register":
+                for _,item in r.boundary["register_records"]("artifacts",checked_bytes(r,row)):
+                    pinned.add((item.get("local_path"),item.get("sha256","").strip().lower()))
+    allowed = app.load("intake",r.ROOT).document_filter(r,app,app.load("local_index",r.ROOT),
+                                                        app.load("onboard_move",r.ROOT))
+
     def target(path, kind):
         if kind=="register":
             for name,key in report.get("selected_registers",{}).items():
@@ -96,6 +108,8 @@ def routing(r, app, report):
             pass
         elif kind=="note" and ext in NOTES:
             return Path("imported-notes")/rel,None
+        elif kind=="document" and ext==".data" and rel.parts[0]=="imported-documents":
+            return rel,None
         elif kind=="document" and ext in DOCUMENTS:
             name = Path("imported-documents")/rel
             return name if ext in TABULAR else Path(str(name)+".data"),None
@@ -117,6 +131,17 @@ def routing(r, app, report):
             dest,reason = None,"reserved_directory"
         else:
             dest,reason = target(Path(key),kind)
+        archive_copy = False
+        path = Path(key)
+        if ((key,item["sha256"]) in pinned and kind in {"note","document","tree","media"}
+                and (dest or reason in {"invalid_tree","other_tree"}) and allowed(key,tree=kind=="tree",registered_tree=True)):
+            if kind!="tree":
+                dest = path
+            elif "originals" in path.parts and path.suffix.casefold()==".ged":
+                if reason in {"invalid_tree","other_tree"}:
+                    dest,kind = path,"archived_tree"
+                else:
+                    archive_copy = True
         if not dest:
             excluded.append(dict(path=key,reason=reason,kind=kind,
                                  sha256=item["sha256"],bytes=item["bytes"]))
@@ -129,6 +154,12 @@ def routing(r, app, report):
         require(r.canonical(name) not in names,"colliding destination names")
         names[r.canonical(name)] = None
         copied.append(dict(path=key,kind=kind,destination=name,sha256=item["sha256"],bytes=item["bytes"]))
+        if archive_copy:
+            for parent in path.parents:
+                require(names.setdefault(r.canonical(parent.as_posix()),parent)==parent,"colliding archive directories")
+            require(r.canonical(key) not in names,"colliding registered tree")
+            names[r.canonical(key)] = None
+            copied[-1]["registered_copy"] = key
     require(copied,"no safe inputs to migrate")
     require(tree is None or any(x["kind"]=="tree" and x["path"]==tree for x in copied),
             "select a tree within the selected case directory")
@@ -191,8 +222,10 @@ def check_links(app,new,copied,complete,verified):
 def predict_links(app,r,routing):
     """Estimate broken target locators before copying. The final inventory remains authoritative."""
     copied = routing["copy"]
-    hashes = dict(catalog_assets(app,r,copied))
-    return len(unresolved_links(app,r,copied,routing["complete_registers"],set(hashes),hashes,
+    assets = set(dict(catalog_assets(app,r,copied)))
+    hashes = {x["destination"]:x["sha256"] for x in copied}
+    hashes.update({x["registered_copy"]:x["sha256"] for x in copied if "registered_copy" in x})
+    return len(unresolved_links(app,r,copied,routing["complete_registers"],assets,hashes,
                                 lambda row:checked_bytes(r,row))[0])
 
 
@@ -201,6 +234,8 @@ def unresolved_links(app,new,copied,complete,assets,verified,read_row):
     allowed = app.load("intake",new.ROOT).document_filter(new,app,app.load("local_index",new.ROOT),
                                                          app.load("onboard_move",new.ROOT))
     documents = {}
+    registered_trees = {x.get("registered_copy",x["destination"]) for x in copied
+                        if x["kind"] in {"tree","archived_tree"}}
     for item in copied:
         key = item["destination"]
         if item["kind"] in {"media","note","document"} and item["bytes"] and allowed(key):
@@ -214,6 +249,9 @@ def unresolved_links(app,new,copied,complete,assets,verified,read_row):
     mapped = []
     unresolved = []
     def check(key,line,value,field=None,digest=None):
+        if (field=="local_path" and digest and (value in documents or value in registered_trees)
+                and verified.get(value)==digest.strip().lower()):
+            return
         if value not in assets:
             unresolved.append(dict(path=key,line=line))
         elif digest and digest.strip().lower()!=verified[value]:
@@ -254,7 +292,7 @@ def migrate(r,app,report,destination,review_sha256,rescan,*,review=None):
     source = r.ROOT.lstat()
     parent = dest.parent.lstat()
     copied,excluded,complete = routing(r,app,report)
-    require(shutil.disk_usage(dest.parent).free >= RESERVE+sum(x["bytes"] for x in copied),
+    require(shutil.disk_usage(dest.parent).free >= RESERVE+sum(x["bytes"]*(1+int("registered_copy" in x)) for x in copied),
             "insufficient space for migration")
     initial = {}
     extra = []
@@ -293,6 +331,12 @@ def migrate(r,app,report,destination,review_sha256,rescan,*,review=None):
             app.check_folder(target.parent)
             require(shutil.disk_usage(stage).free>=RESERVE+row["bytes"],"migration disk reserve")
             app.write_new(target,checked_bytes(r,row))
+            if "registered_copy" in row:
+                original = stage/row["registered_copy"]
+                original.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+                app.check_folder(original.parent)
+                require(shutil.disk_usage(stage).free>=RESERVE+row["bytes"],"migration disk reserve")
+                app.write_new(original,checked_bytes(r,row))
         if review:
             summary,payload = review
             for key,body in payload.items():
@@ -311,6 +355,7 @@ def migrate(r,app,report,destination,review_sha256,rescan,*,review=None):
                 new.case_format["audit"](new.case_format["stored"](db),new.boundary)
         require(new.read(app.MARK,exact=True)==app.manifest(new),"new workspace marker mismatch")
         expected = {row["destination"]:row["sha256"] for row in copied}
+        expected.update({row["registered_copy"]:row["sha256"] for row in copied if "registered_copy" in row})
         expected.update(generated)
         verified = new.verified_digests(expected)
         require(verified==expected,"pending: migration copy mismatch")
@@ -367,6 +412,11 @@ def receipt(report,review_sha256,copied,excluded,complete,revision,index_revisio
     renamed = [dict(path=row["path"],destination=row["destination"]) for row in copied
                if row["path"]!=row["destination"]]
     pending = []
+    for row in copied:
+        if row["kind"]=="archived_tree":
+            reason = "review_invalid_trees" if row["path"] in report.get("invalid_tree_paths",()) else "review_unassigned_trees"
+            if reason not in pending:
+                pending.append(reason)
     if report.get("selected_set"):
         pending.append("verify_register_provenance")
     if report.get("counts",{}).get("other_register"):
