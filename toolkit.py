@@ -332,7 +332,10 @@ def doctor(args):
         report["search_session_options"] = ["--max-scratch-mib", "--ready", "--brief"]
         report["search_session_batch"] = True
         report["search_session_read"] = ["key","version","line"]
-        report["search_brief"] = dict(schema=1,reply_bytes=4096,terms=32,excerpts_only=True)
+        report["search_brief"] = dict(schema=1,reply_bytes=4096,terms=32,excerpts_only=True,
+                                      locators_option="--locators",session_field="locators")
+        report["recovery_review"] = dict(argv=["project","relink","--recover","--json"],
+                                         brief="--brief",session="--session",selectors=["lines","artifacts","case","frame"])
         report["lookup"] = dict(terms="batch",follow="jsonl",typed=["claim","person","file","event"])
         report["search_coverage_brief"] = True
         report["dispatch"] = 1
@@ -366,6 +369,8 @@ def lookup(argv):
     mode.add_argument("--follow",action="store_true")
     p.add_argument("--catalog",nargs=2,metavar=("CATALOG","SHA256"))
     p.add_argument("--literal",action="store_true")
+    p.add_argument("--locators",action="store_true",help="return paths, versions and line numbers without excerpts")
+    p.add_argument("--registered",action="store_true",help="check only the selected claims' explicit file pins as well")
     p.add_argument("--reply-bytes")
     p.add_argument("--offset")
     p.add_argument("--limit")
@@ -373,12 +378,16 @@ def lookup(argv):
     a = p.parse_args(argv)
     if bool(a.catalog)!=bool(a.event or a.file):
         p.error("use --catalog with --event or --file")
+    if a.registered and not a.claim:
+        p.error("--registered requires --claim")
     if a.terms and (a.person is not None or a.claim or a.file or a.event or a.follow):
         p.error("keep text terms separate from typed lookups")
-    if not a.terms and (a.literal or any(v is not None for v in (a.reply_bytes,a.offset,a.limit))):
+    if not a.terms and (a.literal or a.locators or any(v is not None for v in (a.reply_bytes,a.offset,a.limit))):
         p.error("text options require terms; for follow-ups supply them in each request")
     brief = ["--json","--brief"]
     if a.claim:
+        if a.registered:
+            brief.append("--registered")
         return "research",["prepare","--claim",a.claim[0],*brief,
                            *(v for key in a.claim[1:] for v in ("--also",key))]
     if a.person is not None:
@@ -399,6 +408,8 @@ def lookup(argv):
         args.extend(["--also",term])
     if a.literal:
         args.append("--literal")
+    if a.locators:
+        args.append("--locators")
     for key in ("reply_bytes","offset","limit"):
         if getattr(a,key) is not None:
             args.extend(["--"+key.replace("_","-"),getattr(a,key)])
@@ -589,6 +600,7 @@ if __name__ == "__main__":
     if boundary:
         boundary["protect_output"]()
     private_summary = (("lookup" in sys.argv and any(arg.partition("=")[0] in ("--claim","--person","--file","--event") for arg in sys.argv))
+                       or ("--session" in sys.argv and "relink" in sys.argv)
                        or "--counts" in sys.argv
                        or ("--brief" in sys.argv and any(cmd in sys.argv for cmd in
                            ("project","research","start","local-first","fact","duplicates"))))

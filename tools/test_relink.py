@@ -2,6 +2,8 @@
 from hashlib import sha256
 import json
 import shutil
+import subprocess
+import sys
 import unittest
 
 import test_case
@@ -23,6 +25,44 @@ class Relink(unittest.TestCase):
 
     def relink(self,*args,profile=False):
         return json.loads(self.cli("project","relink","--json",*args,profile=profile))
+
+    def test_recovery_brief_session(self):
+        digest = sha256(b"missing").hexdigest()
+        self.start(("missing.txt",digest),("other.txt",digest))
+        (self.w/"note.txt").write_text("Book 25, first reading",encoding="utf-8")
+        args = ["--recover","--limit","1"]
+        full = self.relink(*args)["recovery"]
+        first = full["items"][0]
+        brief = self.relink(*args,"--brief",profile=True)
+        page = brief["recovery"]
+        self.assertEqual(page["register_lines"],{first["decision"]:[first["line"]]})
+        self.assertEqual(page["page_counts"],full["page_counts"])
+        self.assertEqual(page["next_offset"],1)
+        self.assertTrue(page["details_omitted"])
+        for value in ("missing.txt","Synthetic",digest,first["artifact_id"]):
+            self.assertNotIn(value,json.dumps(brief))
+        command = [sys.executable,"-IB","-X","utf8",test_case.CODE/"toolkit.py",
+                   "--workspace",self.w,"project","relink","--json",*args,"--session"]
+        queries = [dict(lines=[first["line"]]),dict(refresh=True),
+                   dict(artifacts=[first["artifact_id"]]),dict(lines=[first["line"]+1])]
+        p = subprocess.run(command,input="".join(json.dumps(q)+"\n" for q in queries),
+                           capture_output=True,encoding="utf-8",cwd=self.home)
+        self.assertNotEqual(p.returncode,0)
+        self.assertNotIn("Traceback",p.stderr)
+        self.assertNotIn(str(self.w),p.stderr)
+        ready,selected,refreshed,by_id,error = map(json.loads,p.stdout.splitlines())
+        self.assertEqual(error,dict(schema=1,ready=False,error="check_private_inputs_and_permissions"))
+        self.assertGreater(ready["computed"]["citations"],0)
+        self.assertGreater(refreshed["reused"]["citations"],0)
+        self.assertFalse(refreshed["computed"])
+        for reply in (ready,refreshed):
+            self.assertTrue(reply["ready"])
+            self.assertEqual({k:v for k,v in reply.items()
+                              if k not in ("ready","scope","reused","computed")},brief)
+        self.assertEqual(selected,by_id)
+        self.assertEqual(selected["items"],[first])
+        self.assertFalse(selected["coverage_complete"])
+        self.assertEqual(selected["next_offset"],1)
 
     def test_move_conflict_and_multiple_copies(self):
         digest = sha256(b"example").hexdigest()

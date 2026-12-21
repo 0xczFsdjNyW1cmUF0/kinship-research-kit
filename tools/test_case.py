@@ -50,6 +50,22 @@ class Exchange(unittest.TestCase):
     def create(self):
         self.cli("case","import",self.src,self.inspect(),profile=True)
 
+    def test_claim_utf8_report(self):
+        name = "claims-register.csv"
+        text = "Сведения о рождении"
+        (self.src/name).write_bytes(TABLES[name].replace("Test",text).encode())
+        self.create()
+        for args in (("store","claim","C1"),("store","claim","C1","--brief"),
+                     ("local-first","--claim","C1")):
+            raw = self.cli(*args,"--json")
+            self.assertIn(text,raw)
+            self.assertEqual(len(raw.splitlines()),1)
+            report = json.loads(raw)
+            if args==("store","claim","C1"):
+                self.assertEqual(report["claim"]["fields"]["claim_text"],text)
+            else:
+                self.assertEqual(report["text"],text)
+
     def test_readiness(self):
         self.create()
         before = json.loads(self.cli("case","audit","--json"))

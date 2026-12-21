@@ -3,7 +3,6 @@ import argparse
 from collections import Counter, defaultdict
 from contextlib import closing, redirect_stdout
 import io
-import json
 import os
 import re
 import unicodedata
@@ -221,7 +220,7 @@ def reference_kind(row):
     return "description" if value else "empty"
 
 
-def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,registered=False,tree=None,document_offset=None,compare=None,candidate_limit=3,recover=False,origins=(),prints=(),archives=(),visuals=()):
+def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,registered=False,tree=None,document_offset=None,compare=None,candidate_limit=3,recover=False,origins=(),prints=(),archives=(),visuals=(),session=None):
     _,existing,_ = app.load("register_sync",r.ROOT).discover(r,app)
     if not existing:
         raise ValueError("active workspace required")
@@ -235,10 +234,7 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                 _,retired = r.verify_snapshot(db,True)
             files = r.case_format["stored"](db)
             r.case_format["audit"](files,r.boundary)
-            catalog = app.load("intake",r.ROOT).catalog(r,app)
-            baseline = catalog
-            hashes = dict(catalog["documents"])
-            catalog = dict(catalog,documents=hashes)
+            intake = app.load("intake",r.ROOT)
             records = list(r.boundary["register_records"]("artifacts",files["artifact-register.csv"]))
             repair = app.load("link_repair",r.ROOT)
             shared = repair.shared(records)
@@ -247,9 +243,11 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
             explicit = list(compare or [])+list(origins)+list(prints)
             for pair in visuals:
                 explicit.extend((pair[:2],pair[2:]))
-            def pinned():
-                return app.load("intake",r.ROOT).registered(r,app,pins,tree,explicit) if pins or tree or explicit else {}
-            selected = pinned()
+            def inventory():
+                return intake.catalog_and_pins(r,app,pins,tree,explicit)
+            baseline,selected = inventory()
+            hashes = dict(baseline["documents"])
+            catalog = dict(baseline,documents=hashes)
             if any(selected.get(k)!=d or k in retired for k,d in explicit):
                 raise ValueError("unavailable or changed comparison file")
             for key,digest in db.execute("select v.path,v.digest from versions v join current c using(id) "
@@ -265,6 +263,7 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                 receipts = [item for item in saved if item["tree_current"]]
                 hashes.update({item["file"]:item["sha256"] for item in receipts})
                 baseline["documents"].update({item["file"]:item["sha256"] for item in receipts})
+            receipt_names = {item["receipt"] for item in receipts}
             if tree:
                 catalog["trees"] = {tree[0]:tree[1]}
             index = indices(hashes,receipts)
@@ -272,7 +271,7 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
             counts.update(artifacts=0,documents=len(hashes),redacted=catalog["redacted"],
                           foreign_cases=catalog["foreign_cases"])
             if registered:
-                components = app.load("intake",r.ROOT).components
+                components = intake.components
                 coverage = defaultdict(int)
                 unresolved_kinds = defaultdict(int)
                 file_review = {}
@@ -406,8 +405,9 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
             if investigate:
                 if recover:
                     media = app.load("link_media",r.ROOT)
+                    cache = session.cache if session else app.load("link_session",r.ROOT).Cache()
                     result["recovery"] = app.load("link_origins",r.ROOT).recover(
-                        r,app,queue,hashes,selected,dict(origins),categories,holds,retired,offset,limit,artifact,held_files,held_digests)
+                        r,app,queue,hashes,selected,dict(origins),categories,holds,retired,offset,limit,artifact,held_files,held_digests,cache)
                     recovery = result["recovery"]
                     allowed = list(explicit)
                     for _,row in records:
@@ -418,9 +418,9 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                     media.enrich(recovery,queue,{**hashes,**verified},printed,db,r,app,held_files,held_digests)
                     if archives or origins:
                         recovery["sources_checked"] = app.load("link_archive",r.ROOT).evidence(
-                            r,app,recovery["items"],queue,archives,dict(origins))
+                            r,app,recovery["items"],queue,archives,dict(origins),cache)
                     if visuals:
-                        recovery["visual_comparisons"] = media.visual(r,app,visuals)
+                        recovery["visual_comparisons"] = media.visual(r,app,visuals,cache)
                     recovery["ocr"] = ocr_report
                     media.review_links(recovery,queue,{**hashes,**verified},dict(origins),r,app,db)
                     context = app.load("biography",r.ROOT).from_files(r,files)
@@ -457,7 +457,10 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                 result["next_action"] = "review_local_candidates"
                 with redirect_stdout(io.StringIO()):
                     r.verify_snapshot(db,True)
-                if app.load("local_first",r.ROOT).inventory_snapshot(r,app)!=baseline:
+                latest,final_pins = inventory()
+                latest_names = set()
+                app.load("local_first",r.ROOT).include_captures(r,app,latest,receipts=latest_names)
+                if latest!=baseline or receipt_names!=latest_names:
                     raise ValueError("inventory changed during review")
             elif limit:
                 end = offset+limit
@@ -465,8 +468,12 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
             if limit:
                 page = result.get("recovery",result.get("review",{})).get("items",rows)
                 result["shared_digests"] = repair.public_groups(r,shared,{x["artifact_id"] for x in page})
-            if selected!=pinned():
+            if not investigate:
+                final_pins = intake.registered(r,app,pins,tree,explicit) if pins or tree or explicit else {}
+            if selected!=final_pins:
                 raise ValueError("registered material changed during review")
+            if session:
+                session.bind(inventory,baseline,selected,retired,pending,printed,queue,media,receipt_names)
             return result
 
 
@@ -480,6 +487,7 @@ def main(args,r,app,recheck):
     parser.add_argument("--brief",action="store_true")
     parser.add_argument("--investigate",action="store_true")
     parser.add_argument("--recover",action="store_true")
+    parser.add_argument("--session",action="store_true",help="review a verified recovery page over JSONL")
     parser.add_argument("--reuse-origins",nargs=2,metavar=("REPORT","SHA256"))
     parser.add_argument("--print-image",action="append",default=[],nargs=2,metavar=("PATH","SHA256"))
     parser.add_argument("--origin",action="append",default=[],nargs=2,metavar=("PATH","SHA256"))
@@ -495,8 +503,10 @@ def main(args,r,app,recheck):
     parser.add_argument("--limit",type=int,default=20)
     parser.add_argument("--offset",type=int,default=0)
     a = parser.parse_args(args)
+    if a.session and (not a.recover or a.brief):
+        parser.error("use --session with --recover, without --brief")
     if a.recover:
-        if (a.brief or a.compare or a.tree or a.document_offset is not None
+        if (a.compare or a.tree or a.document_offset is not None
                 or a.candidate_limit is not None or a.candidate_offset):
             parser.error("use --recover separately from candidate and comparison options")
         a.registered = a.investigate = True
@@ -537,8 +547,18 @@ def main(args,r,app,recheck):
         parser.error("--tree requires --investigate")
     if a.document_offset is not None and (a.brief or not a.investigate or a.document_offset<0):
         parser.error("document pages require detailed investigation")
-    result = inspect(r,app,a.offset,0 if a.brief else a.limit,a.investigate,a.artifact,a.candidate_offset,a.registered,a.tree,a.document_offset,a.compare,a.candidate_limit or 3,a.recover,a.origin,a.print_image,a.archive,a.visual)
+    pages = app.load("link_session",r.ROOT) if a.recover else None
+    session = pages.Session(r,app,a,recheck) if a.session else None
+    def examine():
+        return inspect(r,app,a.offset,0 if a.brief and not a.recover else a.limit,a.investigate,
+                       a.artifact,a.candidate_offset,a.registered,a.tree,a.document_offset,a.compare,
+                       a.candidate_limit or 3,a.recover,a.origin,a.print_image,a.archive,a.visual,session)
+    if session:
+        return session.run(examine,workspace)
+    result = examine()
     recheck()
     if a.recover and not workspace==result["recovery"]["workspace"]==r.workspace_id():
         raise ValueError("workspace changed during recovery")
-    print(json.dumps(result,sort_keys=True,separators=(",",":")))
+    if a.recover and a.brief:
+        result = pages.brief(result)
+    print(r.search_json(result,sort_keys=True))

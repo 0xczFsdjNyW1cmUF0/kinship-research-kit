@@ -34,14 +34,80 @@ def locator(row):
     return match[1] if match else None
 
 
-def metadata(r,app,documents,queries,digests,tokenize,extra):
-    """Compare exact citations. Never emit source lines, URLs or document bodies."""
+def collect(raw,original,ext,selected,r,plain,queries,digests,tokenize,hits,history,stats,omitted):
+    try:
+        if ext==".txt":
+            text,legacy = plain.plain_document(original,raw)
+            if legacy:
+                stats["partial_decode"] += 1
+        else:
+            text = plain.decode(raw)
+    except (plain.Refused,UnicodeError):
+        stats["encoding"] += 1
+        return
+    card = ext==".json"
+    if card:
+        if text.count(",")+text.count("{")+text.count("[")>100000:
+            stats["limited"] += 1
+            return
+        try:
+            obj = json.loads(text,object_pairs_hook=r.unique_object)
+        except (ValueError,RecursionError):
+            stats["invalid_json"] += 1
+            return
+        if not isinstance(obj,dict):
+            return
+        if selected and obj and all(isinstance(v,str) and HEX.fullmatch(v) for v in obj.values()):
+            # A manifest is a historical assertion, never a path to open.
+            for path,h in obj.items():
+                if h in digests:
+                    for aid,names in digests[h]:
+                        if any(path==n or path.endswith("/"+n) for n in names):
+                            if len(history[aid])<MAX_LINKS:
+                                history[aid].append(None)
+                            else:
+                                omitted.add(aid)
+            return
+        if not isinstance(obj.get("text"),str):
+            return
+        lines = iter([obj.get("url")])
+    else:
+        lines = io.StringIO(text,newline="")
+    seen = set()
+    for number,value in enumerate(lines,1):
+        if not isinstance(value,str):
+            continue
+        url = value if card else value.strip()
+        if url not in queries or url in seen:
+            continue
+        seen.add(url)
+        stats["hits"] += 1
+        kind = "json_card" if card else "source_header" if number==1 else "citation"
+        # Inspect only the bounded passage following the exact citation.
+        if card:
+            body = obj["text"][:4096]
+        else:
+            start = lines.tell()
+            passage = text[start:start+4096]
+            body = re.split(r"(?m)^\s*https?://",passage,maxsplit=1)[0]
+        terms = tokenize(re.sub(r"\S*://\S+"," ",body))
+        for aid,query in queries[url]:
+            if len(hits[aid])<MAX_LINKS:
+                hits[aid].append(dict(line=None if card else number,
+                                      kind=kind,shared_words=len(query & terms),characters=len(body)))
+            else:
+                omitted.add(aid)
+
+
+def metadata(r,app,documents,queries,digests,tokenize,extra,cache):
+    """Reuse only content derivations with the same exact lookup vocabulary."""
     reader = app.load("link_sources",r.ROOT)
     plain = app.load("onboard_text",r.ROOT)
     hits,history = defaultdict(list),defaultdict(list)
     stats = Counter()
     omitted = set()
     budget = reader.MAX_INPUT
+    query_pin = r.sha(json.dumps([queries,digests],default=sorted,sort_keys=True).encode())
     for key,digest in sorted(documents.items(),key=lambda x:(x[0] not in extra,x[0])):
         original = key.removesuffix(".data") if key.startswith("imported-documents/") else key
         ext = Path(original).suffix.casefold()
@@ -50,77 +116,31 @@ def metadata(r,app,documents,queries,digests,tokenize,extra):
         try:
             raw = reader.checked(r,key,digest,min(plain.input_limit(ext,search=True),budget))
             budget -= len(raw)
-            if ext==".txt":
-                text,legacy = plain.plain_document(original,raw)
-                if legacy:
-                    stats["partial_decode"] += 1
-            else:
-                text = plain.decode(raw)
         except reader.Limit:
             stats["limited"] += 1
             continue
-        except (plain.Refused,UnicodeError):
-            stats["encoding"] += 1
-            continue
-        card = ext==".json"
-        if card:
-            if text.count(",")+text.count("{")+text.count("[")>100000:
-                stats["limited"] += 1
-                continue
-            try:
-                obj = json.loads(text,object_pairs_hook=r.unique_object)
-            except (ValueError,RecursionError):
-                stats["invalid_json"] += 1
-                continue
-            if not isinstance(obj,dict):
-                continue
-            if key in extra and obj and all(isinstance(v,str) and HEX.fullmatch(v) for v in obj.values()):
-                # A manifest is a historical assertion, never a path to open.
-                for path,h in obj.items():
-                    if h in digests:
-                        for aid,names in digests[h]:
-                            if any(path==n or path.endswith("/"+n) for n in names):
-                                if len(history[aid])<MAX_LINKS:
-                                    history[aid].append(dict(file=key,sha256=digest))
-                                else:
-                                    omitted.add(aid)
-                continue
-            if not isinstance(obj.get("text"),str):
-                continue
-            lines = iter([obj.get("url")])
-        else:
-            lines = io.StringIO(text,newline="")
-        seen = set()
-        for number,value in enumerate(lines,1):
-            if not isinstance(value,str):
-                continue
-            url = value if card else value.strip()
-            if url not in queries or url in seen:
-                continue
-            seen.add(url)
-            stats["hits"] += 1
-            kind = "json_card" if card else "source_header" if number==1 else "citation"
-            # Inspect only the bounded passage following the exact citation.
-            if card:
-                body = obj["text"][:4096]
-            else:
-                start = lines.tell()
-                passage = text[start:start+4096]
-                body = re.split(r"(?m)^\s*https?://",passage,maxsplit=1)[0]
-            terms = tokenize(re.sub(r"\S*://\S+"," ",body))
-            for aid,query in queries[url]:
-                if len(hits[aid])<MAX_LINKS:
-                    hits[aid].append(dict(file=key,sha256=digest,line=None if card else number,
-                                          kind=kind,shared_words=len(query & terms),characters=len(body)))
-                else:
+        def compute():
+            links,manifests = defaultdict(list),defaultdict(list)
+            counters,clipped = Counter(),set()
+            collect(raw,original,ext,key in extra,r,plain,queries,digests,tokenize,
+                    links,manifests,counters,clipped)
+            return links,manifests,counters,sorted(clipped)
+        found,manifests,counters,clipped = cache.derive("citations",(query_pin,digest,ext,key in extra),compute)
+        stats.update(counters)
+        omitted.update(clipped)
+        for table,values in ((hits,found),(history,manifests)):
+            for aid,batch in values.items():
+                space = MAX_LINKS-len(table[aid])
+                if len(batch)>space:
                     omitted.add(aid)
+                table[aid].extend(dict(item or {},file=key,sha256=digest) for item in batch[:space])
     stats["input_bytes"] = reader.MAX_INPUT-budget
     stats["incomplete"] = bool(omitted or stats["partial_decode"] or stats["limited"] or stats["encoding"] or stats["invalid_json"])
     return hits,history,dict(stats),omitted
 
 
 def recover(r,app,rows,documents,selected,extra,categories,holds,retired,offset,limit,artifact,
-            held_files,held_digests):
+            held_files,held_digests,cache):
     links = app.load("relink",r.ROOT)
     tokenize = app.load("link_review",r.ROOT).words
     pool = dict(documents)
@@ -155,7 +175,7 @@ def recover(r,app,rows,documents,selected,extra,categories,holds,retired,offset,
         h = row.get("sha256","").strip().lower()
         if HEX.fullmatch(h):
             digests[h].append((aid,names[aid]))
-    citations,history,stats,omitted = metadata(r,app,pool,queries,digests,tokenize,extra)
+    citations,history,stats,omitted = metadata(r,app,pool,queries,digests,tokenize,extra,cache)
     aliases = links.aliases(pool)
     result = []
     counts = Counter()

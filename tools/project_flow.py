@@ -52,6 +52,7 @@ def options(action,args,app):
         p.add_argument("--receipt",nargs=3,required=True,metavar=("FILE","SHA256","DESTINATION"))
     else:
         p.add_argument("--claim",required=True)
+        p.add_argument("--registered",action="store_true",help="also verify explicitly pinned claim materials")
         if action=="prepare":
             p.add_argument("--page",type=int,default=1)
             p.add_argument("--plan-stdin",action="store_true")
@@ -109,7 +110,12 @@ def review_plan(r,claim,revision,brief):
     return plan,result
 
 
-def research(a,action,r,app,check,report,finish,policy_sha256):
+def research(a,action,r,app,guard,report,finish,policy_sha256):
+    workspace = r.workspace_id()
+    def check():
+        guard()
+        if r.workspace_id()!=workspace:
+            raise ValueError("reviewed workspace changed")
     local = app.load("local_first",r.ROOT)
     scoped = SimpleNamespace(load=app.load,recheck=check,check_folder=app.check_folder)
     page = getattr(a,"page",1)
@@ -119,16 +125,25 @@ def research(a,action,r,app,check,report,finish,policy_sha256):
         claims = [a.claim,*a.also]
         if len(claims)>32 or len(set(claims))!=len(claims) or page!=1 or a.plan_stdin or not a.brief:
             raise ValueError("use --brief and up to 32 distinct claims without a search plan")
-        batch = local.run(SimpleNamespace(claims=claims,limit=5,offset=0),r,scoped)
+        batch = local.run(SimpleNamespace(claims=claims,limit=5,offset=0,registered=a.registered),r,scoped)
         report.update(batch=batch,revision=batch[0]["revision"],details_omitted=True)
         if any("human_scan_review" in row["gaps"] for row in batch):
             return finish("human_scan_review",2)
         return finish("review_individual_claims",0)
-    probe = local.run(SimpleNamespace(claim=a.claim,limit=5,offset=5*(page-1),bind_inventory=True),r,scoped)
+    pins = [] if a.registered else None
+    probe = local.run(SimpleNamespace(claim=a.claim,limit=5,offset=5*(page-1),bind_inventory=True,
+                                      registered=a.registered),r,scoped,pin_selection=pins)
     page_digests = probe.pop("page_digests")
     revision = probe["revision"]
     report.update(revision=revision,local_evidence=local.brief(probe) if a.brief else probe)
-    binding = [r.workspace_id(),revision,a.claim,probe["inventory_sha256"],probe["evidence_sha256"],report["compatibility"],policy_sha256]
+    def revalidate():
+        check()
+        inventory = local.inventory_snapshot(r,scoped,pins)
+        if r.sha(json.dumps(inventory,sort_keys=True).encode())!=probe["inventory_sha256"]:
+            raise ValueError("reviewed inventory changed")
+        if r.workspace_id()!=workspace:
+            raise ValueError("reviewed workspace changed")
+    binding = [workspace,revision,a.claim,probe["inventory_sha256"],probe["evidence_sha256"],report["compatibility"],policy_sha256]
     review = r.sha(json.dumps(binding,sort_keys=True).encode())
     pages = max(1,(max(probe["counts"].values())+4)//5)
     if page>pages:
@@ -139,6 +154,7 @@ def research(a,action,r,app,check,report,finish,policy_sha256):
     if action=="prepare":
         if a.plan_stdin:
             proposed,plan = review_plan(r,a.claim,revision,a.brief)
+            revalidate()
             review = r.sha(json.dumps(binding+[proposed],sort_keys=True).encode())
             report["repeat_check"] = plan
             if plan["restrictions"] or plan["decision"]=="unavailable":
@@ -159,6 +175,7 @@ def research(a,action,r,app,check,report,finish,policy_sha256):
     if "human_scan_review" in probe["gaps"]:
         return finish("human_scan_review",2)
     raw = sys.stdin.read(2**20+1)
+    check()
     if len(raw)>2**20:
         raise ValueError("event too large")
     request = json.loads(raw,object_pairs_hook=r.unique_object)
@@ -187,10 +204,6 @@ def research(a,action,r,app,check,report,finish,policy_sha256):
         if (history["decision"]!="new" or (covered or {}).get("reviewed")) and not event.get("repeat_reason"):
             return finish("justify_repeat",2)
     check()
-    def revalidate():
-        check()
-        if r.sha(json.dumps(local.inventory_snapshot(r,scoped),sort_keys=True).encode())!=probe["inventory_sha256"]:
-            raise ValueError("reviewed inventory changed")
     _,written = capture(app.load("search_once",r.ROOT).main,
         ["--json","--revision",str(revision),"--author",a.author],r,app,revalidate,request)
     report.update(revision=written["revision"],recorded=True,live_csv_changed=False)
@@ -206,7 +219,7 @@ def lifecycle(action,args,r,app,recheck):
     def finish(step,code):
         recheck()
         report["next_action"] = step
-        print(json.dumps(report,sort_keys=True))
+        print(r.search_json(report,sort_keys=True))
         return code
     def recheck_policy():
         if action in ("record","prepare","close","open"):
@@ -297,7 +310,8 @@ def lifecycle(action,args,r,app,recheck):
     sync_args = ["--group","registers","--json"]
     if action=="open" and a.apply:
         sync_args.extend(["--apply",a.apply])
-    code,state = capture(sync.main,sync_args,r,app,check,policy["review_sha256"] if action=="open" else None)
+    discovery = (scan,existing,groups) if action=="open" and not a.apply else None
+    code,state = capture(sync.main,sync_args,r,app,check,policy["review_sha256"] if action=="open" else None,discovery)
     if code or not state["ready"]:
         report["sync"] = {k:state[k] for k in ("next_action","plan_sha256","revision","drift") if k in state}
         if state["plan_sha256"] and not code:
@@ -396,13 +410,15 @@ def lifecycle(action,args,r,app,recheck):
                   catalog_refreshed=bool(a.catalog),
                   before_search_argv=["research","prepare","--claim","CLAIM_ID","--plan-stdin","--json"],
                   close_argv=["project","close","--json"])
+    if counts["registered_bytes_verified"] or counts["component_sets"]:
+        report["registered_claim_argv"] = ["lookup","--claim","CLAIM_ID","--registered"]
     if pending:
         return finish("reconcile_export",2)
     changed = any(counts[key] for key in ("registered_missing","registered_changed","components_missing",
                                          "components_conflicting","malformed_component_sets"))
     need_review = links["review_shared_sources"] or links["file_review"].get("review_local_reference",0)
     if changed or need_review or counts["conflict"] or counts["invalid_digest"]:
-        report["recovery_argv"] = ["project","relink","--recover","--json"]
+        report["recovery_argv"] = ["project","relink","--recover","--json"]+(["--brief"] if a.brief else [])
         report["review_argv"] = ["project","relink","--investigate","--brief","--json"]
         report["repair_preview_argv"] = ["project","repair","--request","FILE","SHA256","--json"]
     if changed:

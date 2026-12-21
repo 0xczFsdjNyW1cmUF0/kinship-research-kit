@@ -2,7 +2,6 @@
 import argparse
 from contextlib import closing, redirect_stdout
 import io
-import json
 import os
 import re
 import sys
@@ -327,6 +326,6 @@ def main(args,r,app):
         raise ValueError("invalid fact page")
     try:
         result = run(a,r,app)
-        print(json.dumps(result,sort_keys=True,separators=(",",":")))
+        print(r.search_json(result,sort_keys=True))
     except (ValueError,TypeError,KeyError,AttributeError,RecursionError,IndexError,OSError):
         raise ValueError("invalid or changed fact inputs, check catalog, identity and store drift") from None

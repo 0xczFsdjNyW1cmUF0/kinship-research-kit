@@ -96,10 +96,10 @@ def paths(existing=()):
     for root,dirs,files in os.walk(ROOT,onerror=fail):
         base=Path(root)
         dirs[:]=sorted(x for x in dirs if base/x not in (HOME,ARCH) and not (base/x).is_symlink() and (base/x).stat().st_dev==device)
+        prefix = "" if base == ROOT else base.relative_to(ROOT).as_posix()+"/"
         for f in sorted(files):
-            p=base/f
-            if p.suffix.lower() in ('.md','.markdown') or p.relative_to(ROOT).as_posix() in REGISTERS or p.relative_to(ROOT).as_posix() in case_format["EXTRA"]:
-                key=p.relative_to(ROOT).as_posix()
+            key=prefix+f
+            if Path(f).suffix.lower() in ('.md','.markdown') or key in REGISTERS or key in case_format["EXTRA"]:
                 if key in existing or eligible(key):
                     yield key
 def canonical(key):
@@ -552,9 +552,13 @@ def verify_documents(db,retired,live=True,*,pending_artifacts=None):
                     if db.execute("select 1 from sqlite_master where type='table' and name='archived_paths'").fetchone()
                     else set())
         permitted=check_inert_paths(files,retired,archived)
-        for k in paths(files):
-            if ((k in retired and k not in permitted)
-                    or sha(read(k,exact=True))!=files.pop(k,None)):
+        live_keys = list(paths(files))
+        if len(set(live_keys))!=len(live_keys):
+            raise ValueError("duplicate live path")
+        allowed = [k for k in live_keys if k not in retired or k in permitted]
+        digests = verified_digests(allowed)
+        for k in live_keys:
+            if k not in digests or digests[k]!=files.pop(k,None):
                 drift.append(k)
         missing=set(files)-retired
         if drift or missing:
@@ -848,19 +852,37 @@ def drift(db, scan):
         for parent in path.parents:
             if parent.as_posix() in scan["files"]:
                 issues[parent.as_posix()] = "unsafe"
+    candidates = []
     for key in sorted(scan["files"]):
         if issues and (key in issues or any(p.as_posix() in issues for p in Path(key).parents)):
             continue
         if key in retired or not eligible(key):
             continue
         pending.discard(key)
+        candidates.append(key)
+    for _,siblings in itertools.groupby(candidates,key=lambda k:k.rpartition("/")[0]):
+        keys = list(siblings)
         try:
-            digest = sha(read(key, exact=True))
+            digests = verified_digests(keys)
         except (ValueError, OSError) as exc:
-            issues[key] = "unsafe" if isinstance(exc, ValueError) else "unreadable"
+            # Report individual inaccessible files without ever declaring a
+            # failed batch clean, even when a replacement is short-lived.
+            failed = False
+            for key in keys:
+                try:
+                    digest = sha(read(key,exact=True))
+                except (ValueError,OSError) as problem:
+                    failed = True
+                    issues[key] = "unsafe" if isinstance(problem,ValueError) else "unreadable"
+                else:
+                    if files.get(key)!=digest:
+                        entries.append(dict(path=key,state="changed" if key in files else "new",sha256=digest))
+            if not failed:
+                raise ValueError("material changed during inventory") from exc
             continue
-        if files.get(key) != digest:
-            entries.append(dict(path=key, state="changed" if key in files else "new", sha256=digest))
+        for key,digest in digests.items():
+            if files.get(key)!=digest:
+                entries.append(dict(path=key,state="changed" if key in files else "new",sha256=digest))
     for directory, before in scan["directories"].items():
         after = directory.lstat()
         if not os.path.samestat(before, after):
@@ -1056,7 +1078,7 @@ def projection(db,a):
         result = review["backfill"](db,reg)
     result.update(schema=1,revision=rev,scope="stored case only",live="unchecked",authorized=False)
     if a.json:
-        print(json.dumps(result,sort_keys=True))
+        print(search_json(result,sort_keys=True))
     else:
         print("revision",rev,"stored case only, live unchecked, no authorization")
         for key,value in result.items():
@@ -1088,7 +1110,10 @@ def structured_search(db,a,rev,retired,*,batch=False,checked=None):
         allowed = review["participant_lines"](db,a.person)
         db.create_function("allowed_event",2,lambda vid,num: int((vid,num) in allowed))
         condition += " and allowed_event(v.id,lines.num)"
-    rows = db.execute("""select v.path,v.id,lines.num,lines.body from lines
+    # check_fts has verified every indexed line already. Locator replies still
+    # verify the full source body and freshness below, but need no line text.
+    column = "NULL" if getattr(a,"locators",False) and getattr(a,"brief",False) else "lines.body"
+    rows = db.execute("""select v.path,v.id,lines.num,"""+column+""" from lines
         join current c on c.id=lines.vid join versions v on v.id=c.id where """+condition+
         " order by v.id desc,lines.num limit ? offset ?",[*params,a.limit+1,a.offset]).fetchall()
     results = []
@@ -1135,14 +1160,18 @@ def session_stamp(source):
     return stamp
 
 
-def search_json(value,*,compact=True):
+def search_json(value,*,compact=True,sort_keys=False):
+    """Render a terminal-safe UTF-8 reply. Keep canonical hashes independent of presentation."""
     # JSONL must remain one physical line even for non-ASCII line separators.
-    text = json.dumps(value,ensure_ascii=False,separators=(",",":") if compact else None)
+    text = json.dumps(value,ensure_ascii=False,sort_keys=sort_keys,separators=(",",":") if compact else None)
     return boundary["safe"](text,json_output=True).replace("\u2028","\\u2028").replace("\u2029","\\u2029")
 
 
 def search_options(q):
     budget = getattr(q,"reply_bytes",None)
+    locators = getattr(q,"locators",False)
+    if type(locators) is not bool or locators and not q.brief:
+        raise ValueError("locators require brief search")
     if type(q.brief) is not bool or (budget is not None and
             (not q.brief or type(budget) is not int or not 1024 <= budget <= 1048576)):
         raise ValueError("brief search requires a reply budget of 1024 to 1048576 bytes")
@@ -1171,7 +1200,7 @@ def excerpt(text,term):
 
 
 def brief_search(db,q,header,retired):
-    """Emit complete locators and one excerpt per line, shared across query pages."""
+    """Share exact line locators and optional excerpts across query pages."""
     budget = q.reply_bytes or 4096
     # Cap the SQL window too. The wire envelope cannot fit more hit objects.
     query = argparse.Namespace(**{**vars(q),"limit":min(q.limit,budget//40,256)})
@@ -1179,7 +1208,10 @@ def brief_search(db,q,header,retired):
     terms = [q.term,*q.also]
     docs, hits, refs = [], [], [dict(hits=[],next_offset=None) for _ in pages]
     doc_index, hit_index = {}, {}
-    result = dict(**header,excerpts_only=True,offset=q.offset,documents=docs,hits=hits,pages=refs)
+    locators = getattr(q,"locators",False)
+    result = dict(header)
+    result["locators_only" if locators else "excerpts_only"] = True
+    result.update(offset=q.offset,documents=docs,hits=hits,pages=refs)
     # Reserve the longest possible cursor for each page, plus the line ending.
     # Count additions once rather than re-encoding all previous hits per row.
     def size(value):
@@ -1211,9 +1243,10 @@ def brief_search(db,q,header,retired):
                 doc = {k:row[k] for k in ("key","version","live")}
                 cost += size(doc)+bool(docs)
             if new_hit:
-                snippet = excerpt(row["text"],terms[i])
-                hit = dict(doc=doc_index.get(vid,len(docs)),line=row["line"],excerpt=snippet,
-                           clipped=snippet!=row["text"])
+                hit = dict(doc=doc_index.get(vid,len(docs)),line=row["line"])
+                if not locators:
+                    snippet = excerpt(row["text"],terms[i])
+                    hit.update(excerpt=snippet,clipped=snippet!=row["text"])
                 cost += size(hit)+bool(hits)
             if cost > remaining:
                 stopped.add(i)
@@ -1329,7 +1362,7 @@ def session_query(line, *, brief=False):
         if obj.keys()-{"read","offset","reply_bytes"}:
             raise ValueError("expected line locator only")
         return argparse.Namespace(**({"offset":0,"reply_bytes":4096}|obj))
-    fields = dict(term=None, also=(), path=None, person=None, literal=False, unordered=False, limit=8, offset=0, brief=brief, reply_bytes=None)
+    fields = dict(term=None, also=(), path=None, person=None, literal=False, unordered=False, limit=8, offset=0, brief=brief, reply_bytes=None, locators=False)
     if not isinstance(obj,dict) or obj.keys()-fields.keys():
         raise ValueError("expected search fields only")
     q = argparse.Namespace(**(fields | obj))
@@ -1821,6 +1854,7 @@ def main(scan=None, *, recheck=None, app=None):
             p.add_argument('--path')
             p.add_argument('--full',action='store_true')
             p.add_argument('--brief',action='store_true',help='deduplicated JSON excerpts with per-term continuation')
+            p.add_argument('--locators',action='store_true',help='omit excerpts from --brief results, retain exact line locators')
             p.add_argument('--reply-bytes',type=positive,help='brief JSON envelope size, default 4096')
         if cmd=='context':
             p.add_argument('branch')

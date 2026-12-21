@@ -2,7 +2,10 @@
 from collections import defaultdict
 from pathlib import Path
 import heapq
+import json
+import os
 import re
+import stat
 import sys
 import unicodedata
 
@@ -55,7 +58,10 @@ def print_index(r,app,pins):
             for word in tokenize(line["text"]):
                 if len(word)>=4 and not word.isdecimal():
                     words[word].append(number)
-        entries.append((key,digest,words))
+        # Cache filename binds engine and source. Bind all decoded lines too,
+        # including confidence and layout, even if the word index is unchanged.
+        proof = r.sha(json.dumps([summary["cache"],lines],sort_keys=True).encode())
+        entries.append((key,digest,words,proof))
         reports.append(dict(file=key,sha256=digest,lines=len(lines),weak=len(summary["weak"]),
                             reused=summary["reused"],human_review_required=True))
     return entries,reports
@@ -108,7 +114,7 @@ def enrich(result,queue,media,printed,db,r,app,held_files,held_digests):
             hits.extend(item for _,_,item in heapq.nsmallest(32,rank()))
         words = tokenize(" ".join(row.get(k,"") for k in ("summary","source_title","names_as_written","archival_reference")))
         entry["print_hints"] = []
-        for key,h,terms in printed:
+        for key,h,terms,_ in printed:
             overlap = words.intersection(terms)
             if len(overlap)>=3:
                 numbers = sorted({n for w in overlap for n in terms[w]})
@@ -126,10 +132,25 @@ def enrich(result,queue,media,printed,db,r,app,held_files,held_digests):
             entry["restore_preview"] = ["materials","rescue",entry["artifact_id"],"NEW_DIRECTORY","--json"]
 
 
-def visual(r,app,pairs):
+def comparison_version(r):
+    """Pin the same local helper for a comparison and every reuse of its result."""
+    helper = Path(__file__).with_name("image_compare.swift")
+    before = helper.lstat()
+    if not stat.S_ISREG(before.st_mode) or helper.resolve(strict=True)!=helper:
+        raise ValueError("untrusted image comparison helper")
+    with helper.open("rb") as stream:
+        if not os.path.samestat(before,os.fstat(stream.fileno())):
+            raise ValueError("changed image comparison helper")
+        version = r.sha(stream.read())
+    after = helper.lstat()
+    if (not os.path.samestat(before,after) or before.st_size!=after.st_size
+            or before.st_mtime_ns!=after.st_mtime_ns or before.st_ctime_ns!=after.st_ctime_ns):
+        raise ValueError("changed image comparison helper")
+    return version
+
+
+def visual(r,app,pairs,cache):
     """Match only explicitly reviewed bytes, never load paths in the decoder."""
-    import json
-    import os
     import subprocess
     helper = Path(__file__).with_name("image_compare.swift")
     if (sys.platform!="darwin" or not all(Path(x).is_file() and os.access(x,os.X_OK)
@@ -152,7 +173,7 @@ def visual(r,app,pairs):
             data.extend(raw)
         inputs.append(dict(first=first,first_sha256=a,second=second,second_sha256=b,
                            identical_bytes=a==b,human_review_required=True,original_verified=False))
-    try:
+    def compare():
         job = subprocess.run(["/usr/bin/sandbox-exec","-p","(version 1)(allow default)(deny network*)",
                               "/usr/bin/swift","-O",str(helper)],input=data,stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL,timeout=180,cwd=helper.parent)
@@ -161,6 +182,17 @@ def visual(r,app,pairs):
         values = json.loads(job.stdout)
         if not isinstance(values,list) or len(values)!=len(inputs):
             raise ValueError("incomplete image comparison")
+        return values
+    try:
+        # Bytes were just re-read with exact path, permissions and SHA checks.
+        # Preserve order: contains_region is directional.
+        version = comparison_version(r)
+        if cache.visual_sha256 not in (None,version):
+            raise ValueError("comparison helper changed")
+        values = cache.derive("visual",(version,tuple((a,b) for _,a,_,b in pairs)),compare)
+        if comparison_version(r)!=version:
+            raise ValueError("comparison helper changed")
+        cache.visual_sha256 = version
         for item,report in zip(inputs,values):
             if report["relation"] not in ("same_layout","fragment_or_screenshot","no_strong_match"):
                 raise ValueError("invalid image similarity")
@@ -190,7 +222,10 @@ def review_links(result,queue,media,origins,r,app,db):
         if key in images and images[key]==row.get("sha256","").strip().lower() and label:
             labels[images[key]].add(label)
     flagged,grouping = [],defaultdict(list)
-    reviews = list(r.review["scan_rows"](db))
+    by_file,by_digest = defaultdict(set),defaultdict(set)
+    for review in r.review["scan_rows"](db):
+        by_file[review["file"]].add(review["status"])
+        by_digest[review["sha256"]].add(review["status"])
     for entry in result["items"]:
         aid = entry["artifact_id"]
         row = rows[aid]
@@ -221,8 +256,7 @@ def review_links(result,queue,media,origins,r,app,db):
                     {comparison["first"],comparison["second"]}):
                 candidates.update((comparison["first"],comparison["second"]))
         def verdicts(key):
-            return sorted({review["status"] for review in reviews
-                           if review["file"]==key or review["sha256"]==images[key]})
+            return sorted(by_file[key] | by_digest[images[key]])
         held = any(any(s!="possible" for s in verdicts(key)) for key in candidates)
         weak_print = any(item["file"] in candidates and (not item["lines"] or item["weak"])
                          for item in result["ocr"])
@@ -259,9 +293,12 @@ def review_links(result,queue,media,origins,r,app,db):
     for item in result.get("visual_comparisons",{}).get("pairs",[]):
         for side in ("first","second"):
             chosen[item[side]] = item[side+"_sha256"]
-    unique = defaultdict(list)
+    unique,by_frame = defaultdict(list),defaultdict(set)
     for key in chosen:
         unique[Path(key).name].append(key)
+        codes,numbers,plural = coordinates(Path(key).stem)
+        if not plural and len(codes)==len(numbers)==1:
+            by_frame[next(iter(codes)),next(iter(numbers))].add(key)
     matches = []
     remaining = reader.MAX_INPUT
     clipped = False
@@ -279,18 +316,20 @@ def review_links(result,queue,media,origins,r,app,db):
             text = text[:131072]
             clipped = True
         cases,frames,many = coordinates(text)
+        exact = (by_frame.get((next(iter(cases)),next(iter(frames))),())
+                 if not many and len(cases)==len(frames)==1 else ())
+        mentioned = set(re.findall(r"(?<![a-fA-F0-9])[a-f0-9]{64}(?![a-fA-F0-9])",text))
         for key,h in chosen.items():
             name = Path(key).name
-            codes,numbers,plural = coordinates(Path(key).stem)
             reason = None
-            if re.search(r"(?<![a-fA-F0-9])"+h+r"(?![a-fA-F0-9])",text):
+            if h in mentioned:
                 reason = "digest_in_extract"
             elif key in text and re.search(r"(?<![\w./-])"+re.escape(key)+r"(?![\w./-])",text):
                 reason = "path_in_extract"
             elif (len(unique[name])==1 and name in text and len(Path(name).stem)>=5
                   and re.search(r"(?<![\w.-])"+re.escape(name)+r"(?![\w.-])",text)):
                 reason = "basename_in_extract"
-            elif (not many and not plural and cases==codes and frames==numbers and len(cases)==len(frames)==1):
+            elif key in exact:
                 reason = "case_and_frame_in_extract"
             if reason:
                 if len(matches)<64:

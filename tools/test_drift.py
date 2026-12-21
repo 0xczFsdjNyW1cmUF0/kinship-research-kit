@@ -336,7 +336,8 @@ class Drift(unittest.TestCase):
 
     def test_compact_search_pages(self):
         key="Проверка.md"
-        text=("Ю"*250+" Пётр и Мария "+chr(0x202e)+"я"*240+"\n")*20
+        text="".join("Ю"*250+" Пётр и Мария "+chr(0x202e)+"я"*240+
+                     (" Анна" if i%4==0 else "")+"\n" for i in range(1,21))
         (self.work/key).write_text(text,encoding="utf-8")
         self.cli(*self.manifest(self.report()))
         args=["store","search","Пётр","--also","Мария","--brief","--json","--limit","20"]
@@ -353,20 +354,52 @@ class Drift(unittest.TestCase):
         self.assertIn("Пётр",one["hits"][0]["excerpt"])
         self.assertTrue(one["hits"][0]["clipped"])
         self.assertEqual(one["pages"][0]["next_offset"],len(one["hits"]))
-        offset=0
-        actual=[]
-        while offset is not None:
-            data=json.dumps(dict(term="Пётр",brief=True,offset=offset,limit=20,reply_bytes=2048))+"\n"
-            response=self.cli("store","search-session",profile=True,data=data)
-            self.assertLessEqual(len(response.encode()),2048)
-            result=json.loads(response)
-            page=result["pages"][0]
-            actual.extend(result["hits"][i]["line"] for i in page["hits"])
-            offset=page["next_offset"]
-            self.assertEqual(result["incomplete"],offset is not None)
-        self.assertEqual(actual,list(range(1,21)))
+        raw=self.cli(*args,"--reply-bytes","1024","--locators",profile=True)
+        loc=json.loads(raw)
+        self.assertLessEqual(len(raw.encode()),1024)
+        self.assertTrue(loc["locators_only"])
+        self.assertNotIn("excerpts_only",loc)
+        self.assertEqual(loc["documents"],one["documents"])
+        self.assertEqual(loc["pages"][0]["hits"],loc["pages"][1]["hits"])
+        self.assertGreater(len(loc["hits"]),len(one["hits"]))
+        self.assertTrue(all(set(hit)=={"doc","line"} for hit in loc["hits"]))
+        self.assertEqual(loc["incomplete"],any(p["next_offset"] is not None for p in loc["pages"]))
+        request=dict(term="Пётр",also=["Мария"],limit=2,locators=True,reply_bytes=1024)
+        follow=json.loads(self.cli("lookup","--follow",data=json.dumps(request)+"\n"))
+        self.assertEqual(follow["scope"],"verified memory snapshot")
+        self.assertEqual(follow["documents"],loc["documents"])
+        self.assertEqual(follow["hits"],loc["hits"][:2])
+        self.assertTrue(all(page["next_offset"]==2 for page in follow["pages"]))
+        for locations in (False,True):
+            offsets={"Пётр":0,"Анна":0}
+            actual={term:[] for term in offsets}
+            while offsets:
+                terms=list(offsets)
+                offset=offsets[terms[0]]
+                terms=[term for term in terms if offsets[term]==offset]
+                request=dict(term=terms[0],brief=True,offset=offset,
+                             limit=8,reply_bytes=2048,locators=locations)
+                if len(terms)>1:
+                    request["also"]=terms[1:]
+                response=self.cli("store","search-session",profile=True,data=json.dumps(request)+"\n")
+                self.assertLessEqual(len(response.encode()),2048)
+                result=json.loads(response)
+                self.assertEqual(result["incomplete"],any(p["next_offset"] is not None for p in result["pages"]))
+                for term,page in zip(terms,result["pages"],strict=True):
+                    for i in page["hits"]:
+                        hit=result["hits"][i]
+                        self.assertEqual(result["documents"][hit["doc"]],one["documents"][0])
+                        self.assertEqual("excerpt" in hit,not locations)
+                        actual[term].append(hit["line"])
+                    if page["next_offset"] is None:
+                        del offsets[term]
+                    else:
+                        self.assertGreater(page["next_offset"],offset)
+                        offsets[term]=page["next_offset"]
+            self.assertEqual(actual,{"Пётр":list(range(1,21)),"Анна":list(range(4,21,4))})
         self.assertEqual(self.cli(*args,"--reply-bytes","128",rc=2),"")
-        for fields in [dict(brief=1),dict(reply_bytes=1024),dict(brief=True,reply_bytes=True),
+        for fields in [dict(brief=1),dict(locators=True),dict(brief=True,locators=1),
+                       dict(reply_bytes=1024),dict(brief=True,reply_bytes=True),
                        dict(brief=True,reply_bytes=None),dict(brief=True,reply_bytes=1023)]:
             data=json.dumps(dict(term="x",**fields))+"\n"
             self.assertEqual(self.cli("store","search-session",data=data,rc=1),"")

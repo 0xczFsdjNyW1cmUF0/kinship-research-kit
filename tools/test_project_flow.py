@@ -120,6 +120,10 @@ class Flow(unittest.TestCase):
         self.assertEqual(batch["batch"],[two["local_evidence"],one["local_evidence"]])
         self.assertNotIn("review_sha256",batch)
         self.assertEqual(batch,json.loads(self.cli("lookup","--claim","C2","--claim","C1")))
+        pinned = self.project_prepare("C2","--also","C1","--registered")
+        self.assertEqual(pinned,json.loads(self.cli("lookup","--registered","--claim","C2","--claim","C1")))
+        self.assertTrue(all("registered" in item for item in pinned["batch"]))
+        self.assertNotIn("review_sha256",pinned)
 
     def project_prepare(self,key,*args):
         return json.loads(self.cli("research","prepare","--claim",key,*args,"--brief","--json"))

@@ -3,6 +3,7 @@ from collections import Counter
 from contextlib import closing, contextmanager
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -205,7 +206,7 @@ def rescue(r, app, selection, digest):
     return candidate
 
 
-def evidence(r, app, page, records, sources, origins):
+def evidence(r, app, page, records, sources, origins, cache):
     """Match approved text by contents even after a rename. Emit counts, never quotations."""
     by_id = {row["artifact_id"].strip(): row for _, row, _ in records}
     words = app.load("link_review", r.ROOT).words
@@ -221,6 +222,8 @@ def evidence(r, app, page, records, sources, origins):
     if not targets:
         return []
     reports = []
+    vocabulary = set().union(*(terms | title for _,terms,title,_ in targets))
+    vocabulary_pin = r.sha(json.dumps(sorted(vocabulary)).encode())
 
     def compare(key, raw, version, stats, pin=None):
         digest = r.sha(raw)
@@ -229,23 +232,29 @@ def evidence(r, app, page, records, sources, origins):
         stats["bytes"] += len(raw)
         tokens = set()
         if Path(key).suffix.casefold() in TEXT:
-            try:
+            def index():
                 # A word score is a lead. Never infer absence beyond the scanned prefix.
                 part = raw[:131072]
                 if len(raw) > len(part):
-                    stats["partial_text"] += 1
                     part = part.rsplit(b"\n", 1)[0]
-                text = part.decode("utf-8-sig")
-                if "\0" in text:
-                    raise UnicodeError
-                tokens = words(text)
-            except UnicodeError:
+                try:
+                    text = part.decode("utf-8-sig")
+                except UnicodeError:
+                    return None
+                return None if "\0" in text else sorted(vocabulary.intersection(words(text)))
+            if len(raw)>131072:
+                stats["partial_text"] += 1
+            relevant = cache.derive("archive_text",(digest,vocabulary_pin),index)
+            if relevant is None:
                 stats["unreadable_text"] += 1
+            else:
+                tokens = set(relevant)
+        basename = Path(key).name
         for item, terms, title, names in targets:
             matches = item["registered_sha256"] == digest
             title_count = len(tokens & title)
             shared = len(tokens & terms)
-            name = Path(key).name in names
+            name = basename in names
             if matches and pin:
                 if len(item["archive_copies"]) < 16:
                     item["archive_copies"].append(dict(location, bytes=len(raw)))

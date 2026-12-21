@@ -8,13 +8,18 @@ import tempfile
 from pathlib import Path
 
 
+def isolated(root,markers):
+    if any(os.path.lexists(p/m) for p in root.parents for m in markers):
+        raise ValueError("nested workspace")
+
+
 def discover(r, app, *, include=()):
     root = r.ROOT
     scan = dict(files=set(), issues={}, directories={})
     r.boundary["workspace"](root, scan)
     markers = {app.MARK, ".research-store", ".research-archive", ".local-index"}
-    if (scan["issues"] or any(os.path.lexists(p/m) for p in root.parents for m in markers)
-            or any(p != root and names & markers for p, names in scan["names"].items())):
+    isolated(root,markers)
+    if scan["issues"] or any(p != root and names & markers for p, names in scan["names"].items()):
         raise ValueError("incomplete scan or nested workspace")
     existing = os.path.lexists(root/app.MARK)
     if existing:
@@ -36,18 +41,19 @@ def discover(r, app, *, include=()):
 def groups_from_scan(r,scan):
     groups = {}
     for key in sorted(scan["files"]):
+        if key.rpartition("/")[2] not in r.case_format["TABLES"]:
+            continue
         path = Path(key)
-        if (path.name not in r.case_format["TABLES"]
-                or any(part.startswith(".") or part.casefold() in
+        if any(part.startswith(".") or part.casefold() in
                        {"work-tmp", "discard", "originals", "gedcom-working", "__pycache__"}
-                       for part in path.parts)):
+                       for part in path.parts):
             continue
         r.events["text"](key, r.UNSAFE_CARD)
         groups.setdefault(path.parent.as_posix(), []).append(path.name)
     return groups
 
 
-def main(args, r, app, recheck, policy_sha256=None):
+def main(args, r, app, recheck, policy_sha256=None, discovery=None):
     parser = argparse.ArgumentParser(prog="sync-registers", allow_abbrev=False)
     parser.add_argument("--json", action="store_true", required=True)
     parser.add_argument("--group")
@@ -76,7 +82,12 @@ def main(args, r, app, recheck, policy_sha256=None):
     root = r.ROOT
     fmt = r.case_format
     recheck()
-    scan, existing, groups = discover(r, app)
+    if discovery is not None:
+        if opt.apply is not None or opt.into or opt.group!="registers":
+            raise ValueError("fresh discovery required")
+        scan, existing, groups = discovery
+    else:
+        scan, existing, groups = discover(r, app)
     selected = opt.group
     if selected is None and len(groups) == 1:
         selected = next(iter(groups))

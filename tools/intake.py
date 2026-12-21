@@ -58,14 +58,18 @@ def components(row):
     return result if len({k for k,_ in result})==len(result) else None
 
 
-def registered(r,app,rows,tree=None,compare=None):
-    """Match only explicitly pinned files, never expand a sibling case."""
-    index = app.load("local_index",r.ROOT)
-    allowed = document_filter(r,app,index,app.load("onboard_move",r.ROOT))
+def _scan(r):
     scan = dict(files=set(),issues={},directories={})
     r.boundary["workspace"](r.ROOT,scan)
     if scan["issues"]:
         raise ValueError("incomplete material inventory")
+    return scan
+
+
+def _pinned(r,app,scan,rows,tree,compare):
+    """Match only explicitly pinned files, never expand a sibling case."""
+    index = app.load("local_index",r.ROOT)
+    allowed = document_filter(r,app,index,app.load("onboard_move",r.ROOT))
     pins = set()
     for _,row in rows:
         pins.add((row.get("local_path"),row.get("sha256","").strip().lower()))
@@ -83,31 +87,42 @@ def registered(r,app,rows,tree=None,compare=None):
               and allowed(k,tree=Path(k).suffix.casefold()==".ged",registered_tree=True)}
     for key in wanted:
         r.events["text"](key,r.UNSAFE_CARD)
-    result = r.verified_digests(wanted)
+    return wanted
+
+
+def _select(hashes,wanted,tree):
+    result = {k:hashes[k] for k in sorted(wanted)}
     if tree and result.get(tree[0])!=tree[1]:
         raise ValueError("selected tree unavailable or changed")
     return result
 
 
-def scope(r,app):
+def registered(r,app,rows,tree=None,compare=None):
+    wanted = _pinned(r,app,_scan(r),rows,tree,compare)
+    return _select(r.verified_digests(wanted),wanted,tree)
+
+
+def scope(r,app,*,scan=None):
     """Hash only local regular files from the protected inventory, never locators."""
     index = app.load("local_index",r.ROOT)
     move = app.load("onboard_move",r.ROOT)
     sync = app.load("register_sync",r.ROOT)
-    scan = dict(files=set(),issues={},directories={})
-    r.boundary["workspace"](r.ROOT,scan)
+    if scan is None:
+        scan = _scan(r)
     markers = {".toolkit-v1",".research-store",".research-archive",".local-index"}
+    sync.isolated(r.ROOT,markers)
     if scan["issues"] or any(p!=r.ROOT and names & markers for p,names in scan["names"].items()):
         raise ValueError("incomplete or nested document inventory")
     foreign = [move.root_of(group) for group in sync.groups_from_scan(r,scan) if group!="registers"]
-    if Path(".") in foreign:
+    roots = set(foreign)
+    if Path(".") in roots:
         raise ValueError("ambiguous register layout")
     redacted = 0
     documents,trees = [],[]
     allowed = document_filter(r,app,index,move)
     for key in scan["files"]:
         path = Path(key)
-        if any(path.is_relative_to(other) for other in foreign):
+        if roots and (path in roots or not roots.isdisjoint(path.parents)):
             continue
         try:
             r.events["text"](key,r.UNSAFE_CARD)
@@ -122,12 +137,24 @@ def scope(r,app):
 
 
 def catalog(r,app):
-    selection = scope(r,app)
+    return catalog_and_pins(r,app,[])[0]
+
+
+def catalog_and_pins(r,app,rows,tree=None,compare=None):
+    """Share one scan and one byte check inside a single inventory pass.
+
+    Explicit and registered files do not expand the active case's catalog.
+    No names or digests are retained for the closing pass.
+    """
+    scan = _scan(r)
+    selection = scope(r,app,scan=scan)
+    wanted = _pinned(r,app,scan,rows,tree,compare) if rows or tree or compare else set()
     documents,trees = selection["documents"],selection["trees"]
     empty = r.sha(b"")
-    hashes = r.verified_digests(documents)
-    selection.update(documents={k:v for k,v in hashes.items() if v!=empty},trees=r.verified_digests(trees))
-    return selection
+    hashes = r.verified_digests(documents | trees | wanted)
+    selection.update(documents={k:v for k,v in hashes.items() if k in documents and v!=empty},
+                     trees={k:v for k,v in hashes.items() if k in trees})
+    return selection,_select(hashes,wanted,tree)
 
 
 def restrict(r,app,scan,group,existing,*,ranking=False,tree=None,registered_only=False):

@@ -150,6 +150,7 @@
 !/tools/catalog_refresh.py
 !/tools/test_catalog_refresh.py
 !/tools/link_origins.py
+!/tools/link_session.py
 !/tools/link_media.py
 !/tools/link_repair.py
 !/tools/link_archive.py

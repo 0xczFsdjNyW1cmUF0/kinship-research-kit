@@ -235,9 +235,14 @@ def workspace(root, scan=None):
             previous = scan["directories"].setdefault(base, current)
             if not os.path.samestat(previous, current) or not stat.S_ISDIR(current.st_mode):
                 raise ValueError("directory replaced during scan")
-            scan["files"].update((base/name).relative_to(root).as_posix() for name in files)
+            # os.walk supplies one component at a time. Compute the common
+            # relative prefix once, retaining the exact on-disk spellings.
+            prefix = "" if base == root else base.relative_to(root).as_posix()+"/"
+            scan["files"].update(prefix+name for name in files)
             if base != root/".research-store":
                 scan.setdefault("names", {})[base] = set(dirs + files)
+        reserved = managed.get(base, ())
+        top = expected if base == root else None
         for name in (*dirs,*files):
             if windows:
                 windows["check_key"](name)
@@ -251,7 +256,7 @@ def workspace(root, scan=None):
                     scan["files"].discard(key)
                     if name in dirs:
                         dirs.remove(name)
-            _check_name(name, managed.get(base, ()), expected if base == root else None)
+            _check_name(name, reserved, top)
         for name in tuple(dirs):
             child=base/name
             if scan is not None:

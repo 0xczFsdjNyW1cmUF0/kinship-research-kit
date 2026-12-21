@@ -30,6 +30,7 @@ tools/link_sources.py
 tools/link_review.py
 tools/biography.py
 tools/link_origins.py
+tools/link_session.py
 tools/link_media.py
 tools/link_repair.py
 tools/link_archive.py

@@ -19,6 +19,23 @@ class LocalFirst(unittest.TestCase):
         if not rc:
             return json.loads(raw)
 
+    def test_prefer_cited_match_preserve_fallback(self):
+        from pathlib import Path
+        import runpy
+        from types import SimpleNamespace
+        tools = Path(__file__).parent
+        select = runpy.run_path(str(tools/"local_first.py"))["select_claim"]
+        evidence = SimpleNamespace(**runpy.run_path(str(tools/"evidence.py")))
+        claims = {"C1":{"fields":{"artifact_ids":"A1"}},
+                  "C2":{"fields":{"artifact_ids":"A2"}}}
+        sources = {"A1":{"fields":{}},"A2":{"fields":{"archival_reference":"Book 1 p25"}}}
+        snapshot = SimpleNamespace(rows={"claims":claims,"artifacts":sources})
+        def lookup(aid):
+            return {"hash_state":"match"}
+        self.assertEqual(select(snapshot,evidence,lookup),"C2")
+        sources["A2"]["fields"]["archival_reference"] = " "
+        self.assertEqual(select(snapshot,evidence,lookup),"C1")
+
     def test_links_and_limits(self):
         self.write(self.card)
         result = self.lookup("--claim","C1","--limit","1")
@@ -70,6 +87,15 @@ class LocalFirst(unittest.TestCase):
         self.assertEqual(result["next_step"],"verify_artifact_hash")
         self.assertEqual(result["unconfirmed_searches"][0]["shared_artifacts"],["A1"])
         self.assertEqual(result["unconfirmed_searches"][0]["people"],[])
+        checked = self.lookup("--claim","C1","--registered",profile=True)
+        pins = checked["registered"]
+        self.assertEqual((pins["primary_verified"],pins["primary_changed"],pins["primary_unavailable"]),(1,1,1))
+        self.assertEqual(checked["support"][0]["registered"]["primary"],"unavailable")
+        self.assertNotIn("file",checked["support"][0]["registered"])
+        self.assertEqual(checked["support"][1]["registered"]["primary"],"verified")
+        self.assertEqual(checked["against"][0]["registered"]["primary"],"changed")
+        self.assertIn("registered_changed",checked["gaps"])
+        self.assertFalse(checked["kinship_verified"])
         path.write_bytes(b"changed")
         self.lookup("--claim","C1",rc=1)
 
