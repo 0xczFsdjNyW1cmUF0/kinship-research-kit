@@ -24,7 +24,7 @@ class Identity(unittest.TestCase):
         self.build()
 
     def build(self):
-        self.catalog.write_text(self.cli("catalog","build","tree.ged",digest(self.tree),"--json"))
+        self.catalog.write_text(self.cli("catalog","build","tree.ged",digest(self.tree),"--json"),newline="")
         self.args = (self.catalog,digest(self.catalog))
 
     def identity(self,action,*args,rc=0,profile=False,data=""):
@@ -114,7 +114,7 @@ class Identity(unittest.TestCase):
         self.decide(self.identity("queue")["head"])
         other = self.work/"other.ged"
         other.write_bytes(self.tree.read_bytes())
-        self.catalog.write_text(self.cli("catalog","build","other.ged",digest(other),"--json"))
+        self.catalog.write_text(self.cli("catalog","build","other.ged",digest(other),"--json"),newline="")
         self.args = (self.catalog,digest(self.catalog))
         queue = self.identity("queue")
         self.assertEqual(queue["states"],[])
@@ -221,7 +221,7 @@ class Identity(unittest.TestCase):
         rejected = self.decide(self.identity("queue")["head"],"reject",pid="P2")
         self.decide(rejected["head"])
         export = self.home/"Перенос решений.json"
-        export.write_text(self.cli("identity","export",*self.args,"--json",profile=True))
+        export.write_text(self.cli("identity","export",*self.args,"--json",profile=True),newline="")
         transfer = (export,digest(export))
         history = json.loads(export.read_bytes())
         self.assertEqual(len(history["events"]),2)
@@ -229,7 +229,7 @@ class Identity(unittest.TestCase):
         self.copy(upgrade=False)
         self.tree = self.work/"restored.ged"
         self.tree.write_bytes(original)
-        self.catalog.write_text(self.cli("catalog","build",self.tree.name,digest(self.tree),"--json"))
+        self.catalog.write_text(self.cli("catalog","build",self.tree.name,digest(self.tree),"--json"),newline="")
         self.args = (self.catalog,digest(self.catalog))
         first = self.identity("review",*transfer,"--limit","1")
         self.assertEqual(first["next_offset"],1)
@@ -242,7 +242,7 @@ class Identity(unittest.TestCase):
         self.assertFalse((self.work/"identity-v1").exists())
         self.tree.write_bytes(original.replace(b"NAME One",b"NAME Changed"))
         self.identity("review",*transfer,rc=1)
-        self.catalog.write_text(self.cli("catalog","build",self.tree.name,digest(self.tree),"--json"))
+        self.catalog.write_text(self.cli("catalog","build",self.tree.name,digest(self.tree),"--json"),newline="")
         self.args = (self.catalog,digest(self.catalog))
         changed = self.identity("review",*transfer)
         self.assertTrue(all(x["status"]=="stale" for x in changed["pairs"]))
@@ -264,7 +264,7 @@ class Identity(unittest.TestCase):
         self.tree.write_bytes(original.replace(b"NAME One",b"NAME Changed"))
         self.build()
         bundle = self.home/"history.json"
-        bundle.write_text(self.cli("identity","export",*self.args,"--json"))
+        bundle.write_text(self.cli("identity","export",*self.args,"--json"),newline="")
         self.tree.write_bytes(original)
         self.build()
         checked = self.identity("review",bundle,digest(bundle))

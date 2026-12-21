@@ -20,6 +20,8 @@ TABLES = {
 
 class Exchange(unittest.TestCase):
     def setUp(self):
+        from test_platforms import isolate_skill_home
+        isolate_skill_home(self)
         self.addCleanup(os.umask, os.umask(0o077))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

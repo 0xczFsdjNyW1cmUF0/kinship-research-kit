@@ -74,6 +74,8 @@ class PrintOCR(unittest.TestCase):
 @unittest.skipUnless(os.environ.get("KRK_TEST_TESSERACT") == "1", "native Tesseract tests disabled")
 class NativeTesseract(unittest.TestCase):
     def setUp(self):
+        from test_platforms import isolate_skill_home
+        isolate_skill_home(self)
         self.assertIn(sys.platform, ("linux", "win32"))
         self.addCleanup(os.umask, os.umask(0o077))
         tmp = tempfile.TemporaryDirectory()

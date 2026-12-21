@@ -12,6 +12,14 @@ import unittest
 CODE = Path(__file__).resolve().parents[1]
 
 
+def isolate_skill_home(test):
+    """Keep automatic skill discovery inside a disposable user profile."""
+    from unittest.mock import patch
+    home = str(Path(test.enterContext(tempfile.TemporaryDirectory())).resolve())
+    test.enterContext(patch.dict(os.environ, HOME=home, USERPROFILE=home))
+    os.environ.pop("KRK_SKILL_ROOT", None)
+
+
 def grant_read_attributes(item):
     import win32security as security
     # Add only FILE_READ_ATTRIBUTES to the disposable test object.
@@ -53,6 +61,25 @@ def load_tests(loader, tests, pattern):
 
 
 class Platforms(unittest.TestCase):
+    setUp = isolate_skill_home
+
+    def test_isolated_skill_home(self):
+        from unittest.mock import patch
+        outer = dict(HOME="outside", USERPROFILE="outside", KRK_SKILL_ROOT="outside")
+        with patch.dict(os.environ, outer):
+            case = unittest.TestCase()
+            try:
+                isolate_skill_home(case)
+                self.assertNotIn("KRK_SKILL_ROOT", os.environ)
+                self.assertEqual(os.environ["HOME"], os.environ["USERPROFILE"])
+                home = Path.home()
+                self.assertTrue(home.is_absolute() and home.is_dir())
+                self.assertFalse(any(home.iterdir()))
+            finally:
+                case.doCleanups()
+            self.assertFalse(home.exists())
+            self.assertEqual({k: os.environ.get(k) for k in outer}, outer)
+
     def test_windows_suite_contract(self):
         # The signed Windows runner rejects any skipped platform tests.
         # Inspect the selection without executing Windows calls on POSIX.
@@ -180,6 +207,7 @@ class Platforms(unittest.TestCase):
 
 class Recovery(unittest.TestCase):
     def setUp(self):
+        isolate_skill_home(self)
         self.addCleanup(os.umask, os.umask(0o077))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -280,6 +308,8 @@ class Recovery(unittest.TestCase):
 
 
 class Versions(unittest.TestCase):
+    setUp = isolate_skill_home
+
     def versions(self,*args,ok=True):
         proc = subprocess.run([sys.executable,"-IB","-X","utf8",CODE/"toolkit.py",
                                "versions","--offline","--json",*args],
