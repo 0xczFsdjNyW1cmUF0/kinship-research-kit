@@ -6,7 +6,12 @@
 
 Use Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research). The skill guides the investigation and already provides CSV registers, SQLite views and evidence checks. Kit connects them to your local files, GEDCOM citations and search history. Your agent can bring back the relevant page, flag a doubtful reading and leave previously reviewed pages out of the next assignment.
 
-**72% fewer response tokens** when locating 947 matches across 100 IDs. **7.2× faster** when the agent submitted those IDs in four batches instead of asking one by one in the same kind of session. [See the measurements and trade-offs](#results-on-real-data).
+Two ways to save time and context on 100 known IDs, with the same 947 matches.
+
+- **72% fewer response tokens** when the agent requests line locations without excerpts. It can read the original lines on demand.
+- **7.2× faster and 55% fewer tokens** when it sends those location requests in four batches of 25 instead of one ID at a time.
+
+[See the measurements and trade-offs](#results-on-real-data).
 
 > **Ask your agent**
 >

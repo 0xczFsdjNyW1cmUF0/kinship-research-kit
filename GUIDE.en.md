@@ -14,6 +14,8 @@ After [environment checks](AGENT-SETUP.md), append these commands to `python3 -I
 
 ## Checks before migration
 
+When opening incoming root registers, check `tree_review` even if the transfer preview succeeds. A positive `outside_scope` counts eligible GEDCOM filenames behind another case boundary. Kit leaves their contents and identity unverified. If a reviewed working tree belongs to this project, preview the same destination again with `--group registers --registered --tree RELATIVE_PATH`. Inspect the new selection and digest before applying. You can proceed without a tree if that is the intended scope. Keep every original in either case.
+
 Read `skill_contract` in `doctor --self-test`. Kit uses 1.81.0 as the reference for unfamiliar versions. A verified 1.80.0 installation needs no upgrade. When `update_required=true`, obtain consent, check a separate installation with `project compat --candidate PATH --json`, run required skill migrations on a case copy, verify registers and rebuild SQLite. Select it with `KRK_SKILL_ROOT` and recheck. If a newer release is incompatible, keep using the skill alone or consider a separate temporary 1.81.0 installation with explicit consent, a backup and a lossless round trip. `project compat --json --issue-out FILE` prepares a private draft. Publication requires permission.
 
 `project helpers --json` selects optional skills for GEDCOM, PDFs, workbooks and documents in the case. Use `--group` to select a case. The agent checks host availability with `--available`, explains the purpose and permissions of missing skills, verifies the source and installs through the host only with consent. Recheck availability afterwards. Declining does not block migration.
@@ -761,6 +763,8 @@ Save a private inventory with `onboard --group registers --registered --tree PAT
 Use `project relink --investigate --registered --tree PATH SHA256 --json` to examine a current copy. A match can originate from a literal mention, a person record or a related claim. Check the name basis, role, place, year, exact date and event line. A citation-only or REFN-only lead needs independent identity review. Kit never promotes a candidate to a documented relationship.
 
 ### Check several register groups
+
+The receipt binds the reviewed skill contract, including its version. After a skill update, `skill_contract_changed` means the pinned receipt matches the other checks but remains unverified. Run `project compat --json` on the original reviewed installation and select it with `KRK_SKILL_ROOT` to verify the receipt. Keep the current installation intact. If the original is unavailable, preserve the receipt and review the groups in a new destination.
 
 Preview `sync-registers --all --into NEW --json`. Review each directory, file hash, count and mode. Reserved folders are excluded by default. On an authorized private copy, repeat `--include-group DIRECTORY` only for specific reviewed CSV groups under `before` or `skills`. Use the same selectors on all three calls. Apply with `--apply PLAN_SHA256` and independently check the created groups with `--verify RECEIPT_SHA256`. Keep the receipt digest outside the destination. Verification binds the newly created folders and initial state. Check it before editing.
 

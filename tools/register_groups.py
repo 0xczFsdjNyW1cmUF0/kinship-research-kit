@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import tempfile
 
@@ -180,11 +181,32 @@ def seal(r, app, parent, plan, *, published):
     return encode(dict(schema=1,plan=plan,container=identity(parent),created=bindings))
 
 
+class SkillContractChanged(ValueError):
+    """A pinned earlier receipt differs solely in the reviewed skill contract."""
+
+
+def only_skill_changed(stored,expected):
+    """Explain a refused receipt without accepting or updating any of its pins."""
+    try:
+        old = json.loads(stored)["plan"]["skill_sha256"]
+    except (ValueError,TypeError,KeyError,RecursionError):
+        return False
+    if not isinstance(old,str) or not re.fullmatch("[0-9a-f]{64}",old):
+        return False
+    current = json.loads(expected)
+    if current["plan"]["skill_sha256"]==old:
+        return False
+    current["plan"]["skill_sha256"] = old
+    return encode(current)==stored
+
+
 def verify_groups(r, app, parent, plan, pin):
     expected = seal(r, app, parent, plan, published=True)
-    require(r.sha(expected)==pin and
-            r.boundary["read_private"](parent / RECEIPT, limit=len(expected))==expected,
-            "receipt or isolated register group changed")
+    stored = r.boundary["read_private"](parent / RECEIPT, limit=len(expected))
+    require(r.sha(stored)==pin,"receipt or isolated register group changed")
+    if expected!=stored and only_skill_changed(stored,expected):
+        raise SkillContractChanged("register receipt requires the original skill contract")
+    require(expected==stored,"receipt or isolated register group changed")
 
 
 def main(a, r, app, recheck):
@@ -224,7 +246,16 @@ def main(a, r, app, recheck):
             r.case_format["publish"](stage, target)
         report["written"] = True
     if a.apply is not None or a.verify is not None:
-        verify_groups(r, app, target, plan, receipt_pin)
+        try:
+            verify_groups(r, app, target, plan, receipt_pin)
+        except SkillContractChanged:
+            if a.verify is None:
+                raise
+            guard()
+            print(json.dumps(dict(schema=1,ready=False,registers_verified=False,written=False,
+                error="skill_contract_changed",next_action="verify_with_original_skill_contract",
+                network_authorized=False,kinship_verified=False),sort_keys=True))
+            return 1
         guard()
         report.update(registers_verified=True, receipt_sha256=receipt_pin, ready=not manual,
                       next_action="review_inert_groups" if manual else "select_one_case")

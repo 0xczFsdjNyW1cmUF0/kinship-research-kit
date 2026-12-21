@@ -293,11 +293,33 @@ def rank(r,app,groups,scan,existing,selected=None):
     return result
 
 
+def outside_trees(r,app,scan,included):
+    """Count eligible filenames across case boundaries. Do not read or name those files."""
+    move = app.load("onboard_move",r.ROOT)
+    roots = {move.root_of(group) for group in app.load("register_sync",r.ROOT).groups_from_scan(r,scan)
+             if group!="registers"}
+    if not roots or Path(".") in roots:
+        return 0
+    allowed = document_filter(r,app,app.load("local_index",r.ROOT),move)
+    total = 0
+    for key in scan["files"]:
+        if not key.lower().endswith(".ged") or key in included or not allowed(key,tree=True):
+            continue
+        if not any(parent in roots for parent in Path(key).parents):
+            continue
+        try:
+            r.events["text"](key,r.UNSAFE_CARD)
+        except ValueError:
+            continue
+        total += 1
+    return total
+
+
 def brief(report,local):
     """Allowlist operational totals. Never echo input strings or paths."""
     result = {k:report[k] for k in ("schema","ready","local_ready","cards_v2","revision","next_action",
               "network_authorized","coverage_complete","kinship_verified","selection_reason","plan_sha256",
-              "source_has_store","catalog_documents","catalog_records","catalog_trees") if k in report}
+              "source_has_store","catalog_documents","catalog_records","catalog_trees","tree_review") if k in report}
     if "candidates" not in report:
         return result
     candidates = report["candidates"]
@@ -408,6 +430,13 @@ def main(args,r,app,recheck,policy_sha256=None):
         report["tree_options"] = [["start","--json","--group",group,"--tree",key]+
                                   (["--registered"] if a.registered else [])
                                   for key in sorted(trees) if trees[key]["valid"]]
+    if not existing and group=="registers" and not a.tree and not preview.get("selected_tree"):
+        outside = outside_trees(r,app,scan,preview.get("isolation",{}).get("additional_pins",{}))
+        if outside:
+            preview["tree_selection_pending"] = True
+            report["tree_review"] = dict(outside_scope=outside,contents_checked=False,selected=False,
+                next_action="review_excluded_tree" if a.apply else "review_tree_before_transfer",
+                preview_options=["--group","registers","--registered","--tree","REVIEWED_RELATIVE_PATH"])
     report.update(preview=preview)
     if not preview["ready_to_migrate"] and "overlap" not in preview:
         return finish(preview["next_action"],["onboard","--json"],code or 2)

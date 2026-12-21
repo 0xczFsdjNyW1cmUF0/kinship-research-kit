@@ -109,6 +109,28 @@ class Intake(unittest.TestCase):
         self.assertFalse(result["ready"])
         self.assertFalse((self.w/"krk-draft.ged").exists())
 
+    def test_isolated_tree_notice_is_private(self):
+        project = self.home/"mixed"
+        project.mkdir()
+        self.src.rename(project/"registers")
+        self.src = project
+        nested = project/"another"
+        shutil.copytree(project/"registers",nested/"registers")
+        (nested/"unreviewed.ged").write_bytes(b"not yet reviewed")
+        (nested/"originals").mkdir()
+        (nested/"originals"/"excluded.ged").write_bytes(b"excluded")
+        args = ("--group","registers","--registered")
+        full = self.start(*args)
+        small = self.start(*args,"--brief")
+        self.assertTrue(small["tree_selection_pending"])
+        self.assertEqual(full["tree_review"],small["tree_review"])
+        self.assertEqual(small["tree_review"]["outside_scope"],1)
+        self.assertFalse(small["tree_review"]["contents_checked"])
+        self.assertFalse(small["tree_review"]["selected"])
+        self.assertNotIn("unreviewed.ged",json.dumps(full))
+        self.assertNotIn("another",json.dumps(small))
+        self.assertFalse(self.w.exists())
+
     def test_brief_keeps_operational_counts(self):
         (self.src/"private-name.txt").write_bytes(b"private-text")
         plan = self.start("--brief")

@@ -15,6 +15,18 @@ class RegisterSync(unittest.TestCase):
     def sync(self, *args, **kwargs):
         return json.loads(self.cli("sync-registers", "--json", *args, **kwargs))
 
+    def test_receipt_must_differ_only_in_skill(self):
+        import runpy
+        api = runpy.run_path(str(test_case.CODE/"tools/register_groups.py"))
+        changed,encode = api["only_skill_changed"],api["encode"]
+        def receipt(skill="a"*64,folder=1):
+            return encode(dict(schema=1,created={"folder":folder},plan={"skill_sha256":skill}))
+        current = receipt()
+        self.assertTrue(changed(receipt("b"*64),current))
+        for data in (current,receipt("b"*64,2),receipt("wrong"),receipt(None),
+                     b"{}",b"truncated",receipt("b"*64)+b"\n"):
+            self.assertFalse(changed(data,current))
+
     def test_select_one(self):
         second = self.src/"Второе дело"/"registers"
         second.mkdir(parents=True)
