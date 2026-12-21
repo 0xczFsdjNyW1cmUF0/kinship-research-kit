@@ -339,10 +339,16 @@ def local_terms(context, people):
     return {n for n in names if 2<=len(n)<=4},{t for t in labels if len(t)>=4}
 
 
-def text_observations(text, vocabulary, parser, plain, unsafe, counts):
+def text_observations(text, vocabulary, parser, plain, unsafe, counts, withheld):
     """Each result points to a single local passage. Never make a GEDCOM assertion."""
     names, labels = vocabulary
+    spans_to_skip = iter(withheld)
+    span = next(spans_to_skip,None)
     for n,line in enumerate(io.StringIO(text,newline=None),1):
+        while span and n>span[1]:
+            span = next(spans_to_skip,None)
+        if span and n>=span[0]:
+            continue
         if not DATE.search(line):
             continue
         if len(line)>4096:
@@ -472,9 +478,19 @@ def intake(r, app, registers, routing):
         seen.add(row["sha256"])
         counts["texts_checked"] += 1
         def mentions():
-            if status=="ok":
-                yield from parser.extract(text,"."+suffix)
-            passages = text_observations(text,vocabulary,parser,plain,r.UNSAFE_CARD,counts)
+            # A correction can follow several fields. Preserve the entire rejected
+            # range so the passage scan cannot resurrect the first line alone.
+            withheld = []
+            for record in parser.extract(text,"."+suffix):
+                if record.get("withheld"):
+                    start,end = record["line"],record["end_line"]
+                    if withheld and start<=withheld[-1][1]+1:
+                        withheld[-1] = (withheld[-1][0],max(withheld[-1][1],end))
+                    else:
+                        withheld.append((start,end))
+                if status=="ok" or record.get("withheld"):
+                    yield record
+            passages = text_observations(text,vocabulary,parser,plain,r.UNSAFE_CARD,counts,withheld)
             yield from parser.contextual(passages,text)
         captured = set()
         for mention in mentions():
