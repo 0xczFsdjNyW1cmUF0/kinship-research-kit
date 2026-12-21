@@ -52,7 +52,7 @@ A focused CSV lookup was faster. Kit also verifies the store and reports gaps an
 <summary>What the other checks on this copy showed</summary>
 
 - Two independent agents found 11 supporting references and no opposing ones. One of the 11 had a matching file but an incomplete set. Commands took about 1.7 s with the skill and about 23 s with Kit including startup checks. This was one pair of runs. Neither used the network.
-- Ten birth events took 8.78 s in separate Kit calls and 0.96 s in one batch. The detailed reports matched. A compact review took 1.14 s and returned 1,254 tokens with counts, gaps and next steps.
+- Ten birth events took **11.16 s separately or 1.12 s in one batch**. Both modes rechecked the evidence before returning identical detailed reports. A compact batch took 1.15 s and returned 1,254 tokens with counts, gaps and next steps. Medians of three runs while other tests were running.
 - Of 46,792 files, the five-ID search covered 572 current and 1,708 archived text files. All 52 hits across 49 distinct lines were checked against the source text. Medians of three trials on an Intel Mac.
 - A Python scan including the ZIP returned full lines in 0.84 s and 12,172 tokens, excerpts in 0.84 s and 3,518 tokens. Kit with store verification returned full lines in 4.90 s and 13,509 tokens, excerpts in 4.73 s and 3,861 tokens. Direct filtering was faster.
 - Five follow-up questions in one Kit session with one full line requested for each took 8.82 s and 5,909 response tokens. Reviewing original documents remains essential.
@@ -80,13 +80,13 @@ The first three measurements are tokens. The rest time one batch and five querie
 
 | Files | Full text | Lines | Kit | Files, ms | Kit, ms | 5 scans, ms | Session, ms |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 266 | 480 | 1466 | 594 |
-| 10000 | 5071 | 717 | 889 | 764 | 1226 | 3728 | 1334 |
-| 50000 | 5071 | 717 | 889 | 3254 | 4381 | 16127 | 5117 |
+| 1000 | 4951 | 711 | 877 | 237 | 446 | 1177 | 494 |
+| 10000 | 5071 | 717 | 889 | 764 | 1190 | 3779 | 1405 |
+| 50000 | 5071 | 717 | 889 | 3387 | 4442 | 16442 | 5188 |
 
 <!-- KRK benchmark 0.1.0-rc.1 -->
 
-On 50,000 files, five questions in one Kit session took 5.12 s versus 16.13 s for five direct scans. Two runs per mode on one Intel Mac. A single scan, a batch and a session answer different needs. [Benchmark report](examples/benchmark.json).
+On 50,000 files, five questions in one Kit session took 5.19 s versus 16.44 s for five direct scans. Two runs per mode on one Intel Mac. A single scan, a batch and a session answer different needs. [Benchmark report](examples/benchmark.json).
 
 </details>
 
