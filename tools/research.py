@@ -532,8 +532,16 @@ def verify_snapshot(db,live):
     return files,retired
 
 
-def verify_documents(db,retired,live=True):
+def verify_documents(db,retired,live=True,*,pending_artifacts=None):
     files=dict(db.execute("select v.path,digest from current c join versions v using(id) where kind='markdown'"))
+    if pending_artifacts is not None:
+        # A reviewed journal may span a file exchange and SQLite commit.
+        # Require both exact digests. Never ignore the register or other drift.
+        old,new=pending_artifacts
+        key="registers/artifact-register.csv"
+        if files.get(key)!=old or key in retired or not re.fullmatch("[0-9a-f]{64}",new):
+            raise ValueError("unexpected repair predecessor")
+        files[key]=new
     if live:
         drift=[]
         archived = ({row[0] for row in db.execute("select path from archived_paths")}
@@ -576,6 +584,15 @@ def init():
     stage.rename(DB)
 
 
+def check_pending_repair(db):
+    """Keep the original revision available after an interrupted file exchange."""
+    from types import SimpleNamespace
+    if any(ARCH.glob("repair-*")):
+        interrupted = runpy.run_path(str(Path(__file__).with_name("link_repair.py")))["interrupted"]
+        if interrupted(SimpleNamespace(**globals()), db):
+            raise ValueError("resume or roll back the interrupted register repair first")
+
+
 def ingest(db, author, expected, approved=None, *, preview=False, confirm_loss=None):
     check_author(author)
     if not approved or len({p for p,h in approved}) != len(approved):
@@ -592,6 +609,7 @@ def ingest(db, author, expected, approved=None, *, preview=False, confirm_loss=N
         else:
             db.execute('begin immediate')
             retired = validate_state(db, writing=True)
+            check_pending_repair(db)
         if revision(db) != expected:
             raise ValueError('revision conflict')
         check_document_paths(db, (k for k,_ in approved))
@@ -701,6 +719,7 @@ def write_cards(db, author, cards, expected=None, recheck=None, *, dispatch=Fals
     with db:
         db.execute("begin immediate")
         retired = validate_state(db, writing=True, history=history)
+        check_pending_repair(db)
         base = revision(db)
         if batch and base != expected:
             raise ValueError("revision_conflict")

@@ -30,6 +30,7 @@ tools/link_sources.py
 tools/link_review.py
 tools/link_origins.py
 tools/link_media.py
+tools/link_repair.py
 tools/helper_skills.py
 tools/relink.py
 tools/test_relink.py

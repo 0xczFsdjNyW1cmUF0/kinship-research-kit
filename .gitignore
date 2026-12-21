@@ -149,3 +149,4 @@
 !/tools/test_catalog_refresh.py
 !/tools/link_origins.py
 !/tools/link_media.py
+!/tools/link_repair.py

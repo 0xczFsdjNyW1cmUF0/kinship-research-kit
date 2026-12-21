@@ -91,6 +91,8 @@ def main(args, r, app, recheck, policy_sha256=None):
                     e["path"] not in {"registers/"+n for n in fmt["TABLES"]}
                     for e in drift["entries"]):
                 return finish("review_store_drift")
+            if app.load("link_repair", root).interrupted(r, db):
+                return finish("resume_or_rollback_with_saved_repair_pin")
             approved = [(e["path"], e["sha256"]) for e in drift["entries"]]
             report["approved_sha256"] = dict(approved)
             db.rollback()

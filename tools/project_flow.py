@@ -11,7 +11,7 @@ from pathlib import Path
 
 def main(command,args,r,app,recheck):
     parser = argparse.ArgumentParser(prog=command,allow_abbrev=False)
-    actions = ("open","close","link","relink","compat","resume","recover","helpers") if command=="project" else ("prepare","record")
+    actions = ("open","close","link","relink","repair","compat","resume","recover","helpers") if command=="project" else ("prepare","record")
     parser.add_argument("action",choices=actions)
     parser.add_argument("args",nargs=argparse.REMAINDER)
     a = parser.parse_args(args)
@@ -19,8 +19,8 @@ def main(command,args,r,app,recheck):
         return app.load("helper_skills",r.ROOT).main(a.args,r,app,recheck)
     if a.action=="recover":
         return app.load("migration_recovery",r.ROOT).main(a.args,r,app,recheck)
-    if a.action in ("link","relink","compat"):
-        module = {"link":"agent_link","relink":"relink","compat":"skill_changes"}[a.action]
+    if a.action in ("link","relink","repair","compat"):
+        module = {"link":"agent_link","relink":"relink","repair":"link_repair","compat":"skill_changes"}[a.action]
         return app.load(module,r.ROOT).main(a.args,r,app,recheck)
     return lifecycle(a.action,a.args,r,app,recheck)
 
@@ -381,10 +381,12 @@ def lifecycle(action,args,r,app,recheck):
         scoped.recheck = stable
         _,result = capture(app.load("catalog",r.ROOT).main,["refresh",old,pin,new,"--json"],r,scoped)
         report["catalog"] = result
-    links = app.load("relink",r.ROOT).inspect(r,app)
+    links = app.load("relink",r.ROOT).inspect(r,app,registered=True)
     stable()
     counts = links["counts"]
     report["links"] = counts
+    report["byte_coverage"] = links["byte_coverage"]
+    report["review_shared_sources"] = links["review_shared_sources"]
     report["migration_receipt_present"] = os.path.lexists(r.ROOT/".krk-migration.json")
     report.update(snapshot_status="verified" if report.get("snapshot_verified") else "not_selected",
                   catalog_refreshed=bool(a.catalog),
@@ -392,14 +394,19 @@ def lifecycle(action,args,r,app,recheck):
                   close_argv=["project","close","--json"])
     if pending:
         return finish("reconcile_export",2)
-    if counts["artifacts"]>counts["exact"]:
+    changed = any(counts[key] for key in ("registered_missing","registered_changed","components_missing",
+                                         "components_conflicting","malformed_component_sets"))
+    if changed or counts["artifacts"]>counts["exact"] or links["review_shared_sources"]:
         report["recovery_argv"] = ["project","relink","--recover","--json"]
         report["review_argv"] = ["project","relink","--investigate","--brief","--json"]
+        report["repair_preview_argv"] = ["project","repair","--request","FILE","SHA256","--json"]
+    if changed:
+        return finish("review_changed_material_pins",2)
     if counts["conflict"] or counts["invalid_digest"]:
         return finish("review_link_conflicts",2)
     if not report["index_verified"]:
         return finish("refresh_index",0)
-    if any(counts[key] for key in ("ambiguous","hints_only","unresolved","relocated","by_hash")):
+    if links["review_shared_sources"] or any(counts[key] for key in ("ambiguous","hints_only","unresolved","relocated","by_hash")):
         return finish("review_document_links",0)
     report["ready"] = True
     return finish("prepare_research",0)

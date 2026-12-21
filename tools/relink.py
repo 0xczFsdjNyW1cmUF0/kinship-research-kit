@@ -227,6 +227,9 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
             hashes = dict(catalog["documents"])
             catalog = dict(catalog,documents=hashes)
             records = list(r.boundary["register_records"]("artifacts",files["artifact-register.csv"]))
+            repair = app.load("link_repair",r.ROOT)
+            shared = repair.shared(records)
+            suspects = {aid for group in shared if group["review_source"] for aid in group["artifact_ids"]}
             pins = list(records) if registered else []
             explicit = list(compare or [])+list(origins)+list(prints)
             def pinned():
@@ -257,7 +260,8 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                 components = app.load("intake",r.ROOT).components
                 coverage = defaultdict(int)
                 unresolved_kinds = defaultdict(int)
-                counts.update(registered_bytes_verified=0,component_sets=0,complete_component_sets=0,
+                counts.update(registered_bytes_verified=0,registered_missing=0,registered_changed=0,
+                              component_sets=0,complete_component_sets=0,
                               components=0,components_verified=0,components_missing=0,components_conflicting=0,malformed_component_sets=0)
             rows = []
             queue = []
@@ -270,6 +274,11 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                 state,item = evaluate(row,hashes,index,not investigate and offset<=counts["artifacts"]<offset+limit)
                 ok = False
                 local = row.get("local_path")
+                if registered and local and row.get("sha256","").strip():
+                    if local not in selected or local in retired:
+                        counts["registered_missing"] += 1
+                    elif selected[local] != row["sha256"].strip().lower():
+                        counts["registered_changed"] += 1
                 if (registered and local in selected and local not in retired
                         and re.fullmatch("[0-9a-f]{64}",row.get("sha256","").strip().lower())):
                     ok = selected[local]==row.get("sha256","").strip().lower()
@@ -356,6 +365,7 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
             result = dict(schema=1,revision=r.revision(db),counts=counts,read_only=True,
                           network_authorized=False,kinship_verified=False,coverage_complete=False,
                           next_action="review_candidates")
+            result.update(shared_digest_groups=len(shared),review_shared_sources=len(suspects))
             if registered:
                 result.update(byte_coverage=dict(coverage),without_complete_pins_by_reference=dict(unresolved_kinds))
             if investigate:
@@ -371,6 +381,10 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                     verified = {k:d for k,d in allowed if k not in retired and selected.get(k)==d}
                     printed,ocr_report = media.print_index(r,app,prints)
                     media.enrich(recovery,queue,{**hashes,**verified},printed,db,r,app,held_files,held_digests)
+                    for entry in recovery["items"]:
+                        entry["shared_source_review"] = entry["artifact_id"] in suspects
+                        if entry["shared_source_review"] and not entry["scan_review"] and not entry["digest_conflict"]:
+                            entry["decision"] = "review_shared_source_digest"
                     recovery["page_counts"] = dict(Counter(e["decision"] for e in recovery["items"]))
                     recovery["ocr"] = ocr_report
                     if prints:
@@ -401,6 +415,9 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
             elif limit:
                 end = offset+limit
                 result.update(rows=rows,next_offset=end if end<counts["artifacts"] else None)
+            if limit:
+                page = result.get("recovery",result.get("review",{})).get("items",rows)
+                result["shared_digests"] = repair.public_groups(r,shared,{x["artifact_id"] for x in page})
             if selected!=pinned():
                 raise ValueError("registered material changed during review")
             return result

@@ -302,14 +302,14 @@ def backup_name(digest):
     return ".krk-agents-" + digest + ".bak"
 
 
-def exchange(fd, stage):
+def exchange(fd, stage, name=NAME):
     """Keep the displaced file until its identity and the new contents are checked."""
     symbol = {"darwin": "renameatx_np", "linux": "renameat2"}.get(sys.platform)
     swap = getattr(ctypes.CDLL(None, use_errno=True), symbol, None) if symbol else None
     if not swap:
         raise ValueError("atomic exchange unavailable")
     swap.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
-    if swap(fd, stage.encode(), fd, NAME.encode(), 2):
+    if swap(fd, stage.encode(), fd, name.encode(), 2):
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code))
 
