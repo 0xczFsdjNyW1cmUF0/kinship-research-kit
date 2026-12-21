@@ -18,7 +18,8 @@ def document_filter(r,app,index,move):
     controls = move.CONTROL | {"worklog","checkpoint-details","research-plan"}
     def allowed(key,tree=False,*,registered_tree=False):
         path = Path(key)
-        if (key in r.REGISTERS or path.stem.casefold() in controls or
+        if (key in r.REGISTERS or path.name.casefold() in r.case_format["TABLES"] or
+                path.stem.casefold() in controls or
                 path.name.casefold() in r.boundary["POLICY_NAMES"] or
                 any(p.startswith(".") or (p.casefold() in skip and not (registered_tree and tree and p=="originals")) for p in path.parts)):
             return False
@@ -129,7 +130,7 @@ def catalog(r,app):
     return selection
 
 
-def restrict(r,app,scan,group,existing,*,ranking=False,tree=None):
+def restrict(r,app,scan,group,existing,*,ranking=False,tree=None,registered_only=False):
     """Confine an isolated export to its case, including on receipt recheck."""
     groups = app.load("register_sync",r.ROOT).groups_from_scan(r,scan)
     if scan["issues"] or not r.case_format["REQUIRED"].issubset(groups.get(group,())):
@@ -147,6 +148,29 @@ def restrict(r,app,scan,group,existing,*,ranking=False,tree=None):
     root = base(group)
     foreign = [base(other) for other in groups if other!=group and base(other).is_relative_to(root)]
     only_csv = root in foreign or (existing and root==Path("."))
+    # An older copy of the registers may surround the actual document archive.
+    # Never expand that case. An explicit opt-in can select the exact bytes
+    # referenced by the root register and one separately reviewed working tree.
+    additional = {}
+    if registered_only:
+        if existing or group!="registers" or only_csv:
+            raise ValueError("use --registered with the incoming root registers only")
+        raw = r.read("registers/artifact-register.csv",exact=True)
+        records = list(r.boundary["register_records"]("artifacts",raw))
+        pins = set()
+        for _,row in records:
+            pins.add((row.get("local_path"),row.get("sha256","").strip().lower()))
+            pins.update(components(row) or ())
+        outside = {k for k,h in pins if k in scan["files"] and re.fullmatch("[0-9a-f]{64}",h)
+                   and any(Path(k).is_relative_to(p) for p in foreign)}
+        actual = registered(r,app,records)
+        additional = {k:actual[k] for k in sorted(outside) if k in actual and (k,actual[k]) in pins}
+        if tree and tree in scan["files"] and any(Path(tree).is_relative_to(p) for p in foreign):
+            allowed = document_filter(r,app,app.load("local_index",r.ROOT),app.load("onboard_move",r.ROOT))
+            if not tree.lower().endswith(".ged") or not allowed(tree,tree=True):
+                raise ValueError("select a working GEDCOM")
+            r.events["text"](tree,r.UNSAFE_CARD)
+            additional.update(r.verified_digests([tree]))
     # A nested folder in a live installation can contain a whole older
     # installation. Keep direct materials, standard subfolders and exact
     # artifact locators only. Other trees remain inventoried for review.
@@ -159,9 +183,16 @@ def restrict(r,app,scan,group,existing,*,ranking=False,tree=None):
             locators.update(row.get(k,"") for k in ("local_path","source_url_or_path"))
     trees = {}
     validator = app.load("validate_gedcom",r.ROOT)
+    reserved = (app.load("local_index",r.ROOT).SKIP-{"gedcom-working","originals"}
+                | app.load("onboard_move",r.ROOT).RESERVED)
     def include(key):
         path = Path(key)
+        ancestry = path.parts[:-1] if path.name==".krk-collection.json" else path.parts
+        if any(part.startswith(".") or part.casefold() in reserved for part in ancestry):
+            return False
         if path.parent.as_posix()==group and path.name in groups[group]:
+            return True
+        if key in additional:
             return True
         if only_csv or not path.is_relative_to(root) or any(path.is_relative_to(p) for p in foreign):
             return False
@@ -190,13 +221,17 @@ def restrict(r,app,scan,group,existing,*,ranking=False,tree=None):
     if tree is None and len(valid)==1:
         scan["files"].add(valid[0])
     scan["names"] = {p:n for p,n in scan["names"].items() if ".krk-collection.json" in n and include((p/".krk-collection.json").relative_to(r.ROOT).as_posix())}
-    return dict(source_has_store=existing,registers_only=only_csv,tree_inventory=trees,
-                selected_material_scope="direct_standard_and_referenced" if existing else "case_folder",
-                outside_files=outside-len(scan["files"]),history_transferred=False)
+    scope = dict(source_has_store=existing,registers_only=only_csv,tree_inventory=trees,
+                 selected_material_scope="direct_standard_and_referenced" if existing else "case_folder",
+                 outside_files=outside-len(scan["files"]),history_transferred=False)
+    if registered_only:
+        scope.update(include_registered=True,additional_pins=additional,requested_tree=tree)
+    return scope
 
 
-def rank(r,app,groups,scan,existing):
-    result = app.load("case_choice",r.ROOT).choose(r,groups,scan)
+def rank(r,app,groups,scan,existing,selected=None):
+    boundaries = app.load("register_sync",r.ROOT).groups_from_scan(r,scan)
+    result = app.load("case_choice",r.ROOT).choose(r,groups,scan,selected=selected,boundaries=boundaries)
     winner = result["selected_group"]
     if winner is None:
         return result
@@ -206,7 +241,7 @@ def rank(r,app,groups,scan,existing):
     if len(peers)>1:
         onboard = app.load("onboard",r.ROOT)
         media = app.load("dispatch",r.ROOT).MEDIA
-        skip = app.load("local_index",r.ROOT).SKIP
+        skip = app.load("local_index",r.ROOT).SKIP | app.load("onboard_move",r.ROOT).RESERVED
         controls = r.boundary["POLICY_NAMES"]
         material_sets = []
         for item in peers:
@@ -247,6 +282,8 @@ def brief(report,local):
         result.update(rows=sum(selected["rows"].values()),copies=len(selected["copies"]),
                       references_valid=selected["references_valid"])
     data = report.get("preview",{})
+    if "biography" in data:
+        result["biography"] = data["biography"]
     scope = data.get("isolation",{})
     result.update(plan=data.get("plan"),strategy=data.get("strategy"),outside_files=scope.get("outside_files"),
                   registers_only=scope.get("registers_only"),history_transferred=False,
@@ -277,6 +314,7 @@ def main(args,r,app,recheck,policy_sha256=None):
     parser.add_argument("--brief",action="store_true",help="only operational counts, status and review digests")
     parser.add_argument("--group")
     parser.add_argument("--tree")
+    parser.add_argument("--registered",action="store_true")
     a = parser.parse_args(args)
     if a.apply and not a.into:
         parser.error("--apply requires --into")
@@ -302,7 +340,9 @@ def main(args,r,app,recheck,policy_sha256=None):
     if a.into and app.load("skill_changes",r.ROOT).protected_output(a.into,app):
         return finish("choose_destination_outside_skill")
     scan,existing,groups = app.load("register_sync",r.ROOT).discover(r,app)
-    selection = rank(r,app,groups,scan,existing)
+    if a.group is not None and a.group not in groups:
+        return finish("select_or_repair_case",["start","--json","--group","DIRECTORY"])
+    selection = rank(r,app,groups,scan,existing,a.group)
     group = a.group if a.group is not None else selection["selected_group"]
     report.update(selection,selected_group=group,source_has_store=existing)
     if a.group is not None:
@@ -318,6 +358,10 @@ def main(args,r,app,recheck,policy_sha256=None):
         options += ["--group",group]
     if a.tree:
         options += ["--tree",a.tree]
+    if a.registered:
+        if a.group!="registers":
+            parser.error("--registered requires --group registers")
+        options.append("--registered")
     public_options = options[1:]
     onboard = app.load("onboard",r.ROOT)
     def invoke(extra):
@@ -334,7 +378,8 @@ def main(args,r,app,recheck,policy_sha256=None):
     if trees and not preview["selected_tree"]:
         preview.update(strategy="review_only",tree_selection_pending=True,
                        trees=len(trees),tree_paths=sorted(trees))
-        report["tree_options"] = [["start","--json","--group",group,"--tree",key]
+        report["tree_options"] = [["start","--json","--group",group,"--tree",key]+
+                                  (["--registered"] if a.registered else [])
                                   for key in sorted(trees) if trees[key]["valid"]]
     report.update(preview=preview)
     if not preview["ready_to_migrate"] and "overlap" not in preview:
@@ -351,6 +396,8 @@ def main(args,r,app,recheck,policy_sha256=None):
             argv += ["--group",group]
         if a.tree:
             argv += ["--tree",a.tree]
+        if a.registered:
+            argv.append("--registered")
         return finish("review_then_apply",argv,0)
     if pin!=a.apply:
         return finish("stale_plan")

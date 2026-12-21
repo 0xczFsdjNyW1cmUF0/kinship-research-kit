@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 
-def discover(r, app):
+def discover(r, app, *, include=()):
     root = r.ROOT
     scan = dict(files=set(), issues={}, directories={})
     r.boundary["workspace"](root, scan)
@@ -22,7 +22,15 @@ def discover(r, app):
             raise ValueError("baseline changed")
     elif scan["names"][root] & markers:
         raise ValueError("partial workspace")
-    return scan, existing, groups_from_scan(r,scan)
+    all_groups = groups_from_scan(r,scan)
+    reserved = app.load("onboard_move",root).RESERVED | app.load("local_index",root).SKIP
+    held = {key:reserved.intersection(p.casefold() for p in Path(key).parts) for key in all_groups}
+    if len(include)!=len(set(include)) or any(not held.get(k) or held[k]-{"skills","before"} for k in include):
+        raise ValueError("select an exact eligible archived register group")
+    # Keep every boundary in the scan, including those not eligible for reading.
+    groups = {k:v for k,v in all_groups.items() if not held[k] or k in include}
+    scan["excluded_groups"] = len(all_groups)-len(groups)
+    return scan, existing, groups
 
 
 def groups_from_scan(r,scan):
@@ -43,10 +51,21 @@ def main(args, r, app, recheck, policy_sha256=None):
     parser = argparse.ArgumentParser(prog="sync-registers", allow_abbrev=False)
     parser.add_argument("--json", action="store_true", required=True)
     parser.add_argument("--group")
+    parser.add_argument("--all", action="store_true", help="isolate every register group in one new directory")
+    parser.add_argument("--include-group", action="append", default=[], metavar="DIRECTORY",
+                        help="include one explicitly reviewed register directory under skills/ or before/")
+    parser.add_argument("--verify", metavar="RECEIPT_SHA256")
     parser.add_argument("--into", type=app.checked_path)
     parser.add_argument("--apply")
     parser.add_argument("--author", default="register-sync")
     opt = parser.parse_args(args)
+    if opt.all:
+        if (opt.group is not None or not opt.into or opt.author!="register-sync"
+                or opt.apply is not None and opt.verify is not None):
+            parser.error("use --all --into DIR with at most one of --apply and --verify")
+        return app.load("register_groups",r.ROOT).main(opt,r,app,recheck)
+    if opt.verify is not None or opt.include_group:
+        parser.error("--verify and --include-group require --all")
     report = dict(schema=1, ready=False, written=False, kinship_verified=False, plan_sha256=None)
 
     def finish(action, code=2):

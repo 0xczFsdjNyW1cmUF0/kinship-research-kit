@@ -731,3 +731,34 @@ For a reviewed historical file, append `--origin PATH SHA256` for each selected 
 After confirming printed content and local isolation, add `--print-image PATH SHA256` for up to eight approved PNG or JPEG files. This explicitly permits a local OCR cache update. Reusing an origin report never enables OCR. Compare `print_hints` with the image, including weak lines. OCR and shared words cannot resolve a digest conflict. Route uncertain handwriting to a human.
 
 When a registered SHA-256 matches stored text, `stored_versions` lists matching versions, including the verified initial ZIP. Preview `materials rescue ARTIFACT_ID NEW_DIRECTORY --json`. To find an image in a Kit materials backup, add `--package FOLDER MANIFEST_SHA256` using an independently saved hash. Review the source, size, digest and `shared_digest_rows`, then repeat with `--approve REVIEW_SHA256`. Kit writes one hash-named copy into a new private external directory. Text recovery supports up to 16 MiB. Selective media recovery supports PNG, JPEG, PDF and TIFF from verified packages with each member at most 256 MiB. This does not update a register, restore a database in place or establish which citation is correct.
+
+### Find a person before looking for a file
+
+Ask for a name, place, date and event. Keep family testimony, the user's hypothesis and conflicting readings with their original wording and status. A missing scan never removes a person. Use `lookup --person PID` for counts, then `store person PID --biography --limit 20 --offset 0 --json` for private summaries. Follow `next_offset`. The latter requires an exact register ID. Check `direct_person_link` and `reasons`. A related claim can have several subjects. A search target alone never establishes a mention.
+
+Before a first transfer, use `project open --into NEW --json`. For one incoming root register set with historical folders, add `--group registers --registered` and select the working tree with `--tree PATH`. Review the additional pins. This selects only the exact registered bytes across those boundaries and the specified working tree. An invalid or historical GEDCOM used as an attachment stays out of person matching.
+
+Save a private inventory with `onboard --group registers --registered --tree PATH --save INVENTORY --json`. Omit the selectors for loose files without registers or a tree. Use `onboard --find INVENTORY INVENTORY_SHA256 --person NAME --place PLACE --year YEAR --event BIRT --json` with any subset of the four filters. The inventory hash differs from the migration plan hash. Check `stale_snapshot` and refresh a changed inventory. `--name` still searches filenames. `--event` accepts BIRT, CHR, DEAT, BURI, MARR, DIV, RESI, CENS and OCCU. Read `event_hints` as words in the passage, distinct from a recorded event. Check the original line and the surrounding text, including corrections. Long passages, unsupported formats and truncated results remain visible in the counters.
+
+Use `project relink --investigate --registered --tree PATH SHA256 --json` to examine a current copy. A match can originate from a literal mention, a person record or a related claim. Check the name basis, role, place, year, exact date and event line. A citation-only or REFN-only lead needs independent identity review. Kit never promotes a candidate to a documented relationship.
+
+### Check several register groups
+
+Preview `sync-registers --all --into NEW --json`. Review each directory, file hash, count and mode. Reserved folders are excluded by default. On an authorized private copy, repeat `--include-group DIRECTORY` only for specific reviewed CSV groups under `before` or `skills`. Use the same selectors on all three calls. Apply with `--apply PLAN_SHA256` and independently check the created groups with `--verify RECEIPT_SHA256`. Keep the receipt digest outside the destination. Verification binds the newly created folders and initial state. Check it before editing.
+
+Complete cases and templates have separate stores. Incomplete, nonstandard or inconsistent groups remain byte-identical `.csv.data` files for review. Exit 2 with `registers_verified=true` and `review_groups>0` means these groups still need a decision. This mode transfers registers only. Preserve the full source, history, tree and media separately.
+
+### Recover and repair a reviewed file link
+
+`project open --json` reports `file_review`. A reference without a declared local copy can remain `reference_only`. Review a possible path or digest under `review_local_reference`. A broken pin or conflict requires a separate check. Neither the file hash nor a person match determines the strength of the evidence.
+
+Append `--archive PATH SHA256` to `project relink --recover --json` for up to 16 reviewed ZIPs or closed SQLite snapshots. Use a private external path or a direct child of `.research-archive`. Inspect the skipped and partial counts. For a registered hash use `materials rescue ID NEW --archive PATH SHA256 --json`. When several descriptions share a disputed digest use `--unassigned` to recover one neutral copy. Apply only the reviewed plan with `--approve REVIEW_SHA256`. No source path is executed or extracted as a filename.
+
+For up to eight suspected PNG or JPEG pairs on a Mac with local isolation, add `--visual FIRST SHA256 SECOND SHA256`. Review whole-image and crop matches, extract-to-scan links, archive codes and frames. Explicitly unavailable comparison gives no negative evidence. Show difficult handwriting or spelling to a human. Keep unresolved scan reviews open.
+
+Prepare a private UTF-8 JSON request outside the workspace. Set `schema` to 1, use the current integer `revision`, give the `author` and a list of `changes`. Each change needs `artifact_id`, a case-relative `file`, lowercase `sha256` and `basis`. Use `same_digest` to restore an unchanged hash or `reviewed_source` for a new reviewed pin. A changed digest or disputed source requires `human_correction`, a separate `reviewer`, `reason` and `previous_sha256` (or `none` for an empty hash). Labels alone cannot attest a person's identity.
+
+1. Preview `project repair --request REQUEST REQUEST_SHA256 --json`. Verify every old and new value, then repeat with `--apply PLAN_SHA256` on a supported filesystem.
+2. Keep the operation digest separately. Kit saves the before and after CSV and review in a private journal before a single versioned batch. This backup covers the affected register only. If interrupted use `project repair --resume OPERATION_SHA256 --json`.
+3. Preview `project repair --rollback OPERATION_SHA256 --json` and repeat with `--apply ROLLBACK_PLAN_SHA256`. A changed revision or failed protection blocks the affected operation. Review again after any conflict.
+4. Reopen, audit the case and rebuild the skill SQLite snapshot from the updated CSV. Keep the prior snapshot for rollback.

@@ -22,6 +22,7 @@ def validate(receipt,r,app):
         require(re.fullmatch("[a-f0-9]{64}",receipt[field]))
     require(isinstance(receipt["copied"],list) and receipt["copied"])
     check_key = app.load("windows_fs",r.ROOT).check_key
+    portable_key = app.load("onboard_move",r.ROOT).portable_key
     sources,targets = set(),set()
     for row in receipt["copied"]:
         require(row["verified"] is True and type(row["bytes"]) is int and row["bytes"]>=0
@@ -31,7 +32,12 @@ def validate(receipt,r,app):
                     and "originals" in Path(row["path"]).parts and Path(row["path"]).suffix.casefold()==".ged")
         for key,seen in (("path",sources),("destination",targets)):
             name = row[key]
-            parts = check_key(name)
+            if key=="path" and "portable_source" in row:
+                require(row["kind"] in ("note","document","media") and name!=row["portable_source"]
+                        and portable_key(name,check_key)==row["portable_source"])
+                parts = name.split("/")
+            else:
+                parts = check_key(name)
             require(name.isprintable() and all(not p.startswith(".") for p in parts)
                     and r.canonical(name) not in seen)
             seen.add(r.canonical(name))
@@ -43,6 +49,8 @@ def validate(receipt,r,app):
     for row in receipt["excluded"]+receipt.get("inventory_excluded",[]):
         require(isinstance(row["path"],str) and isinstance(row["reason"],str))
     originals = {row["path"] for row in receipt["copied"] if row["kind"] in {"note","document"}}
+    if receipt.get("archived_tree_metadata") is True:
+        originals.update(row["path"] for row in receipt["copied"] if row["kind"]=="archived_tree")
     processed = set()
     for entry in receipt.get("derived",[]):
         key = entry["path"]
@@ -132,15 +140,23 @@ def check(r,app,receipt_path,digest,destination):
         raise ValueError("invalid migration receipt") from None
     require(onboard.source_id(r)==receipt["source_id"],"wrong migration source")
     require(target.workspace_id()==receipt["destination_id"],"wrong migration destination")
-    options = SimpleNamespace(register_set=receipt.get("selected_set"),group=receipt.get("selected_group"),tree=receipt.get("selected_tree"))
+    scope = receipt.get("isolation",{})
+    options = SimpleNamespace(register_set=receipt.get("selected_set"),group=receipt.get("selected_group"),
+                              tree=scope.get("requested_tree",receipt.get("selected_tree")),
+                              registered=scope.get("include_registered") is True)
     try:
-        fresh = onboard.inventory(r,app,options,isolate=receipt.get("isolated_case") is True)
+        fresh = onboard.inventory(r,app,options,isolate=receipt.get("isolated_case") is True,
+                                  biography="biography" in receipt)
     except ValueError as exc:
         if str(exc) not in {"unknown register group or invalid tree","unknown register set"}:
             raise
         # A selected file may have disappeared. Do not silently adopt a new
         # selection for migration. Only use this inventory to explain the gap.
-        fresh = onboard.inventory(r,app,SimpleNamespace(group=None,tree=None))
+        if receipt.get("isolated_case") is True:
+            options.tree = None
+            fresh = onboard.inventory(r,app,options,isolate=True,biography="biography" in receipt)
+        else:
+            fresh = onboard.inventory(r,app,SimpleNamespace(group=None,tree=None),biography="biography" in receipt)
     manual = set(receipt.get("pending_reasons",[]))
     if receipt.get("selected_set"):
         manual.add("verify_register_provenance")

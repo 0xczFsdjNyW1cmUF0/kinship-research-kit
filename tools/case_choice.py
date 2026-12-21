@@ -63,11 +63,12 @@ def _candidate(r, groups, directory, scan):
     return item
 
 
-def choose(r, groups, scan):
+def choose(r, groups, scan, *, selected=None, boundaries=None):
     """Prefer a complete audited set reaching every maximum. Never infer recency."""
     if scan["issues"]:
         raise ValueError("incomplete scan")
-    candidates = [_candidate(r, groups, key, scan) for key in sorted(groups)]
+    candidates = [_candidate(r, boundaries or groups, key, scan) for key in sorted(groups)
+                  if selected is None or key==selected]
     valid = [item for item in candidates if item["eligible"]]
     result = dict(candidates=candidates, selected_group=None, selection_reason="no_valid_group")
     if not valid:

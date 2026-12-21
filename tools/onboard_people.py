@@ -5,6 +5,11 @@ import io
 import re
 
 ALIASES = {
+    "place": ("место","местность","населенный пункт","населённый пункт","place","place as written","location"),
+    "birth_place": ("место рождения","где родился","birth place","place of birth"),
+    "death_place": ("место смерти","где умер","death place","place of death"),
+    "event_type": ("событие","вид события","тип события","event","event type"),
+    "event_date": ("дата события","дата записи","дата","event date","record date","date"),
     "name": ("фио","ф и о","фамилия имя отчество фио","фамилия имя отчество","полное имя","персона","full name","name"),
     "surname": ("фамилия","surname","last name","family name"),
     "given": ("имя","first name","given name"),
@@ -20,6 +25,7 @@ ALIASES = {
 }
 COLUMNS = {label:key for key,labels in ALIASES.items() for label in labels}
 FIELDS = ("birth","death","father","mother","spouse")
+DETAILS = {"place","birth_place","death_place","event_type","event_date"}
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
 DOUBT = re.compile(r"[?~≈]|\b(?:не|нет|ни|либо|или|возможно|вероятно|ошиб\w*|сомнит\w*|"
                    r"предполож\w*|неизвест\w*|опроверг\w*|исключ\w*|гипотез\w*|"
@@ -84,6 +90,15 @@ def finish(line,person,pairs,uncertain=False,end_line=None):
     years = {}
     rejected = set()
     for key,value in pairs:
+        if key in DETAILS and value.strip() not in ("","-","—"):
+            text = " ".join(value.split())
+            if (not text.isprintable() or len(text)>256 or INSTRUCTION.search(text) or
+                    (key in row and row[key]!=text)):
+                rejected.add(key)
+            else:
+                row[key] = text
+                uncertain = bool(uncertain or DOUBT.search(text))
+            continue
         if key not in FIELDS or not value.strip() or value.strip() in {"-","—"}:
             continue
         if key in {"birth","death"}:
@@ -169,7 +184,7 @@ def fact(text):
     match = VERB.fullmatch(text) or PAIR.fullmatch(text)
     if match:
         key = COLUMNS.get(norm(match[1]))
-        if key in FIELDS:
+        if key in FIELDS or key in DETAILS:
             return key,match[2]
 
 
@@ -208,10 +223,14 @@ def biography(line,value):
     if not m or not name(m[1]):
         return
     key = "death" if m[2] in {"умер","умерла"} else "birth"
+    location = re.match(r"\s+(?:в|на)\s+([^.;\n]{1,200})(?:[.;]|$)",value[m.end():])
+    fields = [(key,m[3] or m[4])]
+    if location:
+        fields.append((key+"_place",location[1]))
     doubtful = DOUBT.search(value) or re.search(r"\b(?:около|примерно|ок\.|между|приблизительно|до|после)\b",value)
     if doubtful or re.search(r"\b(?:[12]\d{3}|верси\w*|друг\w* +данн\w*|альтернатив\w*)\b",value[m.end():],re.I):
-        return finish(line,m[1],[(key,m[3] or m[4])],True)
-    return finish(line,m[1],[(key,m[3] or m[4])])
+        return finish(line,m[1],fields,True)
+    return finish(line,m[1],fields)
 
 
 def note_rows(text):
@@ -276,7 +295,8 @@ def note_rows(text):
         value = PREFIX.sub("",value)
         bio = biography(line,value)
         if bio:
-            current = [line,bio["name"],[(key,bio[key]) for key in ("birth","death")],bio["review"],line]
+            current = [line,bio["name"],[(key,bio[key]) for key in ("birth","death","birth_place","death_place")
+                                         if key in bio],bio["review"],line]
             continue
         labelled = LABEL.match(value)
         if labelled:
@@ -310,10 +330,13 @@ def note_rows(text):
 
 
 def withhold(row,end):
-    row.update(review=True,end_line=end)
+    row.update(review=True,end_line=end,withheld=True)
+    row.pop("text_hints",None)
     row.pop("explicit_wife",None)
     for field in FIELDS:
         row[field] = ""
+    for field in DETAILS:
+        row.pop(field,None)
 
 
 def contextual(rows,text):

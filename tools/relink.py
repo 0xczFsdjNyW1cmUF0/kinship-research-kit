@@ -31,6 +31,20 @@ def previous_name(key):
     return "/".join("originals" if p=="working-copies" else p for p in key.split("/"))
 
 
+def file_locator(value):
+    """Keep local paths and file URIs distinct from descriptions and remote citations."""
+    for part in re.split(r"(?:;\s+|\s+\+\s+)",value.strip()):
+        if re.match(r"(?i)^(?:https?|ftp)://",part):
+            continue
+        if (re.match(r"(?i)^(?:file:|/|[A-Z]:[\\/]|[.~]+[\\/])",part)
+                or "\\" in part or re.search(r"[^\s\d/]/[^\s/]",part)
+                or re.search(r"(?i)[.](?:txt|pdfa?|jp[e]?g|png|tiff?|html?|jsonl?|md|markdown|csv|tsv|ged|"
+                             r"docx?|zip|xml|xlsx?|heic|webp|jp2|djvu|yaml|yml|rtf|odt|eml|log|gz|ods|mht|msg|"
+                             r"pages|numbers|data)\b",part)):
+            return True
+    return False
+
+
 def references(value):
     """Parse annotated skill references as inventory keys, never filesystem paths."""
     value = value.strip()
@@ -83,7 +97,7 @@ def resolve(row,paths,hashes):
     value = row.get("source_url_or_path","")
     keys = [value] if value in hashes else references(value)
     if not keys:
-        return "external",[]
+        return ("missing" if file_locator(value) else "external"),[]
     digest = row.get("sha256","").strip().lower()
     files = []
     incomplete = ambiguous = False
@@ -107,8 +121,7 @@ def resolve(row,paths,hashes):
                 return "by_digest",list(matches)
             if matches:
                 return "ambiguous",sorted(matches)
-        if not digest and not value.startswith(("../","./","/")) and not re.search(
-                r"(?i)[.](?:txt|pdf|jp[e]?g|png|tiff?|html?|jsonl?|md|csv|ged|docx?|zip|xml|xlsx?)\b",value):
+        if not digest and not file_locator(value):
             return "review_locator",[]
         return "missing",[]
     if digest and (len(files)!=1 or hashes[files[0]]!=digest):
@@ -203,12 +216,12 @@ def reference_kind(row):
         return "url"
     if re.match(r"(?i)^(?:[\w-]+[.])+(?:ru|рф|org|com|net|gov|edu|info|by|ua|kz)(?=\s|/|$)",value):
         return "domain_hint"
-    if value.startswith(("./","../")) or re.fullmatch(r"[^\s:]+[.]\w{1,8}",value):
+    if file_locator(value):
         return "path_hint"
     return "description" if value else "empty"
 
 
-def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,registered=False,tree=None,document_offset=None,compare=None,candidate_limit=3,recover=False,origins=(),prints=()):
+def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,registered=False,tree=None,document_offset=None,compare=None,candidate_limit=3,recover=False,origins=(),prints=(),archives=(),visuals=()):
     _,existing,_ = app.load("register_sync",r.ROOT).discover(r,app)
     if not existing:
         raise ValueError("active workspace required")
@@ -232,6 +245,8 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
             suspects = {aid for group in shared if group["review_source"] for aid in group["artifact_ids"]}
             pins = list(records) if registered else []
             explicit = list(compare or [])+list(origins)+list(prints)
+            for pair in visuals:
+                explicit.extend((pair[:2],pair[2:]))
             def pinned():
                 return app.load("intake",r.ROOT).registered(r,app,pins,tree,explicit) if pins or tree or explicit else {}
             selected = pinned()
@@ -260,6 +275,7 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                 components = app.load("intake",r.ROOT).components
                 coverage = defaultdict(int)
                 unresolved_kinds = defaultdict(int)
+                file_review = {}
                 counts.update(registered_bytes_verified=0,registered_missing=0,registered_changed=0,
                               component_sets=0,complete_component_sets=0,
                               components=0,components_verified=0,components_missing=0,components_conflicting=0,malformed_component_sets=0)
@@ -273,12 +289,15 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
             for line,row in records:
                 state,item = evaluate(row,hashes,index,not investigate and offset<=counts["artifacts"]<offset+limit)
                 ok = False
+                pin_issue = False
                 local = row.get("local_path")
                 if registered and local and row.get("sha256","").strip():
                     if local not in selected or local in retired:
                         counts["registered_missing"] += 1
+                        pin_issue = True
                     elif selected[local] != row["sha256"].strip().lower():
                         counts["registered_changed"] += 1
+                        pin_issue = True
                 if (registered and local in selected and local not in retired
                         and re.fullmatch("[0-9a-f]{64}",row.get("sha256","").strip().lower())):
                     ok = selected[local]==row.get("sha256","").strip().lower()
@@ -295,6 +314,7 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                 parts = components(row) if registered else []
                 if parts is None:
                     counts["malformed_component_sets"] += 1
+                    pin_issue = True
                     if state not in ("invalid_digest","conflict"):
                         state = "ambiguous"
                     if item is not None:
@@ -317,6 +337,7 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                     counts["components_verified"] += verified
                     counts["components_missing"] += missing
                     counts["components_conflicting"] += conflicts
+                    pin_issue |= bool(conflicts or missing)
                     if conflicts:
                         state = "conflict"
                     elif state not in ("invalid_digest","conflict") and (missing or state=="unresolved"):
@@ -330,10 +351,23 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                     categories[row["artifact_id"].strip()] = category
                     coverage[category] += 1
                     kind = reference_kind(row)
+                    aid = row["artifact_id"].strip()
+                    if pin_issue or state in ("conflict","invalid_digest"):
+                        status = "broken_pin_or_conflict"
+                    elif ok or complete:
+                        status = "verified_bytes"
+                    else:
+                        # A testimony, research lead, URL or citation can be complete
+                        # on its own. A declared local file is a different promise.
+                        location = resolve(row,index["paths"],hashes)[0]
+                        reference = (not (local or row.get("sha256","").strip() or parts)
+                                     and location in ("external","review_locator"))
+                        status = "reference_only" if reference else "review_local_reference"
+                    file_review[aid] = status
                     if not ok and not complete:
                         unresolved_kinds[kind] += 1
                     if item is not None:
-                        item.update(byte_coverage=category,reference_kind=kind)
+                        item.update(byte_coverage=category,reference_kind=kind,file_review=status)
                 if investigate:
                     aid = row["artifact_id"].strip()
                     _,locations = resolve(row,index["paths"],hashes)
@@ -367,7 +401,8 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                           next_action="review_candidates")
             result.update(shared_digest_groups=len(shared),review_shared_sources=len(suspects))
             if registered:
-                result.update(byte_coverage=dict(coverage),without_complete_pins_by_reference=dict(unresolved_kinds))
+                result.update(byte_coverage=dict(coverage),without_complete_pins_by_reference=dict(unresolved_kinds),
+                              file_review=dict(Counter(file_review.values())))
             if investigate:
                 if recover:
                     media = app.load("link_media",r.ROOT)
@@ -381,12 +416,23 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                     verified = {k:d for k,d in allowed if k not in retired and selected.get(k)==d}
                     printed,ocr_report = media.print_index(r,app,prints)
                     media.enrich(recovery,queue,{**hashes,**verified},printed,db,r,app,held_files,held_digests)
+                    if archives or origins:
+                        recovery["sources_checked"] = app.load("link_archive",r.ROOT).evidence(
+                            r,app,recovery["items"],queue,archives,dict(origins))
+                    if visuals:
+                        recovery["visual_comparisons"] = media.visual(r,app,visuals)
+                    recovery["ocr"] = ocr_report
+                    media.review_links(recovery,queue,{**hashes,**verified},dict(origins),r,app,db)
+                    context = app.load("biography",r.ROOT).from_files(r,files)
                     for entry in recovery["items"]:
+                        entry["register_people"] = context.describe(entry["artifact_id"],r)
+                        entry["file_review"] = file_review[entry["artifact_id"]]
                         entry["shared_source_review"] = entry["artifact_id"] in suspects
+                        if entry["shared_source_review"] and entry.get("restore_preview"):
+                            entry["restore_preview"].append("--unassigned")
                         if entry["shared_source_review"] and not entry["scan_review"] and not entry["digest_conflict"]:
                             entry["decision"] = "review_shared_source_digest"
                     recovery["page_counts"] = dict(Counter(e["decision"] for e in recovery["items"]))
-                    recovery["ocr"] = ocr_report
                     if prints:
                         result.update(read_only=False,ocr_cache_only=True)
                 else:
@@ -395,6 +441,7 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                 if registered and not recover:
                     for entry in result["review"]["items"]:
                         entry["byte_coverage"] = categories[entry["artifact_id"]]
+                        entry["file_review"] = file_review[entry["artifact_id"]]
                 if compare:
                     checks = []
                     for (key,digest),matched in zip(compare,comparison_matches):
@@ -436,6 +483,8 @@ def main(args,r,app,recheck):
     parser.add_argument("--reuse-origins",nargs=2,metavar=("REPORT","SHA256"))
     parser.add_argument("--print-image",action="append",default=[],nargs=2,metavar=("PATH","SHA256"))
     parser.add_argument("--origin",action="append",default=[],nargs=2,metavar=("PATH","SHA256"))
+    parser.add_argument("--archive",action="append",default=[],nargs=2,metavar=("ZIP_OR_SNAPSHOT","SHA256"))
+    parser.add_argument("--visual",action="append",default=[],nargs=4,metavar=("FIRST","SHA256","SECOND","SHA256"))
     parser.add_argument("--registered",action="store_true")
     parser.add_argument("--compare",action="append",nargs=2,metavar=("PATH","SHA256"))
     parser.add_argument("--tree",nargs=2,metavar=("PATH","SHA256"))
@@ -452,6 +501,12 @@ def main(args,r,app,recheck):
             parser.error("use --recover separately from candidate and comparison options")
         a.registered = a.investigate = True
     workspace = r.workspace_id() if a.recover else None
+    if a.archive and (not a.recover or len(a.archive)>16 or len({d for _,d in a.archive})!=len(a.archive)):
+        parser.error("use --recover with up to 16 distinct approved ZIPs or closed Kit snapshots")
+    if a.visual and (not a.recover or len(a.visual)>8 or any(
+            left==right or not all(k.lower().endswith((".jpg",".jpeg",".png")) and re.fullmatch("[a-f0-9]{64}",d)
+            for k,d in ((left,h),(right,g))) for left,h,right,g in a.visual)):
+        parser.error("use --recover with up to eight pinned PNG or JPEG pairs")
     if a.reuse_origins:
         if not a.recover or a.origin:
             parser.error("reuse a reviewed selection only with --recover and without --origin")
@@ -482,7 +537,7 @@ def main(args,r,app,recheck):
         parser.error("--tree requires --investigate")
     if a.document_offset is not None and (a.brief or not a.investigate or a.document_offset<0):
         parser.error("document pages require detailed investigation")
-    result = inspect(r,app,a.offset,0 if a.brief else a.limit,a.investigate,a.artifact,a.candidate_offset,a.registered,a.tree,a.document_offset,a.compare,a.candidate_limit or 3,a.recover,a.origin,a.print_image)
+    result = inspect(r,app,a.offset,0 if a.brief else a.limit,a.investigate,a.artifact,a.candidate_offset,a.registered,a.tree,a.document_offset,a.compare,a.candidate_limit or 3,a.recover,a.origin,a.print_image,a.archive,a.visual)
     recheck()
     if a.recover and not workspace==result["recovery"]["workspace"]==r.workspace_id():
         raise ValueError("workspace changed during recovery")

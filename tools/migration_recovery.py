@@ -84,6 +84,7 @@ def main(args, r, app, recheck):
     parser.add_argument("--skill-root")
     parser.add_argument("--group")
     parser.add_argument("--tree")
+    parser.add_argument("--registered", action="store_true")
     parser.add_argument("--apply")
     a = parser.parse_args(args)
     recheck()
@@ -128,6 +129,8 @@ def main(args, r, app, recheck):
                       without_external_pin="repeat_project_open_with_same_selectors_in_new_directory")
         if not a.brief:
             retry = ["project","open","--into","NEW_DIRECTORY","--json"]
+            if a.registered:
+                retry.append("--registered")
             for flag,value in (("--group",a.group),("--tree",a.tree),("--skill-root",a.skill_root)):
                 if value is not None:
                     retry.extend([flag,value])
@@ -147,6 +150,8 @@ def main(args, r, app, recheck):
     if not a.brief:
         report["recovery_destination"] = str(target)
     options = ["--json", "--into", str(target)]
+    if a.registered:
+        options.append("--registered")
     if a.brief:
         options.append("--brief")
     for option in ("group", "tree"):

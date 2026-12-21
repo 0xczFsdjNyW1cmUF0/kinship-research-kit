@@ -117,7 +117,7 @@ def locked_file(path):
             raise ValueError("cannot pin Windows input") from exc
 
 
-def read(root, key):
+def read(root, key, *, limit=None):
     parts = check_key(key)
     path = root
     for part in parts:
@@ -126,7 +126,14 @@ def read(root, key):
             raise ValueError("missing or noncanonical input")
         path = path/part
     with locked_file(path) as stream:
-        return stream.read()
+        if limit is None:
+            return stream.read()
+        if os.fstat(stream.fileno()).st_size > limit:
+            raise ValueError("input too large")
+        raw = stream.read(limit+1)
+        if len(raw) > limit:
+            raise ValueError("input too large")
+        return raw
 
 
 @contextmanager

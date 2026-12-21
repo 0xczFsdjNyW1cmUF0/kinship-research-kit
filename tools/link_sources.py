@@ -48,14 +48,36 @@ def checked(r,key,digest,limit):
 def tree_records(fields,reader,r,stats):
     records = {}
     people = {}
-    for depth,xid,tag,value in fields:
+    families = []
+    for depth,xid,tag,value,line in fields:
         if depth==0:
-            kind,owner,parent = tag,xid,None
+            kind,owner,parent,event = tag,xid,None,None
             if kind in {"INDI","SOUR","OBJE"}:
                 records[owner] = ([],[])
             if kind=="INDI":
-                people[owner] = dict(name="",years=[])
+                people[owner] = dict(name="",years=[],names=[],events=[],refs=[])
+            if kind=="FAM":
+                families.append((set(),[]))
             continue
+        if kind in {"INDI","FAM"}:
+            if depth==1:
+                event = None
+                if kind=="FAM" and tag in {"HUSB","WIFE"} and re.fullmatch(r"@[^@\s]+@",value):
+                    families[-1][0].add(value[1:-1])
+                if tag in (EVENTS if kind=="INDI" else {"MARR","DIV"}):
+                    events = people[owner]["events"] if kind=="INDI" else families[-1][1]
+                    if len(events)<256:
+                        event = dict(tag=tag,line=line)
+                        events.append(event)
+                    else:
+                        stats["limits_reached"] = True
+            elif depth==2 and event is not None and tag in {"DATE","PLAC","TYPE"} and value:
+                # Never assemble a date and a place across events.
+                if tag in event or len(value)>512 or not reader.safe_value(value,r.UNSAFE_CARD):
+                    stats["skipped_fields"] += 1
+                    event[tag] = ""
+                else:
+                    event[tag] = value
         if kind not in {"INDI","SOUR","OBJE"}:
             continue
         if depth==1:
@@ -63,8 +85,15 @@ def tree_records(fields,reader,r,stats):
         if not value:
             continue
         if kind=="INDI" and depth==1 and tag=="NAME":
-            if not people[owner]["name"] and len(value)<=512 and reader.safe_value(value,r.UNSAFE_CARD):
-                people[owner]["name"] = value
+            if len(people[owner]["names"])<32 and len(value)<=512 and reader.safe_value(value,r.UNSAFE_CARD):
+                people[owner]["names"].append(value)
+                if not people[owner]["name"]:
+                    people[owner]["name"] = value
+            else:
+                stats["skipped_fields"] += 1
+        elif kind=="INDI" and depth==1 and tag=="REFN":
+            if len(people[owner]["refs"])<64 and len(value)<=256 and reader.safe_value(value,r.UNSAFE_CARD):
+                people[owner]["refs"].append(value)
             else:
                 stats["skipped_fields"] += 1
         elif kind=="INDI" and depth==2 and tag=="DATE" and parent in EVENTS:
@@ -82,6 +111,13 @@ def tree_records(fields,reader,r,stats):
                     values.append(value)
                 else:
                     stats["skipped_fields"] += 1
+    for members, events in families:
+        for owner in members:
+            if owner in people:
+                room = 256-len(people[owner]["events"])
+                if len(events)>room:
+                    stats["limits_reached"] = True
+                people[owner]["events"].extend(events[:room])
     return people,records
 
 
@@ -151,7 +187,7 @@ def sources(r,app,catalog,statuses=None):
             stats["limits_reached"] = True
             continue
         try:
-            fields = validator.validated_fields(raw)
+            fields = validator.validated_fields(raw,numbered=True)
         except (ValueError,RecursionError,OverflowError):
             stats["invalid_trees"] += 1
             continue
@@ -164,7 +200,8 @@ def sources(r,app,catalog,statuses=None):
             if not person or len(person)>256 or not reader.safe_value(person,r.UNSAFE_CARD):
                 stats["skipped_people"] += 1
                 continue
-            trees.append(dict(tree=key,person=person,name=info["name"],
+            trees.append(dict(tree=key,person=person,name=info["name"],names=info["names"],
+                              events=info["events"],refs=info["refs"],
                               years=list(dict.fromkeys(info["years"])),
                               citations=citations(person,records,reader,r,stats)))
     if statuses is None:

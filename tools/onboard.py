@@ -74,7 +74,7 @@ def group_report(directory, files, r, ids, paths):
     return dict(directory=directory, missing=missing, invalid=sorted(invalid), references_valid=valid)
 
 
-def inventory(r, app, a, *, isolate=False, tree_diagnostics=None):
+def inventory(r, app, a, *, isolate=False, tree_diagnostics=None, biography=True):
     root = r.ROOT
     app.check_folder(root)
     source = source_id(r)
@@ -98,11 +98,12 @@ def inventory(r, app, a, *, isolate=False, tree_diagnostics=None):
     elif any(os.path.lexists(p) for p in (r.HOME, r.ARCH, root/".local-index")):
         raise ValueError("partial Kit workspace, verify backup before recovery")
     if isolate:
-        isolation = app.load("intake", root).restrict(r,app,scan,a.group,existing,tree=a.tree)
+        isolation = app.load("intake", root).restrict(r,app,scan,a.group,existing,tree=a.tree,
+                                                      registered_only=getattr(a,"registered",False))
         existing = False
     index = app.load("local_index", root)
     media = app.load("dispatch", root).MEDIA
-    skip = index.SKIP - {"gedcom-working", "originals", "before"}
+    skip = (index.SKIP - {"gedcom-working", "originals"}) | app.load("onboard_move",root).RESERVED
     validator = app.load("validate_gedcom", root)
     tables = r.case_format["TABLES"]
     groups, ids, hashes = defaultdict(dict), defaultdict(list), defaultdict(list)
@@ -163,6 +164,9 @@ def inventory(r, app, a, *, isolate=False, tree_diagnostics=None):
         if kind == "register":
             groups[path.parent.as_posix()][path.name] = raw
         elif kind == "tree":
+            archived = isolate and key in isolation.get("additional_pins",{}) and key!=a.tree
+            if archived:
+                isolation.setdefault("archived_trees",[]).append(key)
             try:
                 details = {}
                 fields = validator.validated_fields(raw, numbered=True, diagnostics=details)
@@ -180,10 +184,19 @@ def inventory(r, app, a, *, isolate=False, tree_diagnostics=None):
                     tree_diagnostics[key] = details
                 problems.append(key)
                 continue
+            # A file pinned as evidence can be a historic tree from a
+            # different case. Only an explicit working selection contributes
+            # people, FILE links or a candidate for automatic tree choice.
+            if archived:
+                continue
             trees.append(key)
             for xref, item in records.items():
                 ids[xref].append(item)
     names = {f["path"] for f in files if f["kind"] in {"media", "document", "note"}}
+    if isolate:
+        checked = {f["path"]:f["sha256"] for f in files}
+        if any(checked.get(k)!=h for k,h in isolation.get("additional_pins",{}).items()):
+            raise ValueError("selected material changed during isolated inventory")
     roots = {Path(k).parent if Path(k).name=="registers" else Path(k) for k in groups}
     tree_roots,collections = set(),{}
     for directory,entries in scan["names"].items():
@@ -214,7 +227,10 @@ def inventory(r, app, a, *, isolate=False, tree_diagnostics=None):
                 tree_roots.add(folder)
         except (ValueError,OSError,RecursionError):
             raise ValueError("review unreadable collection manifest") from None
+    archived_trees = set(isolation.get("archived_trees",())) if isolate else set()
     for key in scan["files"] | set(scan["issues"]):
+        if key in archived_trees or any(part.casefold() in skip for part in Path(key).parts):
+            continue
         if key.lower().endswith(".ged"):
             owners = [p for p in Path(key).parents if p.as_posix() in collections]
             if owners:
@@ -306,6 +322,9 @@ def inventory(r, app, a, *, isolate=False, tree_diagnostics=None):
             result["ready_to_migrate"] = False
         else:
             result["routing"] = dict(copy=planned, excluded=omitted, complete_registers=complete)
+            if biography:
+                result["biography"] = app.load("biography",root).intake(
+                    r,app,groups.get(group,{}),result["routing"])
     if (a.group is None and selected is None and "select_tree" in reasons
             and set(reasons)<={"select_tree","select_register_group","review_register_sets"}):
         result["overlap"] = app.load("onboard_trees",root).compare(r,app,result)
@@ -318,7 +337,7 @@ def derived_notes(r,app,copied):
     files, details = {}, []
     reader = None
     for row in copied:
-        if row["kind"] not in {"note","document"}:
+        if row["kind"] not in {"note","document","archived_tree"}:
             continue
         key = row["path"]
         if reader is None:
@@ -326,10 +345,15 @@ def derived_notes(r,app,copied):
         raw = r.read(key,exact=True)
         if r.sha(raw)!=row["sha256"]:
             raise ValueError("source changed during extraction")
-        text, status = reader.extract(key,raw,unsafe=r.UNSAFE_CARD)
+        if row["kind"]=="archived_tree":
+            # Identify the pinned archival bytes without inferring any people
+            # from an invalid or superseded genealogy tree.
+            text, status = None, "archived_tree"
+        else:
+            text, status = reader.extract(key,raw,unsafe=r.UNSAFE_CARD)
         entry = dict(path=key,status=status,destination=None,sha256=None)
         details.append(entry)
-        if not text and (row["destination"].endswith(".data") or row["kind"]=="document"):
+        if not text and (row["destination"].endswith(".data") or row["kind"] in {"document","archived_tree"}):
             entry["metadata_only"] = True
             text = "Metadata only. No searchable content. Review the original locally."
         if not text or (status=="ok" and r.eligible(row["destination"]) and
@@ -344,7 +368,7 @@ def derived_notes(r,app,copied):
     return files, details
 
 
-def find(r, a):
+def find(r, a, app):
     raw = r.reviewed_input(*a.find, "inventory", limit=MAX_CATALOG)
     try:
         data = json.loads(raw, object_pairs_hook=r.unique_object)
@@ -358,22 +382,44 @@ def find(r, a):
     files = {f["path"]:f for f in data["files"]}
     if a.id:
         rows = data["identifiers"].get(a.id, [])
-    else:
+    elif a.name:
         rows = [v for k,v in files.items() if a.name.casefold() in k.casefold()]
+    else:
+        if "biography" not in data:
+            raise ValueError("save a new inventory of one eligible case first")
+        rows = app.load("biography",r.ROOT).matching(data["biography"],a)
     page = rows[a.offset:a.offset+a.limit]
-    for row in page:
-        key = row["path"]
+    verified = {}
+    def verify(key):
         path = Path(key)
         if (key not in files or path.is_absolute() or key!=path.as_posix() or
                 any(p.startswith(".") for p in path.parts)):
             raise ValueError("invalid match")
-        try:
-            row["state"] = "unchanged" if r.sha(r.read(key,exact=True)) == files[key]["sha256"] else "changed"
-        except (OSError,ValueError):
-            row["state"] = "unavailable"
+        if key not in verified:
+            try:
+                same = r.sha(r.read(key,exact=True,limit=MAX_BYTES)) == files[key]["sha256"]
+                verified[key] = "unchanged" if same else "changed"
+            except (OSError,ValueError):
+                verified[key] = "unavailable"
+        return verified[key]
+    for row in page:
+        row["state"] = verify(row["path"])
     end = a.offset + len(page)
-    return dict(schema=1, rows=page, total=len(rows), next_offset=end if end<len(rows) else None,
-                scope="snapshot, returned source files rechecked, links are leads", kinship_verified=False)
+    result = dict(schema=1, rows=page, total=len(rows), next_offset=end if end<len(rows) else None,
+                  scope="snapshot, returned source files rechecked, links are leads", kinship_verified=False)
+    if not (a.id or a.name):
+        for item in data["routing"]["copy"]:
+            if item["kind"] in {"register","tree"}:
+                verify(item["path"])
+        stale = any(v!="unchanged" for v in verified.values())
+        if stale:
+            for row in page:
+                row.pop("candidates",None)
+                row.pop("register_people",None)
+        result.update(biography=data["biography"]["summary"],identity_verified=False,
+                      dependencies_rechecked=True,stale_snapshot=stale,
+                      next_action="refresh_inventory" if stale else "review_current_registers_and_tree")
+    return result
 
 
 def checked_output(path,r,app):
@@ -444,6 +490,7 @@ def main(args, r, app, recheck, *, isolate=False):
     parser = argparse.ArgumentParser(prog="onboard", allow_abbrev=False)
     parser.add_argument("--json", action="store_true", required=True)
     parser.add_argument("--group")
+    parser.add_argument("--registered",action="store_true")
     parser.add_argument("--register-set")
     parser.add_argument("--tree")
     op = parser.add_mutually_exclusive_group()
@@ -459,17 +506,28 @@ def main(args, r, app, recheck, *, isolate=False):
     selector = parser.add_mutually_exclusive_group()
     selector.add_argument("--id")
     selector.add_argument("--name")
+    parser.add_argument("--person")
+    parser.add_argument("--place")
+    parser.add_argument("--year")
+    parser.add_argument("--event")
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--limit", type=int, default=20)
     a = parser.parse_args(args)
-    if bool(a.find) != bool(a.id or a.name) or not (0 < a.limit <= 100 and a.offset >= 0):
-        parser.error("use --find with one nonempty ID or name and a valid page")
+    if a.registered:
+        if a.group!="registers" or a.register_set or a.collect:
+            parser.error("--registered requires the incoming root --group registers")
+        isolate = True
+    filters = (a.person,a.place,a.year,a.event)
+    if (any(value is not None and not value.strip() for value in (*filters,a.id,a.name)) or
+            bool(a.find) != bool(a.id or a.name or any(filters)) or
+            ((a.id or a.name) and any(filters)) or not (0 < a.limit <= 100 and a.offset >= 0)):
+        parser.error("use --find with --id, filename --name or biographical filters and a valid page")
     app.check_folder(r.ROOT)
     if a.find:
-        response = find(r,a)
+        response = find(r,a,app)
         recheck()
         print(json.dumps(response))
-        return
+        return 2 if response.get("stale_snapshot") else 0
     if a.check:
         result = app.load("onboard_check",r.ROOT).check(r,app,*a.check)
         recheck()
@@ -547,6 +605,8 @@ def main(args, r, app, recheck, *, isolate=False):
         brief["invalid_tree_diagnostics"] = tree_diagnostics
     if "isolation" in data:
         brief["isolation"] = data["isolation"]
+    if "biography" in data:
+        brief["biography"] = data["biography"]["summary"]
     discovery = data["register_discovery"]
     brief["strategy"] = ("preserve_store" if data["mode"]=="existing" else
                          "resolve_blockers" if data["blockers"] else

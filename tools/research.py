@@ -152,12 +152,12 @@ def verified_digests(keys):
     return checked
 
 
-def read(key,exact=False,*,_check_name=None):
+def read(key,exact=False,*,_check_name=None,limit=None):
     rel=Path(key)
     if rel.is_absolute() or '..' in rel.parts or not rel.parts or rel.parts[0] in (HOME.name,ARCH.name):
         raise ValueError('bad path')
     if boundary["windows"]:
-        return boundary["windows"]["read"](ROOT, key)
+        return boundary["windows"]["read"](ROOT, key, limit=limit)
     # Pin every parent during traversal. A later path replacement must not redirect a read.
     from contextlib import ExitStack
     with ExitStack() as stack:
@@ -190,8 +190,12 @@ def read(key,exact=False,*,_check_name=None):
                 raise ValueError('input replaced')
             chain.append((fd,part,info))
             fd=child
+        if limit is not None and info.st_size>limit:
+            raise ValueError("input too large")
         with os.fdopen(fd,'rb',closefd=False) as stream:
-            data=stream.read()
+            data=stream.read() if limit is None else stream.read(limit+1)
+        if limit is not None and len(data)>limit:
+            raise ValueError("input too large")
         if not os.path.samestat(root_info,ROOT.lstat()):
             raise ValueError('root replaced')
         for parent,part,expected in chain:
@@ -1019,11 +1023,21 @@ def projection(db,a):
         decision = result["decision"]
         code = 0 if decision=="new" else 10 if decision.startswith("repeat_") else 11
     elif a.cmd == "person":
-        if getattr(a,"counts",False):
+        if a.biography or a.counts:
+            if a.biography and (a.brief or a.counts or a.offset<0 or not 1<=a.limit<=100):
+                raise ValueError("use --biography with a person ID, --offset >= 0 and --limit 1..100")
             found = a.term in review["persons"](reg)
             result = dict(exact_id=found,details_omitted=True,coverage_complete=False,
                           gedcom_mapped=False,next_action="check_person_id")
             if found:
+                context = runpy.run_path(str(Path(__file__).with_name("biography.py")))["Context"](reg)
+                entries = context.biography(a.term,offset=a.offset if a.biography else 0,
+                                             limit=a.limit if a.biography else 0)
+                result["biographical_artifacts"] = entries["total"]
+            if found and a.biography:
+                result.update(details_omitted=False,biography=entries,
+                              next_action="review_biographical_sources_and_claims")
+            elif found:
                 data = review["person"](db,reg,a.term,True)
                 counts = {key:len(data[key]) for key in
                           ("claims","artifacts","searches","records","unconfirmed","logs","gaps")}
@@ -1777,6 +1791,9 @@ def main(scan=None, *, recheck=None, app=None):
             p.add_argument("term")
             p.add_argument("--counts",action="store_true",help="exact ID only, omit personal details")
             p.add_argument("--brief",action="store_true")
+            p.add_argument("--biography",action="store_true",help="private register summaries for an exact person ID")
+            p.add_argument("--limit",type=int,default=20)
+            p.add_argument("--offset",type=int,default=0)
         if cmd=="person-backfill":
             p.add_argument("--dry-run",required=True,action="store_true")
         if cmd=="summary":

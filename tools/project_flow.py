@@ -41,6 +41,7 @@ def options(action,args,app):
         p.add_argument("--into",type=app.checked_path)
         p.add_argument("--group")
         p.add_argument("--tree")
+        p.add_argument("--registered",action="store_true")
         p.add_argument("--snapshot-dir",type=app.checked_path)
         p.add_argument("--snapshot",nargs=3,metavar=("SQLITE","SHA256","CASE"))
         p.add_argument("--catalog",nargs=3,metavar=("OLD","SHA256","NEW"))
@@ -60,7 +61,7 @@ def options(action,args,app):
             p.add_argument("--author",required=True)
             p.add_argument("--review",required=True)
     opt = p.parse_args(args)
-    if action=="open" and ((opt.group or opt.tree) and not opt.into or
+    if action=="open" and ((opt.group or opt.tree or opt.registered) and not opt.into or
             opt.into and (opt.snapshot or opt.snapshot_dir or opt.catalog)):
         p.error("use group/tree only with --into and snapshots only for an active case")
     return opt
@@ -250,6 +251,8 @@ def lifecycle(action,args,r,app,recheck):
         if not a.into and (a.apply or a.catalog or a.snapshot or a.snapshot_dir):
             return finish("choose_new_destination",2)
         options_in = ["--json"]+(["--brief"] if a.brief else [])
+        if a.registered:
+            options_in.append("--registered")
         for name in ("into","apply","group","tree"):
             value = getattr(a,name)
             if value is not None:
@@ -386,6 +389,7 @@ def lifecycle(action,args,r,app,recheck):
     counts = links["counts"]
     report["links"] = counts
     report["byte_coverage"] = links["byte_coverage"]
+    report["file_review"] = links["file_review"]
     report["review_shared_sources"] = links["review_shared_sources"]
     report["migration_receipt_present"] = os.path.lexists(r.ROOT/".krk-migration.json")
     report.update(snapshot_status="verified" if report.get("snapshot_verified") else "not_selected",
@@ -396,7 +400,8 @@ def lifecycle(action,args,r,app,recheck):
         return finish("reconcile_export",2)
     changed = any(counts[key] for key in ("registered_missing","registered_changed","components_missing",
                                          "components_conflicting","malformed_component_sets"))
-    if changed or counts["artifacts"]>counts["exact"] or links["review_shared_sources"]:
+    need_review = links["review_shared_sources"] or links["file_review"].get("review_local_reference",0)
+    if changed or need_review or counts["conflict"] or counts["invalid_digest"]:
         report["recovery_argv"] = ["project","relink","--recover","--json"]
         report["review_argv"] = ["project","relink","--investigate","--brief","--json"]
         report["repair_preview_argv"] = ["project","repair","--request","FILE","SHA256","--json"]
@@ -406,7 +411,7 @@ def lifecycle(action,args,r,app,recheck):
         return finish("review_link_conflicts",2)
     if not report["index_verified"]:
         return finish("refresh_index",0)
-    if links["review_shared_sources"] or any(counts[key] for key in ("ambiguous","hints_only","unresolved","relocated","by_hash")):
+    if need_review:
         return finish("review_document_links",0)
     report["ready"] = True
     return finish("prepare_research",0)

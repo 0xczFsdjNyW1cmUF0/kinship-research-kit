@@ -124,3 +124,178 @@ def enrich(result,queue,media,printed,db,r,app,held_files,held_digests):
             if entry["decision"]=="digest_missing":
                 entry["decision"] = "review_stored_version"
             entry["restore_preview"] = ["materials","rescue",entry["artifact_id"],"NEW_DIRECTORY","--json"]
+
+
+def visual(r,app,pairs):
+    """Match only explicitly reviewed bytes, never load paths in the decoder."""
+    import json
+    import os
+    import subprocess
+    helper = Path(__file__).with_name("image_compare.swift")
+    if (sys.platform!="darwin" or not all(Path(x).is_file() and os.access(x,os.X_OK)
+            for x in ("/usr/bin/sandbox-exec","/usr/bin/swift"))):
+        return dict(available=False,complete=False,reason="isolated_macos_decoder_unavailable",pairs=[])
+    if helper.is_symlink() or not helper.is_file():
+        raise ValueError("untrusted image comparison helper")
+    data = bytearray()
+    inputs = []
+    reader = app.load("link_sources",r.ROOT)
+    for first,a,second,b in pairs:
+        for key,digest in ((first,a),(second,b)):
+            try:
+                raw = reader.checked(r,key,digest,min(32*1024**2,96*1024**2-len(data)))
+            except reader.Limit:
+                raise ValueError("split this image selection or use smaller reviewed copies") from None
+            if not raw.startswith((b"\xff\xd8\xff",b"\x89PNG\r\n\x1a\n")):
+                raise ValueError("invalid comparison image")
+            data.extend(len(raw).to_bytes(4,"big"))
+            data.extend(raw)
+        inputs.append(dict(first=first,first_sha256=a,second=second,second_sha256=b,
+                           identical_bytes=a==b,human_review_required=True,original_verified=False))
+    try:
+        job = subprocess.run(["/usr/bin/sandbox-exec","-p","(version 1)(allow default)(deny network*)",
+                              "/usr/bin/swift","-O",str(helper)],input=data,stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL,timeout=180,cwd=helper.parent)
+        if job.returncode:
+            raise ValueError("isolated image comparison failed, check local Swift and image limits")
+        values = json.loads(job.stdout)
+        if not isinstance(values,list) or len(values)!=len(inputs):
+            raise ValueError("incomplete image comparison")
+        for item,report in zip(inputs,values):
+            if report["relation"] not in ("same_layout","fragment_or_screenshot","no_strong_match"):
+                raise ValueError("invalid image similarity")
+            for key in ("first_size","second_size","full_score","region_score","region","contains_region","relation"):
+                if key in report:
+                    item[key] = report[key]
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("image comparison incomplete") from exc
+    return dict(available=True,complete=True,method="grayscale_region_correlation",pairs=inputs)
+
+
+def review_links(result,queue,media,origins,r,app,db):
+    """Keep archival, visual and text associations separate from byte verification."""
+    index = app.load("local_index",r.ROOT)
+    gate = app.load("dispatch",r.ROOT)
+    reader = app.load("link_sources",r.ROOT)
+    rows = {row["artifact_id"].strip():row for _,row,_ in queue}
+    images = {key:h for key,h in media.items()
+              if Path(key).suffix.casefold() in {".jpg",".jpeg",".png",".tif",".tiff",".pdf"}}
+    labels = defaultdict(set)
+    def repository(row):
+        value = " ".join(unicodedata.normalize("NFC",row.get("repository_or_archive","")).casefold().split())
+        return r.sha(value.encode()) if value and value not in {"unknown","n/a","-","?"} else None
+    for row in rows.values():
+        key = row.get("local_path","")
+        label = repository(row)
+        if key in images and images[key]==row.get("sha256","").strip().lower() and label:
+            labels[images[key]].add(label)
+    flagged,grouping = [],defaultdict(list)
+    reviews = list(r.review["scan_rows"](db))
+    for entry in result["items"]:
+        aid = entry["artifact_id"]
+        row = rows[aid]
+        label = repository(row)
+        cases,frames,many = coordinates(row.get("archival_reference","")+" "+row.get("source_url_or_path",""))
+        if label and len(cases)==len(frames)==1 and not many:
+            grouping[(label,next(iter(cases)),next(iter(frames)))].append(aid)
+        for hit in entry["archive_hints"]:
+            known = labels[hit["sha256"]]
+            hit["repository"] = ("unknown" if not label or not known else "same_label" if known=={label}
+                                 else "conflicting_labels" if label in known else "different_label")
+            hit["repository_verified"] = False
+        if entry["decision"]=="review_frame" and not any(
+                h["relation"]=="case_and_frame" and h["repository"] in ("unknown","same_label")
+                for h in entry["archive_hints"]):
+            entry["decision"] = "review_repository"
+        candidates = set()
+        # A few words in common with a print do not attach that page to a
+        # different research question. Keep weak OCR as a separate hint.
+        for field in ("files","number_hints","same_origin","archive_hints"):
+            for hit in entry.get(field,[]):
+                if (hit.get("relation")!="different_frame" and hit["file"] in images
+                        and hit["sha256"]==images[hit["file"]]):
+                    candidates.add(hit["file"])
+        direct = frozenset(candidates)
+        for comparison in result.get("visual_comparisons",{}).get("pairs",[]):
+            if comparison["relation"]!="no_strong_match" and direct.intersection(
+                    {comparison["first"],comparison["second"]}):
+                candidates.update((comparison["first"],comparison["second"]))
+        def verdicts(key):
+            return sorted({review["status"] for review in reviews
+                           if review["file"]==key or review["sha256"]==images[key]})
+        held = any(any(s!="possible" for s in verdicts(key)) for key in candidates)
+        weak_print = any(item["file"] in candidates and (not item["lines"] or item["weak"])
+                         for item in result["ocr"])
+        difficult = row.get("legibility","").strip().casefold() in {"partial","poor","unclear","illegible","unreadable"}
+        if entry["scan_review"] or held or weak_print or difficult or any(
+                hit["relation"]=="case_and_frame" for hit in entry["archive_hints"]):
+            scans = []
+            for key in sorted(candidates):
+                # One reviewed region never clears a different locator or range.
+                prior = verdicts(key)
+                try:
+                    gate.selected_file(key,{".jpg",".jpeg",".png",".tif",".tiff",".pdf"},index)
+                except ValueError:
+                    continue
+                scans.append(dict(file=key,sha256=images[key],prior_status=prior,
+                                  direct=key in direct,review_scope_required=True))
+            if not candidates or scans or entry["scan_review"]:
+                entry.update(scan_review=True,decision="human_scan_review")
+                flagged.append(dict(artifact_id=aid,reason="weak_print" if weak_print else
+                                    "legibility" if difficult else "check_original",
+                                    candidates=scans[:16],incomplete=len(scans)>16,
+                                    next_action="flag_scan_and_request_human_reading" if scans else "locate_original_for_human"))
+    result["archive_groups"] = [dict(repository_sha256=label,case=case,frame=frame,artifacts=ids)
+                                for (label,case,frame),ids in sorted(grouping.items())]
+    result["human_review_queue"] = flagged
+
+    # Only read selected local text and compare against selected images or
+    # images already mentioned by a lead. Never follow a locator in the text.
+    chosen = {key:images[key] for key in origins if key in images}
+    for entry in result["items"]:
+        for hint in entry["archive_hints"] + entry["number_hints"]:
+            if hint["file"] in images:
+                chosen[hint["file"]] = hint["sha256"]
+    for item in result.get("visual_comparisons",{}).get("pairs",[]):
+        for side in ("first","second"):
+            chosen[item[side]] = item[side+"_sha256"]
+    unique = defaultdict(list)
+    for key in chosen:
+        unique[Path(key).name].append(key)
+    matches = []
+    remaining = reader.MAX_INPUT
+    clipped = False
+    for note,digest in sorted(origins.items()):
+        if Path(note).suffix.casefold() not in {".txt",".md",".markdown"}:
+            continue
+        try:
+            raw = reader.checked(r,note,digest,min(8*1024**2,remaining))
+            remaining -= len(raw)
+            text = raw.decode("utf-8-sig")
+        except (reader.Limit, UnicodeError):
+            clipped = True
+            continue
+        if len(text)>131072:
+            text = text[:131072]
+            clipped = True
+        cases,frames,many = coordinates(text)
+        for key,h in chosen.items():
+            name = Path(key).name
+            codes,numbers,plural = coordinates(Path(key).stem)
+            reason = None
+            if re.search(r"(?<![a-fA-F0-9])"+h+r"(?![a-fA-F0-9])",text):
+                reason = "digest_in_extract"
+            elif key in text and re.search(r"(?<![\w./-])"+re.escape(key)+r"(?![\w./-])",text):
+                reason = "path_in_extract"
+            elif (len(unique[name])==1 and name in text and len(Path(name).stem)>=5
+                  and re.search(r"(?<![\w.-])"+re.escape(name)+r"(?![\w.-])",text)):
+                reason = "basename_in_extract"
+            elif (not many and not plural and cases==codes and frames==numbers and len(cases)==len(frames)==1):
+                reason = "case_and_frame_in_extract"
+            if reason:
+                if len(matches)<64:
+                    matches.append(dict(extract=note,extract_sha256=digest,scan=key,scan_sha256=h,
+                                        basis=reason,original_verified=False,human_review_required=True))
+                else:
+                    clipped = True
+    result.update(extract_scan_links=matches,extract_scan_links_incomplete=clipped)

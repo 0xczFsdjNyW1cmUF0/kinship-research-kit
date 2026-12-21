@@ -22,7 +22,7 @@ def vocabulary_for(labels,rows):
         if len(vocabulary)>MAX_QUERY_WORDS:
             return None
     for _,row,_ in rows:
-        for field in ("source_title","archival_reference"):
+        for field in ("source_title","archival_reference","names_as_written","place_as_written","summary"):
             vocabulary.update((word,word) for word in words(row.get(field,"")))
         for year in re.findall(r"(?<!\d)[12]\d{3}(?!\d)",row.get("record_date","")):
             vocabulary[year] = year
@@ -34,21 +34,23 @@ def vocabulary_for(labels,rows):
 def review(r,app,catalog,files,rows,resolved,offset,limit,artifact,cursor,document_offset=None,compared=None,candidate_limit=3):
     statuses = {}
     texts,people,stats = app.load("link_sources",r.ROOT).sources(r,app,catalog,statuses)
-    labels = {p["person_id"].strip():words(p["preferred_label"]) for _,p in
-              r.boundary["register_records"]("people",files["person-register.csv"])}
+    bio = app.load("biography",r.ROOT)
+    context = bio.from_files(r,files)
+    matcher = bio.Matcher(people)
+    if matcher.partial:
+        stats["limits_reached"] = True
+    labels = {pid:words(" ".join(row.get(k,"") for k in ("preferred_label","normalized_name_variants",
+              "names_as_written"))) for pid,row in context.people.items()}
     terms = defaultdict(set)
-    names = defaultdict(set)
     citations = defaultdict(set)
     # Bound postings independently from input bytes. A file can contain millions of tiny lines.
     budget = 300000
     for i,person in enumerate(people):
-        a,b = words(person["name"]),words(person["citations"])
-        budget -= len(a)+len(b)
+        b = words(person["citations"])
+        budget -= len(b)
         if budget<0:
             stats["limits_reached"] = True
             break
-        for token in a:
-            names[token].add(i)
         for token in b:
             citations[token].add(i)
     # Only query words can affect document frequency or a window's score.
@@ -113,51 +115,62 @@ def review(r,app,catalog,files,rows,resolved,offset,limit,artifact,cursor,docume
                 continue
         index = totals["queued"]
         totals["queued"] += 1
-        subjects = r.review["split_ids"](row,"person_ids")
-        person_sets = [labels[pid] for pid in subjects if pid in labels]
-        person_sets = [{x for x in group if x.isalpha()} for group in person_sets]
-        person_sets = [x for x in person_sets if len(x)>=2]
+        q = bio.query(context,row)
+        if not q["complete"]:
+            stats["limits_reached"] = True
+        person_sets = [x for x in q["names"] if len(x)>=2]
+        document_query = {"names":{x:q["names"][x] for x in person_sets}}
         tokens = set().union(*person_sets)
         source = words(row.get("source_title","")+" "+row.get("archival_reference",""))
         source = {x for x in source if len(x)>=4 and not x.isdecimal()} - tokens
         source = set(sorted(source,key=lambda x:(len(terms.get(x,())),x))[:64])
         years = set(re.findall(r"(?<!\d)[12]\d{3}(?!\d)",row.get("record_date","")))
         cited = best(citations,source)
-        people_hits = best(names,tokens)
+        primary = matcher.candidates(q)
         trees = []
-        for i in people_hits.keys() | cited.keys():
+        for i in primary.keys() | cited.keys():
             person = people[i]
-            overlap = max((len(group & people_hits[i]) for group in person_sets),default=0)
             ref = len(cited[i])
-            date = bool(years.intersection(person["years"]))
-            if (overlap<2 or not (date or ref>=2)) and ref<3:
+            if i in primary:
+                rank,lead = primary[i]
+                rank = (1,*rank,min(ref,6))
+                lead.update(citation_words=ref)
+            elif ref>=3:
+                rank = (0,min(ref,6))
+                lead = dict(tree=person["tree"],person=person["person"],name_words=0,
+                            citation_words=ref,event_year=False,place_words=0,event_type=False,
+                            basis="citation_only",identity_verified=False)
+            else:
                 continue
-            trees.append((overlap*3+min(ref,6)+date,i,dict(tree=person["tree"],person=person["person"],
-                name_words=overlap,citation_words=ref,event_year=date,identity_verified=False)))
-        trees.sort(key=lambda x:(-x[0],x[1]))
+            trees.append((rank,i,lead))
+        trees.sort(key=lambda x:(x[0],-x[1]),reverse=True)
         docs = []
-        for key,hit in best(terms,source|tokens|years).items():
+        for key,hit in best(terms,source|tokens|years|q["places"]).items():
             overlap = max((len(group & hit) for group in person_sets),default=0)
             unique = {x for x in hit & source if len(terms[x])<=max(2,len(texts)//4)}
             date = bool(hit & years)
             if len(unique)<2 and overlap<2 and not (unique and date):
                 continue
             def window(item):
-                line,local = item
+                position,(line,local) = item
                 same_name = max((len(group & local) for group in person_sets),default=0)
                 rare = len(unique & local)
                 year = bool(years & local)
-                return (3*same_name+2*min(rare,8)+year,-line,same_name,rare,year)
-            eligible = (x for x in map(window,chunks[key]) if x[3]>=2 or (x[2]>=2 and (x[3] or x[4])))
+                place = len(q["places"] & local)
+                return (int(same_name>=2),int(bool(place))+int(year),same_name,rare,year,place,-line,-position)
+            eligible = (x for x in map(window,enumerate(chunks[key])) if x[3]>=2 or (x[2]>=2 and (x[3] or x[1])))
             winner = max(eligible,default=None)
             if winner is None:
                 continue
-            score,neg,overlap,distinctive,date = winner
+            name_hit,context_hits,overlap,distinctive,date,place,neg,position = winner
+            score = 100*name_hit+20*context_hits+3*overlap+2*min(distinctive,8)
+            _,basis = bio.name_match(document_query,[chunks[key][-position][1]])
             digest = row.get("sha256","").strip().lower()
             match = hashes[key]==digest if digest else None
             reason = dict(file=key,sha256=hashes[key],name_words=overlap,distinctive_source_words=distinctive,extracted_line=-neg,
-                          record_year=date,digest_matches=match,original_verified=False,
-                          relation="different_bytes" if match is False else "same_bytes" if match else "text_lead")
+                          record_year=date,place_words=place,digest_matches=match,original_verified=False,
+                          relation="different_bytes" if match is False else "same_bytes" if match else "text_lead",
+                          **basis)
             docs.append((score,key,reason))
         docs.sort(key=lambda x:(x[2]["digest_matches"] is not True,-x[0],x[1]))
         totals["with_documents"] += bool(docs)
@@ -208,6 +221,9 @@ def review(r,app,catalog,files,rows,resolved,offset,limit,artifact,cursor,docume
                     "not_found_in_scope":"check_other_local_collections",
                     "external_reference":"check_local_export_before_external_access"}.get(outcome,step)
         results.append(dict(artifact_id=aid,line=line,state=state,next_action=step,
+             register_people=context.describe(aid,r),
+             biographical_candidates=sum(v[1]["basis"]=="biographical_candidate" for v in primary.values()),
+             refn_only_candidates=sum(v[1]["basis"]=="refn_only" for v in primary.values()),
              outcome=outcome,reference_state=reference,identical_files=copies,
              candidate_digest_mismatches=sum(x[2]["digest_matches"] is False for x in docs),
              documents=[d[2] for d in docs[cursor:cursor+candidate_limit]],people=[t[2] for t in trees[cursor:cursor+candidate_limit]],

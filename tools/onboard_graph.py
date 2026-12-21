@@ -20,6 +20,8 @@ def database(files,rows):
             CREATE INDEX by_name ON mentions(name);
             CREATE TABLE events(subject INTEGER REFERENCES mentions, kind TEXT, value TEXT);
             CREATE TABLE pending_events(subject INTEGER REFERENCES mentions, kind TEXT, value TEXT);
+            CREATE TABLE mention_details(subject INTEGER REFERENCES mentions, field TEXT, value TEXT);
+            CREATE INDEX by_detail ON mention_details(field,value);
             CREATE TABLE links(subject INTEGER REFERENCES mentions, role TEXT, relative INTEGER REFERENCES mentions);
             CREATE VIEW review_queue AS SELECT * FROM mentions WHERE review=1;
         """)
@@ -31,6 +33,9 @@ def database(files,rows):
                 return db.execute("INSERT INTO mentions(path,line,end_line,name,review,ged_id) VALUES(?,?,?,?,?,?)",
                                   (row["path"],row["line"],row.get("end_line",row["line"]),row[key],row["review"],ged_id)).lastrowid
             subject = mention("name",1)
+            for field in ("place","birth_place","death_place","event_type","event_date"):
+                if row.get(field):
+                    db.execute("INSERT INTO mention_details VALUES (?,?,?)",(subject,field,row[field]))
             for i,key in enumerate(("father","mother","spouse"),2):
                 if row[key]:
                     db.execute("INSERT INTO links VALUES (?,?,?)",(subject,key,mention(key,i)))

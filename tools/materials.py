@@ -218,7 +218,10 @@ def main(args, r, app):
     p.add_argument("artifact")
     p.add_argument("target")
     p.add_argument("--approve")
-    p.add_argument("--package",nargs=2,metavar=("FOLDER","MANIFEST_SHA256"))
+    p.add_argument("--unassigned",action="store_true")
+    source = p.add_mutually_exclusive_group()
+    source.add_argument("--package",nargs=2,metavar=("FOLDER","MANIFEST_SHA256"))
+    source.add_argument("--archive",nargs=2,metavar=("ZIP_OR_SNAPSHOT","SHA256"))
     p.add_argument("--json",action="store_true",required=True)
     a = parser.parse_args(args)
     if a.action=="rescue":
@@ -295,7 +298,13 @@ def rescue(a,r,app):
         r.events["text"](a.artifact,r.UNSAFE_CARD)
         digest = selected[0].get("sha256","").strip().lower()
         require(re.fullmatch(HASH,digest),"registered digest required")
-        if a.package:
+        conflicts = app.load("link_repair",r.ROOT).shared(rows)
+        disputed = any(x["sha256"]==digest and x["review_source"] for x in conflicts)
+        require(not disputed or a.unassigned,"conflicting sources, use --unassigned for a neutral review copy")
+        if a.archive:
+            history = app.load("link_archive", r.ROOT)
+            item,body,extension = history.rescue(r,app,a.archive,digest)
+        elif a.package:
             api = Materials(r,app)
             folder = external(a.package[0],r,app)
             require(not target.is_relative_to(folder),"keep recovery outside the backup")
@@ -322,10 +331,11 @@ def rescue(a,r,app):
             require(r.sha(body)==digest,"version changed")
             extension = ".txt"
         shared = sum(row.get("sha256","").strip().lower()==digest for _,row in rows)
-        result = dict(schema=1,workspace=workspace,revision=r.revision(db),artifact_id=a.artifact,
+        result = dict(schema=1,workspace=workspace,revision=r.revision(db),artifact_id=None if a.unassigned else a.artifact,
+                      unassigned=a.unassigned,shared_source_review=disputed,
                       sha256=digest,source=item,shared_digest_rows=shared,output=digest+extension,
                       human_review_required=True,original_verified=False,register_changed=False)
-        plan = r.sha(app.load("dispatch",r.ROOT).encode([result,str(target),a.package]))
+        plan = r.sha(app.load("dispatch",r.ROOT).encode([result,str(target),a.package,a.archive,a.artifact]))
         result.update(review_sha256=plan,restored=False)
         if a.approve is not None:
             require(plan==a.approve,"stale recovery plan")
@@ -340,6 +350,9 @@ def rescue(a,r,app):
                     r.verify_snapshot(db,True)
                 if a.package:
                     api.verify(folder,a.package[1],max_member=api.capture.LIMIT)
+                if a.archive:
+                    require(history.rescue(r,app,a.archive,digest)==(item,body,extension),
+                            "archive changed during rescue")
                 external(a.target,r,app,new=True)
                 app.recheck()
                 require(workspace==r.workspace_id() and os.path.samestat(parent,target.parent.lstat()))

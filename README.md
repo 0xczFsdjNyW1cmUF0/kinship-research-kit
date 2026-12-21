@@ -2,7 +2,7 @@
 
 [Русский](README.ru.md) · [Connect an agent](AGENT-SETUP.md) · [Guide](GUIDE.en.md)
 
-**Local RC.2 candidate** supports reviewed skill versions 1.80.0 and 1.81.0. Preview registered files and SHA-256 hashes before transfer. Incomplete references stay open for review.
+**Local RC.2 candidate** supports reviewed skill versions 1.80.0 and 1.81.0.
 
 **Why send an AI agent back to the archive for a record you already have?**
 
@@ -24,10 +24,11 @@ Pair Kinship Research Kit with [ex-ussr-kinship-research](https://github.com/Den
 
 | Situation | What Kit does |
 |---|---|
+| You know a name, place, date or event | Finds biographical entries across registers and local notes, including leads without a scan. Shows which details match the same GEDCOM event. |
 | An agent is about to repeat a search | Compares archive references. Shows gaps and reviewed ranges from confirmed `cards-v2` events. Similar names alone never establish coverage. |
 | Two agents choose the same pages | Checks numeric ranges for overlaps when reserving work in one store. Preserves conflicting drafts. |
 | Scans were renamed or copied | Matches SHA-256 and distinguishes a file match from a fully checked multi-file citation. |
-| A source path is missing | Looks for leads in text and GEDCOM citations. Leaves ambiguous matches for review. |
+| A source path is missing | Searches selected backups and compares citations. On macOS, it can also compare a crop or compressed image with a suspected original. Preview a repair, then apply or undo the reviewed batch. |
 | You correct a surname reading | Identifies affected decisions and keeps their history. The agent brings doubtful scans to a human reader. |
 
 **Record each search once.** Kit exports results to the standard `search-log.csv` and attaches a verified skill SQLite snapshot read-only. The agent reconciles CSV changes and rebuilds the snapshot after edits. [How it works](GUIDE.en.md).
@@ -35,7 +36,9 @@ Pair Kinship Research Kit with [ex-ussr-kinship-research](https://github.com/Den
 <details>
 <summary><strong>First run with a GEDCOM, loose documents or multiple cases</strong></summary>
 
-Point your agent at a folder. `project open --json` checks skill compatibility, local instructions and case contents. The agent reviews the migration plan and selects a new destination. After interruption, `project recover` helps resume verification or repeat migration separately.
+Point your agent at a folder. `project open --json` checks skill compatibility, local instructions and case contents. The first migration plan shows people, places, dates and events before copying anything. The agent reviews the scope and selects a new destination. After interruption, `project recover` helps resume verification or repeat migration separately.
+
+Family testimony, hypotheses and contradictory accounts keep their wording and status. A person can be in the register without a scan. Kit checks declared files separately and shows how each source relates to the person.
 
 - **With GEDCOM.** Kit catalogs material and connects citations to tree records. Multiple trees can be combined in a separate draft. Ambiguous pairs remain distinct.
 - **Loose files only.** Kit extracts mentions, suggests links and builds a GEDCOM draft when enough information survives. Missing generations and unclear handwriting need human attention.
@@ -118,6 +121,7 @@ Append each command below to `python3 -IB -X utf8 toolkit.py --profile "$PROFILE
 | Question | Short command | Example response |
 |---|---|---|
 | Where do both spellings occur? | `lookup Ivanov Ivakov` | `"excerpts_only":true` |
+| What do we already know about this person? | `store person P1 --biography --json` | `"direct_person_link":true` |
 | Which claims have local files? | `lookup --claim C1 --claim C2` | `"details_omitted":true` |
 | Where can I find a missing link? | `project relink --investigate --json` | `"suggestions_only":true` |
 | Do the registers agree? | `sync-registers --json` | `"next_action":"case_audit"` |

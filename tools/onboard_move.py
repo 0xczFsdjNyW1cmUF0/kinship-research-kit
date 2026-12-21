@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
+import sys
 import tempfile
 
 
@@ -36,6 +38,25 @@ def approved(report, pin):
 def root_of(group):
     path = Path(group)
     return path.parent if path.name=="registers" else path
+
+
+def portable_key(key, check):
+    """Keep local device-name aliases reversible through the migration receipt."""
+    try:
+        check(key)
+        return key
+    except ValueError:
+        if os.name!="posix":
+            raise
+    parts = []
+    for part in key.split("/"):
+        stem = part.split(".",1)[0].rstrip(" ").upper()
+        if re.fullmatch(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]",stem):
+            part = "krk-device-" + part
+        parts.append(part)
+    safe = "/".join(parts)
+    check(safe)
+    return safe
 
 
 def routing(r, app, report):
@@ -123,7 +144,8 @@ def routing(r, app, report):
 
     for item in report["files"]:
         key,kind = item["path"],item["kind"]
-        parts = check_key(key)
+        safe = portable_key(key,check_key)
+        parts = key.split("/")
         require(key==Path(key).as_posix() and not Path(key).is_absolute() and
                 key.isprintable() and all(not p.startswith(".") for p in parts) and
                 key not in seen and type(item["bytes"]) is int and item["bytes"]>=0 and
@@ -148,6 +170,10 @@ def routing(r, app, report):
             excluded.append(dict(path=key,reason=reason,kind=kind,
                                  sha256=item["sha256"],bytes=item["bytes"]))
             continue
+        if safe!=key:
+            require((key,item["sha256"]) not in pinned and kind in ("document","note","media"),
+                    "registered or structural name needs review")
+            dest = Path(portable_key(dest.as_posix(),check_key))
         name = dest.as_posix()
         check_key(name)
         for parent in dest.parents:
@@ -156,6 +182,8 @@ def routing(r, app, report):
         require(r.canonical(name) not in names,"colliding destination names")
         names[r.canonical(name)] = None
         copied.append(dict(path=key,kind=kind,destination=name,sha256=item["sha256"],bytes=item["bytes"]))
+        if safe!=key:
+            copied[-1]["portable_source"] = safe
         if archive_copy:
             for parent in path.parents:
                 require(names.setdefault(r.canonical(parent.as_posix()),parent)==parent,"colliding archive directories")
@@ -169,9 +197,67 @@ def routing(r, app, report):
 
 
 def checked_bytes(r, row):
-    body = r.read(row["path"],exact=True)
+    body = r.read(row["path"],exact=True,limit=row["bytes"])
     require(r.sha(body)==row["sha256"] and len(body)==row["bytes"],"pending: source changed during migration")
     return body
+
+
+def clone_api():
+    if sys.platform!="darwin" or not hasattr(os,"O_NOFOLLOW_ANY"):
+        return None
+    import ctypes
+    library = ctypes.CDLL(None,use_errno=True)
+    if not hasattr(library,"fclonefileat") or not hasattr(library,"flistxattr"):
+        return None
+    clone = library.fclonefileat
+    clone.argtypes = (ctypes.c_int,ctypes.c_int,ctypes.c_char_p,ctypes.c_uint32)
+    attributes = library.flistxattr
+    attributes.argtypes = (ctypes.c_int,ctypes.c_void_p,ctypes.c_size_t,ctypes.c_int)
+    attributes.restype = ctypes.c_ssize_t
+    return clone, attributes
+
+
+def cloneable(stream, attributes):
+    info = os.fstat(stream.fileno())
+    return (stat.S_IMODE(info.st_mode)==0o600 and not getattr(info,"st_flags",0)
+            and attributes(stream.fileno(),None,0,0)==0)
+
+
+def copy_input(r, app, row, target, api):
+    """Prefer a new, independent copy-on-write inode on the same local APFS volume."""
+    data = checked_bytes(r,row)
+    require(shutil.disk_usage(target.parent).free>=RESERVE,"migration disk reserve")
+    if api and len(data)>=32768:
+        import ctypes
+        import errno
+        clone, attributes = api
+        source = r.ROOT/row["path"]
+        flags = os.O_RDONLY|os.O_NOFOLLOW_ANY|os.O_NONBLOCK
+        with os.fdopen(os.open(source,flags),"rb") as stream:
+            info = os.fstat(stream.fileno())
+            r.boundary["restricted"](info)
+            require(os.path.samestat(info,source.lstat()) and info.st_size==len(data))
+            if cloneable(stream,attributes):
+                folder = os.open(target.parent,flags|os.O_DIRECTORY)
+                try:
+                    require(os.path.samestat(os.fstat(folder),target.parent.lstat()))
+                    # CLONE_NOOWNERCOPY. The kernel refuses existing names.
+                    if clone(stream.fileno(),folder,os.fsencode(target.name),2)==0:
+                        with os.fdopen(os.open(target.name,flags,dir_fd=folder),"rb") as output:
+                            copied = os.fstat(output.fileno())
+                            r.boundary["restricted"](copied)
+                            require(not os.path.samestat(info,copied) and os.path.samestat(copied,target.lstat())
+                                    and cloneable(output,attributes) and output.read(len(data)+1)==data,
+                                    "cloned material changed")
+                            os.fsync(output.fileno())
+                        return
+                    code = ctypes.get_errno()
+                    if code not in (errno.EXDEV,errno.ENOTSUP,errno.ENOSYS):
+                        raise OSError(code,"material clone failed")
+                finally:
+                    os.close(folder)
+    require(shutil.disk_usage(target.parent).free>=RESERVE+len(data),"migration disk reserve")
+    app.write_new(target,data)
 
 
 def build_index(app,new,copied,details):
@@ -286,7 +372,7 @@ def unresolved_links(app,new,copied,complete,assets,verified,read_row):
                     summary[state] = summary.get(state,0)+1
                     if state in {"verified","path_only","by_digest"}:
                         mapped.append(dict(line=line,files=locations,state=state))
-                    elif state!="external":
+                    elif state not in {"external","review_locator"}:
                         unresolved.append(dict(path=key,line=line,field=field,reason=state))
     return unresolved,summary,mapped
 
@@ -302,8 +388,7 @@ def migrate(r,app,report,destination,review_sha256,rescan,*,review=None):
     source = r.ROOT.lstat()
     parent = dest.parent.lstat()
     copied,excluded,complete = routing(r,app,report)
-    require(shutil.disk_usage(dest.parent).free >= RESERVE+sum(x["bytes"]*(1+int("registered_copy" in x)) for x in copied),
-            "insufficient space for migration")
+    api = clone_api() if source.st_dev==parent.st_dev else None
     initial = {}
     extra = []
     for row in copied:
@@ -327,6 +412,15 @@ def migrate(r,app,report,destination,review_sha256,rescan,*,review=None):
                 generated[key]==r.sha(body),"unsafe or changed derived note")
         keys.add(r.canonical(key))
     initial.update(derived)
+    # Budget actual store inputs and index space separately from media clones.
+    # A filesystem refusing a clone must pass the full byte-copy check above.
+    store_bytes = sum(map(len,initial.values()))
+    required = 6*store_bytes + 16384*len(copied) + 16*1024**2
+    required += sum(x["bytes"]*(1+int("registered_copy" in x))
+                    for x in extra if not api or x["bytes"]<32768)
+    if review:
+        required += sum(map(len,review[1].values()))
+    require(shutil.disk_usage(dest.parent).free >= RESERVE+required,"insufficient space for migration")
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         app.check_folder(Path(tmp))
         stage = Path(tmp)/"workspace"
@@ -339,14 +433,12 @@ def migrate(r,app,report,destination,review_sha256,rescan,*,review=None):
             target = stage/row["destination"]
             target.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
             app.check_folder(target.parent)
-            require(shutil.disk_usage(stage).free>=RESERVE+row["bytes"],"migration disk reserve")
-            app.write_new(target,checked_bytes(r,row))
+            copy_input(r,app,row,target,api)
             if "registered_copy" in row:
                 original = stage/row["registered_copy"]
                 original.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
                 app.check_folder(original.parent)
-                require(shutil.disk_usage(stage).free>=RESERVE+row["bytes"],"migration disk reserve")
-                app.write_new(original,checked_bytes(r,row))
+                copy_input(r,app,row,original,api)
         if review:
             summary,payload = review
             for key,body in payload.items():
@@ -372,8 +464,12 @@ def migrate(r,app,report,destination,review_sha256,rescan,*,review=None):
         unresolved,link_counts,mapped = check_links(app,new,copied,complete,verified)
         result = receipt(report,review_sha256,copied,excluded,complete,revision,index_revision,
                          unindexed,unresolved)
+        if "biography" in report:
+            result["biography"] = report["biography"]["summary"]
         result.update(link_summary=link_counts,local_references=mapped,
                       metadata_only=sum(bool(x.get("metadata_only")) for x in details))
+        if any(x["kind"]=="archived_tree" for x in copied):
+            result["archived_tree_metadata"] = True
         if result["metadata_only"]:
             result["pending"] = True
             result["pending_reasons"].append("review_metadata_only")

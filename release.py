@@ -28,9 +28,12 @@ tools/test_agent_link.py
 tools/migration_recovery.py
 tools/link_sources.py
 tools/link_review.py
+tools/biography.py
 tools/link_origins.py
 tools/link_media.py
 tools/link_repair.py
+tools/link_archive.py
+tools/image_compare.swift
 tools/helper_skills.py
 tools/relink.py
 tools/test_relink.py
@@ -42,6 +45,7 @@ tools/test_intake.py
 tools/local_first.py
 tools/test_local_first.py
 tools/register_sync.py
+tools/register_groups.py
 tools/test_register_sync.py
 tools/search_once.py
 tools/test_search_once.py
