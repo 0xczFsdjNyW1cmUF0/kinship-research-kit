@@ -6,8 +6,8 @@ import re
 
 
 MIB = 1024**2
-MAX_INPUT = 96*MIB
-MAX_TEXT = 32*MIB
+MAX_INPUT = 192*MIB
+MAX_TEXT = 64*MIB
 MAX_TREE = 16*MIB
 MAX_PEOPLE = 50000
 MAX_CITATIONS = 16*MIB
@@ -126,7 +126,7 @@ def citations(person,records,reader,r,stats):
     return result
 
 
-def sources(r,app,catalog):
+def sources(r,app,catalog,statuses=None):
     """Return texts keyed by physical copy, person rows and anonymous scope counters."""
     reader = app.load("onboard_text",r.ROOT)
     validator = app.load("validate_gedcom",r.ROOT)
@@ -167,11 +167,14 @@ def sources(r,app,catalog):
             trees.append(dict(tree=key,person=person,name=info["name"],
                               years=list(dict.fromkeys(info["years"])),
                               citations=citations(person,records,reader,r,stats)))
+    if statuses is None:
+        statuses = {}
     supported = reader.PLAIN | reader.OFFICE | {".json",".htm",".html",".eml"}
     for key,digest in sorted(catalog["documents"].items()):
         original = key.removesuffix(".data") if key.startswith("imported-documents/") else key
         ext = Path(original).suffix.casefold()
         if ext not in supported or "krk-extracts" in Path(key).parts:
+            statuses[key] = "unsupported"
             stats["unsupported_documents"] += 1
             continue
         try:
@@ -182,18 +185,22 @@ def sources(r,app,catalog):
             if status=="limit":
                 raise Limit
             if not text:
+                statuses[key] = "unsafe" if status=="unsafe" else "unreadable"
                 stats["unsafe_documents" if status=="unsafe" else "unreadable_documents"] += 1
                 continue
             if not reader.safe_value(text,r.UNSAFE_CARD):
+                statuses[key] = "unsafe"
                 stats["unsafe_documents"] += 1
                 continue
             size = len(text.encode())
             if stats["text_bytes"]+size>MAX_TEXT:
                 raise Limit
         except Limit:
+            statuses[key] = "limited"
             stats["limited_documents"] += 1
             stats["limits_reached"] = True
             continue
+        statuses[key] = "extracted" if status=="ok" else "partial"
         texts[key] = text
         stats["text_bytes"] += size
         stats["partial_texts"] += status!="ok"

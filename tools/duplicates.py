@@ -90,6 +90,7 @@ def lookup(a, r, app):
     cat = json.loads(raw, object_pairs_hook=r.unique_object)
     require(type(cat["schema"]) is int and cat["schema"] == 1 and
             cat["workspace"] == r.workspace_id(), "wrong catalog or workspace")
+    catalog.check_scope(cat,r,index)
     data = r.reviewed_input(a.download, a.sha256, "download", limit=capture.LIMIT)
     ext = capture.suffix(data)
     tree = gate.selected_file(cat["tree"], {".ged"}, index, tree=True)

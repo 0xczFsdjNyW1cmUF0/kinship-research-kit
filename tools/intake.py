@@ -3,6 +3,7 @@ import argparse
 from contextlib import closing, redirect_stdout
 import io
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,16 +16,44 @@ def document_filter(r,app,index,move):
     extensions = move.NOTES | move.DOCUMENTS | app.load("dispatch",r.ROOT).MEDIA
     skip = (index.SKIP - {"gedcom-working"}) | move.RESERVED | {"unassigned-registers","imported-registers","registers"}
     controls = move.CONTROL | {"worklog","checkpoint-details","research-plan"}
-    def allowed(key,tree=False):
+    def allowed(key,tree=False,*,registered_tree=False):
         path = Path(key)
         if (key in r.REGISTERS or path.stem.casefold() in controls or
                 path.name.casefold() in r.boundary["POLICY_NAMES"] or
-                any(p.startswith(".") or p.casefold() in skip for p in path.parts)):
+                any(p.startswith(".") or (p.casefold() in skip and not (registered_tree and tree and p=="originals")) for p in path.parts)):
             return False
         ext = path.suffix.casefold()
         return tree or ("gedcom-working" not in path.parts and
                 (ext in extensions or (path.parts[0]=="imported-documents" and ext==".data")))
     return allowed
+
+
+def registered(r,app,rows,tree=None,compare=None):
+    """Match only explicitly pinned files, never expand a sibling case."""
+    index = app.load("local_index",r.ROOT)
+    allowed = document_filter(r,app,index,app.load("onboard_move",r.ROOT))
+    scan = dict(files=set(),issues={},directories={})
+    r.boundary["workspace"](r.ROOT,scan)
+    if scan["issues"]:
+        raise ValueError("incomplete material inventory")
+    pins = {(row.get("local_path"),row.get("sha256","").strip().lower()) for _,row in rows}
+    for pin in (tree,compare):
+        if pin and not allowed(pin[0],tree=Path(pin[0]).suffix.casefold()==".ged"):
+            raise ValueError("use a working copy")
+    if compare:
+        pins.add(tuple(compare))
+    if tree:
+        if Path(tree[0]).suffix.casefold()!=".ged":
+            raise ValueError("expected GEDCOM")
+        pins.add(tuple(tree))
+    wanted = {k for k,d in pins if k in scan["files"] and re.fullmatch("[0-9a-f]{64}",d)
+              and allowed(k,tree=Path(k).suffix.casefold()==".ged",registered_tree=True)}
+    for key in wanted:
+        r.events["text"](key,r.UNSAFE_CARD)
+    result = r.verified_digests(wanted)
+    if tree and result.get(tree[0])!=tree[1]:
+        raise ValueError("selected tree unavailable or changed")
+    return result
 
 
 def scope(r,app):

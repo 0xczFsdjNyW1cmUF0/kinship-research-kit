@@ -12,9 +12,9 @@ def require(ok, message="invalid local catalog"):
 
 
 TEXT = {".txt",".md"}
-ARTIFACT = re.compile(r"(?<!\w)A-?\d+(?!\w)")
+ARTIFACT = re.compile(r"(?<![\w-])A-?[0-9]+(?![\w-])")
 REGISTER = "registers/artifact-register.csv"
-WORD = re.compile(r"[^\W_]+(?:-[^\W_]+)*")
+WORD = re.compile(r"\w+(?:-\w+)*")
 FILENAME = re.compile(r"[\w.-]+\.(?:png|jpe?g|tiff?|pdf|djvu|heic|webp|jp2|txt|md)\b",re.I)
 
 
@@ -53,8 +53,38 @@ def digest_only(key):
             key.startswith("imported-documents/") and Path(key).suffix.lower() in {".tsv",".csv"})
 
 
-def inventory(index,gate,r,tables=False):
-    for key,stamp in (index.inventory(include_markdown=True) if tables else index.inventory()):
+def foreign_roots(keys,r):
+    """A pinned tree can be selected independently of the surrounding case."""
+    roots = set()
+    for key in keys:
+        path = Path(key)
+        if path.name not in r.case_format["TABLES"] or path.parent==Path("registers"):
+            continue
+        group = path.parent
+        roots.add(group.parent if group.name=="registers" else group)
+    require(Path(".") not in roots,"ambiguous register layout")
+    return roots
+
+
+def check_scope(cat,r,index):
+    markers = set()
+    for _ in index.inventory(markers=(set(r.case_format["TABLES"]),markers)):
+        pass
+    roots = foreign_roots(markers,r)
+    if roots:
+        require(not any(roots.intersection(Path(key).parents) for key in cat["documents"]),
+                "foreign case documents, refresh catalog")
+
+
+def inventory(index,gate,r,tables=False,*,excluded_roots=None):
+    markers = set()
+    entries = dict(index.inventory(include_markdown=tables,markers=(set(r.case_format["TABLES"]),markers)))
+    roots = foreign_roots(markers,r)
+    if excluded_roots is not None:
+        excluded_roots.update(roots)
+    for key,stamp in entries.items():
+        if roots and roots.intersection(Path(key).parents):
+            continue
         if Path(key).suffix.lower() in gate.MEDIA | TEXT or key==REGISTER or (tables and digest_only(key)):
             yield key,stamp
 
@@ -112,7 +142,8 @@ def build(a,r,index,gate,validate,*,checks=None):
     records = tree_data(raw,validate,r)
     sources = [node for node in records.values() if node["kind"]=="SOUR"
                and any("source_digest" in part for part in node["parts"])]
-    scanned = dict(inventory(index,gate,r,bool(sources)))
+    foreign = set()
+    scanned = dict(inventory(index,gate,r,bool(sources),excluded_roots=foreign))
     files = {k:v for k,v in scanned.items() if not digest_only(k)}
     excluded = set()
     for key in scanned:
@@ -208,7 +239,9 @@ def build(a,r,index,gate,validate,*,checks=None):
             for key in part.get("digest_files",[]):
                 hashes[key] = part["source_digest"]
     def unchanged():
-        require(scanned==dict(inventory(index,gate,r,bool(sources))) and r.read(tree,exact=True)==raw,"changed inputs")
+        current = set()
+        require(scanned==dict(inventory(index,gate,r,bool(sources),excluded_roots=current))
+                and current==foreign and r.read(tree,exact=True)==raw,"changed inputs")
     unchanged()
     if checks is not None:
         checks.append(unchanged)
@@ -217,7 +250,7 @@ def build(a,r,index,gate,validate,*,checks=None):
                 origins={k:{p:sorted(v) for p,v in paths.items()} for k,paths in origins.items()},
                 declared={k:v for k,v in declared.items() if re.fullmatch("[a-f0-9]{64}",v)},
                 hash_info=hash_info,source_digests=stats,
-                excluded_unsafe=len(excluded),undecodable=skipped,coverage_complete=False)
+                foreign_cases=len(foreign),excluded_unsafe=len(excluded),undecodable=skipped,coverage_complete=False)
 
 
 def event_view(records,owner,part):
@@ -258,6 +291,7 @@ def find(a,r,index,gate,app,*,return_catalog=False):
     data = r.reviewed_input(a.catalog,a.digest,"catalog")
     cat = json.loads(data,object_pairs_hook=r.unique_object)
     require(cat["schema"]==1 and cat["workspace"]==r.workspace_id(),"wrong workspace")
+    check_scope(cat,r,index)
     check_policy_origins(cat,r)
     tree = gate.selected_file(cat["tree"],{".ged"},index,tree=True)
     require(r.sha(r.read(tree,exact=True))==cat["sha256"],"changed tree")
@@ -289,7 +323,6 @@ def lookup(a,r,index,gate,cat,checked,xref,event,*,batch=False):
     families = {x:tag for part in records[xref]["parts"] for tag,x in part["refs"]
                 if tag in {"FAMS","FAMC"} and x in records and records[x]["kind"]=="FAM"}
     events,context = [],[]
-    labels = {xref}
     for owner in [xref,*sorted(families)]:
         for part in records[owner]["parts"]:
             if part["tag"]==event:
@@ -300,42 +333,59 @@ def lookup(a,r,index,gate,cat,checked,xref,event,*,batch=False):
                 context.append(event_view(records,owner,part))
     paths = set()
     digest_paths = set()
-    event_labels = {x for e in events for row in e["records"] for x in row["artifacts"]}
+    # GEDCOM XREFs belong to this tree. Even a source named A-0001
+    # cannot identify an artifact in the workspace register by spelling.
+    source_ids = {x for x,node in records.items() if node["kind"]=="SOUR"}
+    event_sources = {x for e in events for row in e["records"] for tag,x in row["refs"] if tag=="SOUR"}
+    reserved = source_ids | event_sources
     for entry in events+context:
         for row in entry["records"]:
-            labels.add(row["owner"])
-            labels.update(row["artifacts"])
+            row["artifacts"] = [aid for aid in row["artifacts"] if aid not in reserved]
             paths.update(row["files"])
             for key in row.get("digest_files",[]):
                 require(row["source_digest"]==cat["documents"][key])
                 digest_paths.add(key)
                 paths.add(key)
             paths.update(row["hints"])
+    event_labels = {x for e in events for row in e["records"] for x in row["artifacts"]}
+    event_files = {key for e in events for row in e["records"]
+                   for key in [*row["files"],*row.get("digest_files",[])]}
+    event_hashes = {cat["documents"][key] for key in event_files if key!=REGISTER}
+    by_bytes = {aid for aid,digest in cat["declared"].items() if digest in event_hashes}
+    event_labels.update(by_bytes)
     candidates = []
+    mentions = defaultdict(list)
+    # Keep person mentions as contextual leads. Do not expand an entire
+    # family or unrelated citation into candidates for this event.
+    labels = event_labels | ({xref} if not ARTIFACT.fullmatch(xref) else set())
     for label in sorted(labels):
         for key,line in cat["mentions"].get(label,[]):
-            candidates.append([label,key,line])
+            if key!=REGISTER or label in event_labels:
+                mentions[label,key].append(line)
         for key in cat["links"].get(label,[]):
-            candidates.append([label,key,None])
+            if label in event_labels or REGISTER not in cat["origins"].get(label,{}).get(key,[]):
+                candidates.append([label,key,None])
+    candidates.extend([label,key,lines[0]] for (label,key),lines in mentions.items())
     def priority(item):
         label,key,line = item
-        direct = "registers/artifact-register.csv" in cat["origins"].get(label,{}).get(key,[])
+        direct = line is None and REGISTER in cat["origins"].get(label,{}).get(key,[])
         matched = direct and cat["documents"][key]==cat["declared"].get(label)
-        return (0 if label in event_labels else 1 if label==xref else 2,
-                -1 if matched else 0 if direct else 1 if line is None else 2)
+        if matched:
+            return (0 if key in event_files else 1 if label in by_bytes else 2,0)
+        return (3 if label in event_labels else 4,0 if direct else 1 if line is None else 2)
     candidates.sort(key=priority)
     page = candidates[a.offset:a.offset+a.limit]
+    grouped = [dict(label=label,file=key,lines=mentions[label,key])
+               for label,key,line in page if line is not None and len(mentions[label,key])>1]
     paths.update(row[1] for row in page)
-    if event_labels and REGISTER in cat["documents"]:
+    if (event_labels or event_sources) and REGISTER in cat["documents"]:
         paths.add(REGISTER)
     mismatches = []
     matches = []
-    warnings = {}
+    warnings = {aid:info["warnings"] for aid in sorted(event_labels)
+                if (info:=cat.get("hash_info",{}).get(aid)) and info["warnings"]}
     for label,key,line in page:
         info = cat.get("hash_info",{}).get(label)
-        if info and info["warnings"]:
-            paths.add(REGISTER)
-            warnings[label] = info["warnings"]
         if line is None:
             sources = cat["origins"].get(label,{}).get(key,[])
             paths.update(sources)
@@ -345,7 +395,8 @@ def lookup(a,r,index,gate,cat,checked,xref,event,*,batch=False):
             elif info and REGISTER in sources and label in cat["declared"]:
                 matches.append(dict(artifact_id=label,file=key,sha256=cat["documents"][key],
                                     registered_path=key in info["named"],copy_count=info["copy_count"],
-                                    independence_verified=False))
+                                    event_file=key in event_files,event_digest_match=label in by_bytes,
+                                    event_verified=False,independence_verified=False))
     files = {}
     for key in sorted(paths):
         if key!="registers/artifact-register.csv":
@@ -367,7 +418,11 @@ def lookup(a,r,index,gate,cat,checked,xref,event,*,batch=False):
         context = dict(count=len(context))
     return dict(schema=1,xref=xref,event=event,tree_sha256=cat["sha256"],events=events,details_omitted=a.brief,
                 context=context,hash_mismatches=mismatches,hash_matches=matches,hash_warnings=warnings,
-                candidates=page,documents=files,candidate_count=len(candidates),
+                candidates=page,documents=files,candidate_count=len(candidates),grouped_mentions=grouped,
+                foreign_cases=cat.get("foreign_cases",0),
+                event_digest_artifacts=sorted(by_bytes),gedcom_source_ids=sorted(event_sources),
+                source_id_collisions=sorted(x for x in event_sources
+                    if any(k==REGISTER for k,_ in cat["mentions"].get(x,[]))),
                 next_offset=a.offset+a.limit if len(candidates)>a.offset+a.limit else None,
                 scope="snapshot; only returned files rechecked",verified_fact=False,coverage_complete=False)
 
@@ -421,6 +476,7 @@ def main(args,r,app):
         print(json.dumps(result,sort_keys=True,separators=(",",":")))
     except (ValueError,TypeError,KeyError,AttributeError,RecursionError,IndexError,OSError) as exc:
         if type(exc) is ValueError and str(exc) in {"changed tree","changed GEDCOM","unknown XREF",
-                "wrong workspace","changed document, rebuild catalog","changed inputs","instruction references, refresh catalog"}:
+                "wrong workspace","changed document, rebuild catalog","changed inputs","instruction references, refresh catalog",
+                "foreign case documents, refresh catalog","ambiguous register layout"}:
             raise
         raise ValueError("invalid or inaccessible private catalog input") from None

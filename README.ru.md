@@ -2,6 +2,8 @@
 
 [English](README.md) · [Подключить агента](AGENT-SETUP.md) · [Руководство](GUIDE.md)
 
+**Локальный кандидат RC.2** работает с проверенными версиями скилла 1.80.0 и 1.81.0. Для переноса зарегистрированных файлов доступен предварительный план с SHA-256. Неполные ссылки остаются на проверку.
+
 **Зачем снова искать в архиве документ, который уже лежит у вас на диске?**
 
 Используйте Kinship Research Kit вместе с [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research). Скилл подсказывает, где искать и как оценить доказательства. Kit сначала проверяет сохранённые документы и журнал поисков. Агент получает нужные строки и видит, какие страницы ещё стоит посмотреть. Поиск по своим материалам работает и без скилла.
@@ -53,7 +55,7 @@
 | Токены ответов | 81 677 | **57 935** |
 | Найденные позиции | 914 | 914 |
 
-В открытом сеансе пакетный поиск сэкономил **29% токенов**. Совпали документы, версии, номера строк и признаки актуальности. Медианы десяти парных прогонов с чередованием порядка и одинаковым лимитом 64 КиБ на ответ. Если следующий вопрос зависит от ответа, используйте `krk lookup --follow`.
+В открытом сеансе пакетный поиск сэкономил **29% токенов**. Совпали документы, версии, номера строк и признаки актуальности. Медианы десяти парных прогонов с чередованием порядка и одинаковым лимитом 64 КиБ на ответ. Если следующий вопрос зависит от ответа, используйте `python3 -IB -X utf8 toolkit.py --profile "$PROFILE" lookup --follow`.
 
 **Как сократить контекст.** В отдельном поиске по пяти ID агент получил все 52 совпадения за **3 861 токен** с выдержками или за 13 509 токенов с полными строками. Полную строку можно запросить в том же сеансе.
 
@@ -111,24 +113,24 @@
 
 ## Что спросить у агента
 
-В примерах `krk` запускает Kit для уже проверенного дела. `CAT` и `HASH` — путь к каталогу и его SHA-256. В последнем столбце показаны фрагменты разных учебных ответов.
+Добавьте команды из таблицы после `python3 -IB -X utf8 toolkit.py --profile "$PROFILE"`. `CAT` и `HASH` — путь к каталогу и его SHA-256. В последнем столбце показаны фрагменты разных учебных ответов.
 
 | Задача | Короткая команда | Пример ответа |
 |---|---|---|
-| Где упоминались оба варианта фамилии? | `krk lookup Иванов Иваков` | `"excerpts_only":true` |
-| Какие факты уже подкреплены файлами? | `krk lookup --claim C1 --claim C2` | `"details_omitted":true` |
-| Где искать потерянную ссылку? | `krk project relink --investigate --json` | `"suggestions_only":true` |
-| Совпадают ли реестры с базой? | `krk sync-registers --json` | `"next_action":"case_audit"` |
-| Где подтверждение рождения? | `krk fact CAT HASH I1 BIRT --json` | `"locator":"Book 1 p25"` |
-| Какие страницы пропущены? | `krk store check-search --brief --json < plan.json` | `"gaps":[[21,25]]` |
-| Дело уже проверяют? | `krk store dispatch PLAN SHA --json` | `"decision":"in_progress"` |
-| С чего начать по ветке? | `krk branch PLAN SHA --json` | `"state":"review_new_copy"` |
-| Этот скан уже есть под другим именем? | `krk duplicates CAT HASH FILE SHA --json` | `"verified_count":2` |
-| Что должен прочитать человек? | `krk scan-review queue --json` | `"status":"unclear"` |
-| Кого могли перепутать? | `krk identity queue CAT HASH --json` | `"ambiguous":true` |
-| Что противоречит выводу? | `krk store claim C1 --brief --json` | `"against":["A3"]` |
-| Что перепроверить после правки? | `krk decisions queue --json` | `"state":"recheck"` |
-| Что изменил другой агент? | `krk draft inspect FILE SHA --json` | `"conflicting_fields":["summary"]` |
+| Где упоминались оба варианта фамилии? | `lookup Иванов Иваков` | `"excerpts_only":true` |
+| Какие факты уже подкреплены файлами? | `lookup --claim C1 --claim C2` | `"details_omitted":true` |
+| Где искать потерянную ссылку? | `project relink --investigate --json` | `"suggestions_only":true` |
+| Совпадают ли реестры с базой? | `sync-registers --json` | `"next_action":"case_audit"` |
+| Где подтверждение рождения? | `fact CAT HASH I1 BIRT --json` | `"locator":"Book 1 p25"` |
+| Какие страницы пропущены? | `store check-search --brief --json < plan.json` | `"gaps":[[21,25]]` |
+| Дело уже проверяют? | `store dispatch PLAN SHA --json` | `"decision":"in_progress"` |
+| С чего начать по ветке? | `branch PLAN SHA --json` | `"state":"review_new_copy"` |
+| Этот скан уже есть под другим именем? | `duplicates CAT HASH FILE SHA --json` | `"verified_count":2` |
+| Что должен прочитать человек? | `scan-review queue --json` | `"status":"unclear"` |
+| Кого могли перепутать? | `identity queue CAT HASH --json` | `"ambiguous":true` |
+| Что противоречит выводу? | `store claim C1 --brief --json` | `"against":["A3"]` |
+| Что перепроверить после правки? | `decisions queue --json` | `"state":"recheck"` |
+| Что изменил другой агент? | `draft inspect FILE SHA --json` | `"conflicting_fields":["summary"]` |
 
 При спорном почерке или написании агент обязан показать оригинал человеку. После `scan-review flag` Kit блокирует отрицательный итог до разрешения вопроса. Факт родства всегда требует проверки.
 
@@ -137,21 +139,21 @@
 
 | Задача | Команда | Пример ответа |
 |---|---|---|
-| Сохранить полученный файл | `krk catalog capture FILE RECEIPT SHA --json` | `"state":"saved"` |
-| Сверить ссылки пяти реестров | `krk case audit --json` | `"references_valid":true` |
-| Повторно использовать OCR печати | `krk index ocr frames.tsv 1 1` | `"reused":true` |
-| Посмотреть изменения GEDCOM | `krk identity diff CAT HASH I1 P1 BIRT RECEIPT --json` | `"tree_written":false` |
-| Проверить место для копии | `krk materials inspect LIST NEW --json` | `"space_available":true` |
-| Увидеть правку источника | `krk store impact --since 7 --json` | `"kind":"document"` |
-| Подключить локальный MCP | `krk mcp --stdio` | `tools/list → claim, person` |
+| Сохранить полученный файл | `catalog capture FILE RECEIPT SHA --json` | `"state":"saved"` |
+| Сверить ссылки пяти реестров | `case audit --json` | `"references_valid":true` |
+| Повторно использовать OCR печати | `index ocr frames.tsv 1 1` | `"reused":true` |
+| Посмотреть изменения GEDCOM | `identity diff CAT HASH I1 P1 BIRT RECEIPT --json` | `"tree_written":false` |
+| Проверить место для копии | `materials inspect LIST NEW --json` | `"space_available":true` |
+| Увидеть правку источника | `store impact --since 7 --json` | `"kind":"document"` |
+| Подключить локальный MCP | `mcp --stdio` | `tools/list → claim, person` |
 
 </details>
 
 
 ## Как начать
 
-Дайте агенту [инструкцию](AGENT-SETUP.md) и попросите выполнить [пример на вымышленных данных](GUIDE.md). Для работы с утверждениями нужен импорт одного дела со всеми пятью реестрами. Для первой описи используйте `onboard --json`, для старой базы — `case readiness --discover --json`. Для проверенного профиля в POSIX из каталога Kit задайте функцию `krk() { python3 -IB -X utf8 toolkit.py --profile "$PROFILE" "$@"; }`.
+Дайте агенту [инструкцию](AGENT-SETUP.md) и попросите выполнить [пример на вымышленных данных](GUIDE.md). Для работы с утверждениями нужен импорт одного дела со всеми пятью реестрами. Для первой описи используйте `onboard --json`, для старой базы — `case readiness --discover --json`.
 
-Для известных вариантов используйте `krk lookup Иванов Иваков` (пакет с `--also`). Для уточнений откройте `krk lookup --follow` (краткий `store search-session`). Одиночный запрос — `krk lookup Иванов`. [Как открыть строку и продолжить выдачу](GUIDE.md).
+Для известных вариантов используйте `python3 -IB -X utf8 toolkit.py --profile "$PROFILE" lookup Иванов Иваков` (пакет с `--also`). Для уточнений откройте `python3 -IB -X utf8 toolkit.py --profile "$PROFILE" lookup --follow` (краткий `store search-session`). Одиночный запрос — `python3 -IB -X utf8 toolkit.py --profile "$PROFILE" lookup Иванов`. [Как открыть строку и продолжить выдачу](GUIDE.md).
 
 Kit работает локально. Он не загружает документы из сети и не меняет дерево. Windows экспериментальна. [Безопасность](SECURITY.md) · [MIT](LICENSE)

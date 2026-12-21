@@ -34,7 +34,7 @@ jobs:
           sudo apt-get install -y tesseract-ocr tesseract-ocr-rus tesseract-ocr-eng fonts-dejavu-core
           python3 -m pip install --only-binary=:all: Pillow==12.2.0
           echo "KRK_TEST_TESSERACT=1" >> "$GITHUB_ENV"
-      - name: Test source and unpacked release
+      - name: Test source, compare unpacked files and run release doctor
         shell: bash
         run: |
           set -eu
@@ -42,10 +42,17 @@ jobs:
           python3 -IB -X utf8 -m unittest discover -s tools -v
           out="$(mktemp -d)"
           out="$(cd "$out" && pwd -P)"
-          python3 -IB release.py build "$out/kit.zip"
+          python3 -IB -X utf8 release.py build "$out/kit.zip"
           python3 -IB -m zipfile -e "$out/kit.zip" "$out/unpack"
+          python3 -IB -X utf8 - "$out/unpack/kinship-research-kit" <<'PY'
+          from pathlib import Path
+          import runpy, sys
+          collect = runpy.run_path("release.py")["collect"]
+          if collect(Path.cwd()) != collect(Path(sys.argv[1])):
+              raise SystemExit("Unpacked release names or bytes differ from source")
+          PY
           cd "$out/unpack/kinship-research-kit"
-          python3 -IB -X utf8 -m unittest discover -s tools -v
+          python3 -IB -X utf8 toolkit.py doctor --self-test
   windows-core:
     runs-on: windows-latest
     steps:
@@ -87,6 +94,7 @@ jobs:
           from pathlib import Path
           import tempfile
           import zipfile
+          import runpy
           import subprocess
           import sys
           import win32api
@@ -121,4 +129,8 @@ jobs:
               run(root, "release.py", "build", archive)
               with zipfile.ZipFile(archive) as source:
                   source.extractall(tmp)
-              check(archive.parent/"kinship-research-kit")
+              unpacked = archive.parent/"kinship-research-kit"
+              collect = runpy.run_path("release.py")["collect"]
+              if collect(root) != collect(unpacked):
+                  raise SystemExit("Unpacked release names or bytes differ from source")
+              run(unpacked, "toolkit.py", "doctor", "--self-test")

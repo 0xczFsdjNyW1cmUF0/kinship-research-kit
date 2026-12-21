@@ -29,8 +29,8 @@ sys.addaudithook(offline)
 os.umask(0o077)
 CODE = Path(__file__).resolve().parent
 TOOLS = CODE / "tools"
-KIT_VERSION = "0.1.0-rc.1"
-CASE_FORMATS = ("1.79.0", "1.80.0")
+KIT_VERSION = "0.1.0-rc.2"
+CASE_FORMATS = ("1.79.0", "1.80.0", "1.81.0")
 RESEARCH_SKILL = "ex-ussr-kinship-research"
 boundary = {} if sys.argv[1:2] in (["doctor"], ["versions"]) else runpy.run_path(str(TOOLS / "boundary.py"))
 MARK = ".toolkit-v1"

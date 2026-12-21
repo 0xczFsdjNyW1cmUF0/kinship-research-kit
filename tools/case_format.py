@@ -150,12 +150,14 @@ def stored(db):
     return result
 
 
-def inventory(source):
+def inventory(source, *, package=False):
     names = set()
     def fail(error):
         raise error
     for base, dirs, files in os.walk(source, onerror=fail):
         for name in dirs + files:
+            if package and name.casefold() in {".research-store", ".research-archive", ".toolkit-v1", ".local-index"}:
+                raise ValueError("nested workspace in case package")
             p = Path(base)/name
             info = p.lstat()
             if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
@@ -165,10 +167,16 @@ def inventory(source):
     return names
 
 
-def scan(source, load, boundary, check_folder, *, inspect_json=False):
+def scan(source, load, boundary, check_folder, *, inspect_json=False, package=False):
     check_folder(source)
     boundary["workspace"](source)
-    names = inventory(source)
+    names = inventory(source, package=package)
+    if package:
+        # Only flat exports. Refuse foreign roots before reading even a case document.
+        markers = {".research-store", ".research-archive", ".toolkit-v1", ".local-index"}
+        if (any(os.path.lexists(parent/name) for parent in source.parents for name in markers)
+                or any("/" in key and Path(key).name.casefold() in TABLES for key in names)):
+            raise ValueError("use a standalone flat case export")
     if ".toolkit-v1" in names:
         raise ValueError("use case export for a KRK workspace")
     nested = any("registers/"+key in names for key in TABLES)
@@ -291,14 +299,118 @@ def readiness(opt, db, r, app):
         raise SystemExit(2)
 
 
+def checked_material(source, item):
+    raw = source.read(item["path"], exact=True)
+    if source.sha(raw) != item["sha256"]:
+        raise ValueError("material changed during exchange")
+    return raw
+
+
+def copy_materials(source, staged, app, plan, initial):
+    for item in plan["materials"]:
+        key = item["path"]
+        if key not in initial:
+            if shutil.disk_usage(staged.ROOT).free < 5*1024**3 + item["bytes"]:
+                raise ValueError("insufficient free disk for material copy")
+            dest = staged.ROOT/key
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            app.write_new(dest, checked_material(source, item))
+        checked_material(staged, item)
+
+
+def material_plan(opt, r, app, files, revision, *, incoming=None):
+    """Join register values to independent, scoped inventory keys. Never open a locator."""
+    rows = r.boundary["register_records"]("artifacts", files["artifact-register.csv"])
+    standard = {key:r.sha(data) for key,data in files.items()}
+    plan = dict(schema=1, revision=revision, standard=standard, materials=[], gaps=[],
+                warnings=[], scope="standard_case", material_bytes=0)
+    candidates = {}
+    if opt.with_materials:
+        plan["scope"] = "registered_local_materials"
+        intake = app.load("intake", r.ROOT)
+        if incoming is None:
+            scoped = intake.scope(r, app)
+            candidates = {key:key for key in scoped["documents"] | scoped["trees"]}
+            plan["registered"] = opt.registered
+            if opt.registered:
+                rows = list(rows)
+                candidates.update({key:key for key in intake.registered(r, app, rows)})
+        else:
+            allowed = intake.document_filter(r, app, app.load("local_index", r.ROOT),
+                                             app.load("onboard_move", r.ROOT))
+            for key in incoming:
+                r.events["text"](key, r.UNSAFE_CARD)
+                if allowed(key, tree=Path(key).suffix.casefold()==".ged", registered_tree=True):
+                    candidates[key] = key
+        check_key = app.load("windows_fs", r.ROOT).check_key
+    selected = {}
+    for line,row in rows:
+        local = row.get("local_path", "")
+        digest = row.get("sha256", "").strip().lower()
+        locator = local or row.get("source_url_or_path", "")
+        if not locator or (not local and "://" in locator):
+            continue
+        if not local and "originals" in Path(locator).parts:
+            plan["gaps"].append(dict(line=line, reason="unregistered_original"))
+            continue
+        if locator in standard:
+            if digest and standard[locator] != digest:
+                plan["gaps"].append(dict(line=line, reason="standard_file_digest_conflict"))
+            continue
+        if not opt.with_materials:
+            plan["gaps"].append(dict(line=line, reason="materials_not_requested"))
+            continue
+        key = candidates.get(locator)
+        if key is None:
+            plan["gaps"].append(dict(line=line, reason="outside_inventory"))
+            continue
+        if not re.fullmatch("[a-f0-9]{64}", digest):
+            plan["gaps"].append(dict(line=line, reason="missing_or_invalid_sha256"))
+            continue
+        parts = check_key(key)
+        if (not key.isprintable() or key.startswith("~") or document(key)
+                or Path(key).name.casefold() in TABLES or len(parts)>128):
+            raise ValueError("unsafe or ambiguous material name")
+        if key not in selected:
+            raw = r.read(key, exact=True)
+            selected[key] = dict(path=key, sha256=r.sha(raw), bytes=len(raw))
+        if selected[key]["sha256"] != digest:
+            raise ValueError(f"registered material digest mismatch at line {line}")
+    if plan["gaps"]:
+        plan["warnings"].append("local_materials_incomplete")
+    if opt.with_materials:
+        # Prevent cross-platform aliases, including file/directory conflicts.
+        known = {}
+        for key in sorted(set(standard) | set(selected)):
+            parts = key.split("/")
+            for n in range(1,len(parts)+1):
+                prefix = "/".join(parts[:n])
+                entry = (prefix, n==len(parts))
+                if known.setdefault(r.canonical(prefix), entry) != entry:
+                    raise ValueError("ambiguous material destination")
+        plan["materials"] = [selected[key] for key in sorted(selected)]
+        plan["material_bytes"] = sum(item["bytes"] for item in selected.values())
+        if incoming is not None:
+            if set(incoming) != set(selected):
+                raise ValueError("unregistered or unverified material in case package")
+        else:
+            plan["sha256"] = r.sha(json.dumps([str(r.ROOT),str(opt.directory),plan],sort_keys=True).encode())
+    return plan
+
+
 def run(args, r, app, *, cards_v2=True):
     parser = argparse.ArgumentParser(prog="case")
     sub = parser.add_subparsers(dest="action", required=True)
     for cmd in ("inspect", "import", "export"):
-        p = sub.add_parser(cmd)
+        p = sub.add_parser(cmd, allow_abbrev=False)
         p.add_argument("directory", type=app.checked_path)
-        if cmd == "inspect":
-            p.add_argument("--json", action="store_true")
+        p.add_argument("--json", action="store_true")
+        p.add_argument("--with-materials", action="store_true",
+                       help="include registered local copies with --json")
+        if cmd == "export":
+            p.add_argument("--registered", action="store_true",
+                           help="also review digest-verified local_path files in nested groups")
+            p.add_argument("--approve", metavar="SHA256", help="apply the reviewed materials plan")
         if cmd == "import":
             p.add_argument("sha256")
     sub.add_parser("audit").add_argument("--json", action="store_true")
@@ -307,6 +419,11 @@ def run(args, r, app, *, cards_v2=True):
     check.add_argument("--discover", action="store_true")
     check.add_argument("--id")
     opt = parser.parse_args(args)
+    if getattr(opt, "with_materials", False) and not opt.json:
+        parser.error("--with-materials requires --json")
+    if opt.action == "export":
+        if (opt.approve is not None or opt.registered) and not opt.with_materials:
+            parser.error("--approve and --registered require --with-materials")
     root = r.ROOT
     boundary = r.boundary
     if opt.action not in ("audit", "readiness"):
@@ -327,24 +444,42 @@ def run(args, r, app, *, cards_v2=True):
             if opt.action=="export" and r.extended_format(db) and "search-log.csv" in files:
                 files["search-log.csv"] = app.load("search_once",root).project(db,r,files)[0]
             counts = audit(files, boundary)
+            if opt.action == "export":
+                plan = material_plan(opt, r, app, files, r.revision(db))
             if opt.action == "audit" and opt.json:
                 print(json.dumps(dict(schema=1, revision=r.revision(db), rows=counts,
                                       references_valid=True, kinship_verified=False)))
-            else:
+            elif not opt.json:
                 print("revision", r.revision(db), "references checked", counts)
         if opt.action == "audit":
             return
         target = other
     else:
         def read_source():
-            return scan(other, app.load, boundary, app.check_folder,
-                        inspect_json=opt.action == "inspect" and opt.json)
-        files, counts, excluded, digest = read_source()
+            files, counts, excluded, digest = scan(
+                other, app.load, boundary, app.check_folder,
+                inspect_json=opt.action == "inspect" and opt.json, package=opt.with_materials)
+            if opt.with_materials:
+                source = app.load("research", other)
+                plan = material_plan(opt, source, app, files, None, incoming=excluded)
+                excluded = []
+                digest = r.sha(json.dumps(["case-import-materials-v1", str(other), str(root),
+                                           digest, plan], sort_keys=True).encode())
+            else:
+                plan = material_plan(opt, r, app, files, None)
+                if excluded:
+                    plan["warnings"].append("excluded_files_not_imported")
+            return files, counts, excluded, plan, digest
+        files, counts, excluded, plan, digest = read_source()
         if opt.action == "inspect":
             if opt.json:
                 print(json.dumps(dict(schema=1, sha256=digest, rows=counts, excluded=excluded,
                                       columns=column_report(files,boundary),importable=True,
-                                      scope="recognized_files_only", first_run_argv=["start","--json","--into","NEW_DIRECTORY"],review_exclusions=bool(excluded),
+                                      scope=plan["scope"] if opt.with_materials else "recognized_files_only",
+                                      first_run_argv=(["case","import",str(other),digest,"--with-materials","--json"]
+                                                      if opt.with_materials else ["start","--json","--into","NEW_DIRECTORY"]),
+                                      review_exclusions=bool(excluded), warnings=plan["warnings"],
+                                      gaps=plan["gaps"], materials=plan["materials"],
                                       included={key:r.sha(data) for key,data in files.items()}),
                                  sort_keys=True))
                 return
@@ -363,14 +498,37 @@ def run(args, r, app, *, cards_v2=True):
     if os.path.lexists(target) or any((p/app.MARK).exists() or (p/".research-store").exists()
                                      for p in target.parents):
         raise ValueError("use a new destination outside existing workspaces")
+    if opt.with_materials:
+        app.check_folder(target.parent)
+        if opt.action == "export" and opt.approve is None:
+            print(json.dumps(dict(plan, published=False), sort_keys=True))
+            return
+        if opt.action == "export" and opt.approve != plan["sha256"]:
+            raise ValueError("export plan changed or digest not approved")
+        if shutil.disk_usage(target.parent).free < 5*1024**3 + plan["material_bytes"] + sum(map(len,files.values())):
+            raise ValueError("insufficient free disk for material exchange")
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         stage = Path(tmp)/"data"
         if opt.action == "import":
             new = app.load("research", stage)
-            app.initialize(new, files)
-            if cards_v2:
-                new.enable_search_cards()
+            initial = files.copy()
+            if opt.with_materials:
+                source = app.load("research", other)
+                for item in plan["materials"]:
+                    key = item["path"]
+                    if new.eligible(key):
+                        initial[key] = checked_material(source, item)
+            with redirect_stdout(io.StringIO() if opt.json else sys.stdout):
+                app.initialize(new, initial)
+                if cards_v2:
+                    new.enable_search_cards()
             app.write_new(stage/app.MARK, app.manifest(new))
+            if opt.with_materials:
+                copy_materials(source, new, app, plan, initial)
+                boundary["workspace"](stage)
+                with closing(new.connect(new.DB)) as db, redirect_stdout(io.StringIO()):
+                    new.verify(db, True)
+                    plan["revision"] = new.revision(db)
             if read_source()[-1] != digest:
                 raise ValueError("case changed during import")
         else:
@@ -379,5 +537,14 @@ def run(args, r, app, *, cards_v2=True):
                 dest = stage/key
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 app.write_new(dest, data)
+            if plan["materials"]:
+                copy_materials(r, app.load("research", stage), app, plan, files)
         publish(stage, target)
+    if opt.json:
+        if opt.action == "import":
+            plan.update(sha256=digest, excluded=excluded)
+        print(json.dumps(dict(plan, published=True, rows=counts), sort_keys=True))
+        return
+    for warning in plan["warnings"]:
+        print("warning:", warning)
     print(opt.action, "case files", len(files), "external materials require separate backup")

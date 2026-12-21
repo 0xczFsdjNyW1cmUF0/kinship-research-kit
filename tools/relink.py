@@ -194,7 +194,7 @@ def evaluate(row,hashes,index,details):
                       hints=[candidate(k) for k in sorted(reasons.keys()-matches-conflicts)])
 
 
-def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0):
+def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,registered=False,tree=None,document_offset=None,compare=None):
     _,existing,_ = app.load("register_sync",r.ROOT).discover(r,app)
     if not existing:
         raise ValueError("active workspace required")
@@ -209,7 +209,16 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0):
             files = r.case_format["stored"](db)
             r.case_format["audit"](files,r.boundary)
             catalog = app.load("intake",r.ROOT).catalog(r,app)
-            hashes = catalog["documents"]
+            baseline = catalog
+            hashes = dict(catalog["documents"])
+            catalog = dict(catalog,documents=hashes)
+            records = list(r.boundary["register_records"]("artifacts",files["artifact-register.csv"]))
+            pins = list(records) if registered else []
+            def pinned():
+                return app.load("intake",r.ROOT).registered(r,app,pins,tree,compare) if pins or tree or compare else {}
+            selected = pinned()
+            if compare and (selected.get(compare[0])!=compare[1] or compare[0] in retired):
+                raise ValueError("unavailable or changed comparison file")
             for key,digest in db.execute("select v.path,v.digest from versions v join current c using(id) "
                                          "where v.kind='markdown'"):
                 if key in retired:
@@ -222,21 +231,52 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0):
                     app.load("local_index",r.ROOT),allowed_trees=catalog["trees"])
                 receipts = [item for item in saved if item["tree_current"]]
                 hashes.update({item["file"]:item["sha256"] for item in receipts})
+                baseline["documents"].update({item["file"]:item["sha256"] for item in receipts})
+            if tree:
+                catalog["trees"] = {tree[0]:tree[1]}
             index = indices(hashes,receipts)
             counts = dict.fromkeys(STATES,0)
             counts.update(artifacts=0,documents=len(hashes),redacted=catalog["redacted"],
                           foreign_cases=catalog["foreign_cases"])
+            if registered:
+                counts["registered_bytes_verified"] = 0
             rows = []
             queue = []
             holds = set()
             pending = list(r.review["scan_rows"](db)) if investigate else []
             held_files = {x["file"] for x in pending if x["status"] in ("pending","unclear","stale")}
             held_digests = {x["sha256"] for x in pending if x["file"] in held_files}
-            for line,row in r.boundary["register_records"]("artifacts",files["artifact-register.csv"]):
+            for line,row in records:
                 state,item = evaluate(row,hashes,index,not investigate and offset<=counts["artifacts"]<offset+limit)
+                local = row.get("local_path")
+                if (registered and local in selected and local not in retired
+                        and re.fullmatch("[0-9a-f]{64}",row.get("sha256","").strip().lower())):
+                    ok = selected[local]==row.get("sha256","").strip().lower()
+                    counts["registered_bytes_verified"] += int(ok)
+                    if not ok or state not in ("invalid_digest","conflict","ambiguous"):
+                        state = "exact" if ok else "conflict"
+                    if item is not None:
+                        item["state"] = state
+                        item["registered_bytes_verified"] = ok
+                        field = item["matches" if ok else "conflicts"]
+                        if not any(x["file"]==local for x in field):
+                            field.append(dict(file=local,sha256=selected[local],hash_matches=ok,reasons=["registered_path"]))
+                        item["multiple_hash_matches"] = len(item["matches"])>1
                 if investigate:
                     aid = row["artifact_id"].strip()
                     _,locations = resolve(row,index["paths"],hashes)
+                    if compare and aid==artifact:
+                        digest = row.get("sha256","").strip().lower()
+                        if not re.fullmatch("[0-9a-f]{64}",digest):
+                            raise ValueError("comparison requires a registered digest")
+                        if digest!=compare[1]:
+                            state = "conflict"
+                        elif state not in ("ambiguous","conflict","exact"):
+                            state = "by_hash"
+                        comparison_matches = digest==compare[1]
+                        locations = [*locations,compare[0]]
+                        if compare[1] in held_digests:
+                            holds.add(aid)
                     paths = set(locations) | {row.get("local_path"),row.get("source_url_or_path")}
                     if (paths & held_files or row.get("sha256","").strip().lower() in held_digests
                             or any(hashes.get(k) in held_digests for k in paths)):
@@ -253,15 +293,21 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0):
                           next_action="review_candidates")
             if investigate:
                 result["review"] = app.load("link_review",r.ROOT).review(
-                    r,app,catalog,files,queue,holds,offset,limit,artifact,cursor)
+                    r,app,catalog,files,queue,holds,offset,limit,artifact,cursor,document_offset,compare)
+                if compare:
+                    result["comparison"] = dict(hash_matches=comparison_matches,identity_verified=False)
+                    if limit:
+                        result["comparison"].update(artifact_id=artifact,file=compare[0],sha256=compare[1])
                 result["next_action"] = "review_local_candidates"
                 with redirect_stdout(io.StringIO()):
                     r.verify_snapshot(db,True)
-                if app.load("local_first",r.ROOT).inventory_snapshot(r,app)!=catalog:
+                if app.load("local_first",r.ROOT).inventory_snapshot(r,app)!=baseline:
                     raise ValueError("inventory changed during review")
             elif limit:
                 end = offset+limit
                 result.update(rows=rows,next_offset=end if end<counts["artifacts"] else None)
+            if selected!=pinned():
+                raise ValueError("registered material changed during review")
             return result
 
 
@@ -274,6 +320,10 @@ def main(args,r,app,recheck):
     parser.add_argument("--json",required=True,action="store_true")
     parser.add_argument("--brief",action="store_true")
     parser.add_argument("--investigate",action="store_true")
+    parser.add_argument("--registered",action="store_true")
+    parser.add_argument("--compare",nargs=2,metavar=("PATH","SHA256"))
+    parser.add_argument("--tree",nargs=2,metavar=("PATH","SHA256"))
+    parser.add_argument("--document-offset",type=int)
     parser.add_argument("--artifact")
     parser.add_argument("--candidate-offset",type=int,default=0)
     parser.add_argument("--limit",type=int,default=20)
@@ -286,6 +336,12 @@ def main(args,r,app,recheck):
         parser.error("use a nonnegative candidate offset with one detailed artifact")
     if a.artifact is not None and (not a.investigate or not a.artifact.strip() or a.offset):
         parser.error("select an artifact with --investigate and no offset")
-    result = inspect(r,app,a.offset,0 if a.brief else a.limit,a.investigate,a.artifact,a.candidate_offset)
+    if a.compare and not a.artifact:
+        parser.error("--compare requires --artifact and --investigate")
+    if a.tree and not a.investigate:
+        parser.error("--tree requires --investigate")
+    if a.document_offset is not None and (a.brief or not a.investigate or a.document_offset<0):
+        parser.error("document pages require detailed investigation")
+    result = inspect(r,app,a.offset,0 if a.brief else a.limit,a.investigate,a.artifact,a.candidate_offset,a.registered,a.tree,a.document_offset,a.compare)
     recheck()
     print(json.dumps(result,sort_keys=True,separators=(",",":")))

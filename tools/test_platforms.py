@@ -321,7 +321,7 @@ class Versions(unittest.TestCase):
 
     def test_kit_only(self):
         info = self.versions()
-        self.assertEqual(info["kit_version"],"0.1.0-rc.1")
+        self.assertEqual(info["kit_version"],"0.1.0-rc.2")
         self.assertEqual(info["remote_freshness"],"unknown")
         self.assertEqual(info["trust"],"unchecked")
         self.assertEqual(info["skills"],{})
@@ -349,7 +349,7 @@ class Versions(unittest.TestCase):
             pin = result["skill_set_sha256"]
             self.assertEqual(self.versions(root,"--expected",pin)["trust"],"matched")
             doc = root/name/"SKILL.md"
-            doc.write_text(doc.read_text().replace("1.80.0","1.81.0"))
+            doc.write_text(doc.read_text().replace("1.80.0","1.82.0"))
             untested = self.versions(root)["case_compatibility"]
             self.assertEqual(untested["status"],"unverified")
             self.assertTrue(untested["inspect_required"])
@@ -357,7 +357,7 @@ class Versions(unittest.TestCase):
             changed = self.versions(root,"--expected",pin,ok=False)
             self.assertEqual(changed["trust"],"mismatch")
             self.assertFalse(changed["skills"][name]["tested_case_format"])
-            doc.write_text(doc.read_text().replace("1.81.0","sensitive-example"))
+            doc.write_text(doc.read_text().replace("1.82.0","sensitive-example"))
             self.assertIsNone(self.versions(root)["skills"][name]["version"])
             self.assertEqual(self.versions(root,"--expected",pin,root,ok=False)["trust"],"mismatch")
             self.assertEqual(self.versions("--sensitive-example",ok=False)["problems"],["invalid_arguments"])

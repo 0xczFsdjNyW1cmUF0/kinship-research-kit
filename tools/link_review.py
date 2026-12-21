@@ -5,13 +5,35 @@ import re
 import unicodedata
 
 
+MAX_POSTINGS = 600000
+MAX_QUERY_WORDS = 100000
+
+
 def words(value):
     text = unicodedata.normalize("NFC",value).casefold().replace("ё","е")
     return set(re.findall(r"[^\W_]{3,64}",text))
 
 
-def review(r,app,catalog,files,rows,resolved,offset,limit,artifact,cursor):
-    texts,people,stats = app.load("link_sources",r.ROOT).sources(r,app,catalog)
+def vocabulary_for(labels,rows):
+    """Fall back to the bounded full index for very large registers."""
+    vocabulary = {}
+    for group in labels.values():
+        vocabulary.update((word,word) for word in group)
+        if len(vocabulary)>MAX_QUERY_WORDS:
+            return None
+    for _,row,_ in rows:
+        for field in ("source_title","archival_reference"):
+            vocabulary.update((word,word) for word in words(row.get(field,"")))
+        for year in re.findall(r"(?<!\d)[12]\d{3}(?!\d)",row.get("record_date","")):
+            vocabulary[year] = year
+        if len(vocabulary)>MAX_QUERY_WORDS:
+            return None
+    return vocabulary
+
+
+def review(r,app,catalog,files,rows,resolved,offset,limit,artifact,cursor,document_offset=None,compared=None):
+    statuses = {}
+    texts,people,stats = app.load("link_sources",r.ROOT).sources(r,app,catalog,statuses)
     labels = {p["person_id"].strip():words(p["preferred_label"]) for _,p in
               r.boundary["register_records"]("people",files["person-register.csv"])}
     terms = defaultdict(set)
@@ -29,29 +51,45 @@ def review(r,app,catalog,files,rows,resolved,offset,limit,artifact,cursor):
             names[token].add(i)
         for token in b:
             citations[token].add(i)
+    # Only query words can affect document frequency or a window's score.
+    # Keep one copy of each spelling even when a term occurs on every page.
+    vocabulary = vocabulary_for(labels,rows)
     chunks = {}
-    remaining = 50000
-    budget = 300000
+    # Input bytes bound the scan. Count retained terms against the memory
+    # budget so blank or unrelated lines cannot crowd out later documents.
+    indexed_windows = 0
+    stats.update(window_index_truncated=False, fully_indexed_texts=0)
+    budget = MAX_POSTINGS
     for key,text in texts.items():
         chunks[key] = []
         for n,line in enumerate(io.StringIO(text,newline=None),1):
             for i in range(0,len(line),280):
-                if not remaining or budget<=0:
+                tokens = words(line[i:i+320]) if len(line)-i>=3 else set()
+                if vocabulary is not None:
+                    tokens = {vocabulary[t] for t in tokens if t in vocabulary}
+                if len(tokens)>budget:
+                    stats.update(limits_reached=True, window_index_truncated=True)
                     break
-                remaining -= 1
-                tokens = words(line[i:i+320])
+                indexed_windows += 1
                 if not tokens:
                     continue
                 budget -= len(tokens)
-                chunks[key].append((n,tokens))
+                if len(tokens)>=2:
+                    chunks[key].append((n,tokens))
                 for token in tokens:
                     terms[token].add(key)
-            if not remaining or budget<=0:
+            if stats["window_index_truncated"]:
                 break
-        if not remaining or budget<=0:
-            stats["limits_reached"] = True
+        if stats["window_index_truncated"]:
             break
-    stats["indexed_windows"] = 50000-remaining
+        stats["fully_indexed_texts"] += 1
+    stats.update(indexed_windows=indexed_windows, retained_terms=MAX_POSTINGS-budget)
+    if document_offset is not None:
+        end = document_offset+limit
+        indexed = set(list(texts)[:stats["fully_indexed_texts"]])
+        stats["document_page"] = [dict(file=k,status=statuses[k],windows_complete=k in indexed)
+                                  for k in sorted(statuses)[document_offset:end]]
+        stats["next_document_offset"] = end if end<len(statuses) else None
     hashes = catalog["documents"]
     links = app.load("relink",r.ROOT)
     paths = links.aliases(hashes)
@@ -118,9 +156,10 @@ def review(r,app,catalog,files,rows,resolved,offset,limit,artifact,cursor):
             digest = row.get("sha256","").strip().lower()
             match = hashes[key]==digest if digest else None
             reason = dict(file=key,sha256=hashes[key],name_words=overlap,distinctive_source_words=distinctive,extracted_line=-neg,
-                          record_year=date,digest_matches=match,original_verified=False)
+                          record_year=date,digest_matches=match,original_verified=False,
+                          relation="different_bytes" if match is False else "same_bytes" if match else "text_lead")
             docs.append((score,key,reason))
-        docs.sort(key=lambda x:(-x[0],x[1]))
+        docs.sort(key=lambda x:(x[2]["digest_matches"] is not True,-x[0],x[1]))
         totals["with_documents"] += bool(docs)
         totals["with_people"] += bool(trees)
         totals["with_citations"] += any(t[2]["citation_words"]>=3 for t in trees)
@@ -131,7 +170,10 @@ def review(r,app,catalog,files,rows,resolved,offset,limit,artifact,cursor):
         totals["manual_scan_review"] += manual
         reference,locations = links.resolve(row,paths,hashes)
         digest = row.get("sha256","").strip().lower()
-        copies = len(paths.get(("digest",digest),())) if digest else 0
+        identical = set(paths.get(("digest",digest),())) if digest else set()
+        if compared and aid==artifact and compared[1]==digest:
+            identical.add(compared[0])
+        copies = len(identical)
         if manual:
             outcome = "human_scan_review"
         elif conflict:

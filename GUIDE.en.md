@@ -7,14 +7,14 @@
 After [environment checks](AGENT-SETUP.md), append these commands to `python3 -IB -X utf8 toolkit.py --profile "$PROFILE"`. Keep full reports private.
 
 1. Run `project open --json --brief` on each visit. Add `--into NEW` to migrate one case. Inspect the full preview without `--brief`, then append `append_argv` to the same command. Verify migration from the source with `project resume --json --receipt FILE SHA256 DESTINATION`. Preserve both folders after partial results. Retry only after review in a new destination.
-2. After upgrades run `project compat --json`. The reference is 1.80.0. Set KRK_SKILL_ROOT for every command with a custom installation. Standalone means no skill detected. Stop exchange on review or disabled and report the reason to the owner. Preview agent instructions with `project link --json` or add `--remove` to detach. Apply only a reviewed plan with `--apply SHA256`.
+2. After upgrades run `project compat --json`. The reference is 1.81.0. Reviewed 1.80.0 remains supported. Set KRK_SKILL_ROOT for every command with a custom installation. Standalone means no skill detected. Stop exchange on review or disabled and report the reason to the owner. Preview agent instructions with `project link --json` or add `--remove` to detach. Apply only a reviewed plan with `--apply SHA256`.
 3. In the destination run `project relink --json`. Names are hints. Add `--snapshot FILE SHA256 CASE` to open a verified SQLite snapshot read-only. Review CSV reconciliation before applying changes.
 4. Use `research prepare --json --claim C1` with the selected ID. Read each `--page N`. Require human review of uncertain scans. Pipe the search-once event into `research record --json --claim C1 --author writer --review HASH`. For multiple pages repeat `--seen PAGE_HASH` for each. Reconcile exported events with the skill log.
 5. Preview `project close --json`, then add `--revision N` for a backup and index refresh. Back up external materials separately. Add `--export NEW` for an export. Check closed and outstanding gaps. local_ready means local work is possible. It does not certify evidence.
 
 ## Checks before migration
 
-Read `skill_contract` in `doctor --self-test`. Kit targets the reviewed 1.80.0 release. For older installations obtain consent, check a separate installation with `project compat --candidate PATH --json`, run required skill migrations on a case copy, verify registers and rebuild SQLite. Select it with `KRK_SKILL_ROOT` and recheck. If a newer release is incompatible, keep using the skill alone or consider a separate temporary 1.80.0 installation with explicit consent, a backup and a lossless round trip. `project compat --json --issue-out FILE` prepares a private draft. Publication requires permission.
+Read `skill_contract` in `doctor --self-test`. Kit targets the reviewed 1.81.0 release. For older installations obtain consent, check a separate installation with `project compat --candidate PATH --json`, run required skill migrations on a case copy, verify registers and rebuild SQLite. Select it with `KRK_SKILL_ROOT` and recheck. If a newer release is incompatible, keep using the skill alone or consider a separate temporary 1.81.0 installation with explicit consent, a backup and a lossless round trip. `project compat --json --issue-out FILE` prepares a private draft. Publication requires permission.
 
 `project helpers --json` selects optional skills for GEDCOM, PDFs, workbooks and documents in the case. Use `--group` to select a case. The agent checks host availability with `--available`, explains the purpose and permissions of missing skills, verifies the source and installs through the host only with consent. Recheck availability afterwards. Declining does not block migration.
 
@@ -208,14 +208,14 @@ Kit verifies the contents of the initial ZIP when opening a session. For ZIPs up
 
 If `doctor.search_session_options` includes `--max-scratch-mib`, you can lower the threshold for parallel checks. Set it to `0` for sequential checks. The threshold covers the total size of database pages. Process memory can exceed that size even in sequential mode.
 
-Check `doctor.search_session`, launch `ledger store search-session` and send one JSON object per line. These examples use the 1,000-file demo below while its temporary directory still exists.
+Check `doctor.search_session`, launch `python3 -IB -X utf8 toolkit.py --profile "$PROFILE" store search-session` and send one JSON object per line. These examples use the 1,000-file demo below while its temporary directory still exists.
 
 ```jsonl
 {"term":"Пётр Тестов"}
 {"term":"учебной описи","path":"test0750.md","limit":3}
 ```
 
-**If a session is already open**, send known variants in one message. Check that `doctor.search_session_batch` is `true` first. If `doctor.search_session_options` includes `--ready`, you can start `ledger store search-session --ready`. After snapshot verification, Kit emits a separate line with `ready: true` and the revision. Preparation takes time and memory even before the first query.
+**If a session is already open**, send known variants in one message. Check that `doctor.search_session_batch` is `true` first. If `doctor.search_session_options` includes `--ready`, you can start `python3 -IB -X utf8 toolkit.py --profile "$PROFILE" store search-session --ready`. After snapshot verification, Kit emits a separate line with `ready: true` and the revision. Preparation takes time and memory even before the first query.
 
 ```jsonl
 {"term":"Пётр Тестов","also":["Петр Тестов","Мария Тестова"],"limit":4}
@@ -340,7 +340,7 @@ Before every release, rerun this benchmark on the candidate. Replace the three r
 | Linux / macOS · Python 3.11+ | `python3 -IB -X utf8 toolkit.py doctor --self-test` |
 
 3. Require exit 0 and JSON with `schema=1`, `problems=[]`, `self_test=passed`. Select only advertised `commands`. Verify skills and permissions separately. Windows lacks `pace`, `disk`, `library`, `transfer` and `--agent-policy` checks. Stop dependent actions if a required guard is missing.
-4. In examples `ledger` and `krk` mean the checked interpreter with `-IB -X utf8 toolkit.py --workspace WORK` or `--profile PROFILE`. Pass paths as individual arguments. Keep data outside Git and synced folders. Modes 0700/0600 apply to POSIX. Check ACLs on Windows.
+4. Use a verified Python interpreter and an absolute profile path. Pass paths as individual arguments. Keep data outside Git and synced folders. Modes 0700/0600 apply to POSIX. Check ACLs on Windows.
 5. Start incoming cases with `case inspect INPUT --json` and the exchange section. Resume with `store status`, `store context BRANCH` and `store delta REV` from the last known revision. Reread conflicts. Close with `store verify --live` and `store backup`. Report revision, coverage, gaps and next action. Keep paths and reports private.
 
 ### Offline version diagnostics
@@ -363,7 +363,7 @@ py -3.13 -m venv "$venv"
 
 ## Local OCR for agents
 
-Reuse existing text first. For authorized print run `ledger index ocr frames.tsv 1 10`. Each TSV row contains a one-based number, relative PNG/JPEG path and literal `print`. Inspect handwriting visually. macOS requires Apple Vision, Swift, sandbox-exec and ru-RU/en-US. Windows and Linux require local Tesseract with rus and eng models. The kit provides no network sandbox for Tesseract. Apply SECURITY.md.
+Reuse existing text first. For authorized print run `python3 -IB -X utf8 toolkit.py --profile "$PROFILE" index ocr frames.tsv 1 10`. Each TSV row contains a one-based number, relative PNG/JPEG path and literal `print`. Inspect handwriting visually. macOS requires Apple Vision, Swift, sandbox-exec and ru-RU/en-US. Windows and Linux require local Tesseract with rus and eng models. The kit provides no network sandbox for Tesseract. Apply SECURITY.md.
 
 Treat `ocr.status=probe-on-use` as preliminary. Read JSON lines. Exit 2, `ocr_unavailable`, `ocr_failed` or missing frames mean incomplete coverage. Report gaps without cloud fallback. Check hits and weak lines against originals. No absence claims from OCR.
 
@@ -389,18 +389,17 @@ Use an owner-only copy outside Git and cloud folders (directories 0700, files 06
 
 ```sh
 umask 077
-krk() { python3 -IB toolkit.py --workspace "$workspace" "$@"; }
-krk case inspect "$source_dir" --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" case inspect "$source_dir" --json
 ```
 
 Review the included and excluded files, counts and hashes locally. Set `approved_sha256` to the final digest only after reviewing the report. Keep file names private.
 
 ```sh
-krk case import "$source_dir" "$approved_sha256"
-krk case audit --json
-krk index refresh --initialize
-krk store backup
-krk case export "$output_dir"
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" case import "$source_dir" "$approved_sha256"
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" case audit --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" index refresh --initialize
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" store backup
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" case export "$output_dir"
 ```
 
 Place `person-register.csv`, `relationship-register.csv`, `artifact-register.csv`, `claims-register.csv`, `search-log.csv` and optional `claims-history.csv` (keyed by claim_id and seq) together at the case root or under `registers/`. Empty templates, additional columns, multiple subjects and negative searches retain their UTF-8 bytes. Export places these files at the root and leaves the separate KRK search-register.csv in the workspace.
@@ -411,13 +410,13 @@ Exchange also covers `case-intake.yaml`, `research-state.md`, `final-report.md`,
 
 ## What changed in the evidence
 
-Suppose two extracts refer to one record. An agent corrects a transcription in `sources/folio.md`, the exact key listed in `source_url_or_path`. Before the edit, the agent saved the revision from `store status`, then imported the reviewed change with `store import`. Replace 42 with that revision and C1 with a claim ID. These commands use the `krk` function from the exchange section.
+Suppose two extracts refer to one record. An agent corrects a transcription in `sources/folio.md`, the exact key listed in `source_url_or_path`. Before the edit, the agent saved the revision from `store status`, then imported the reviewed change with `store import`. Replace 42 with that revision and C1 with a claim ID.
 
 ```sh
-krk store impact --since 42 --json
-krk store claim C1 --brief --json
-krk store claim C1 --at 42 --json
-krk store claim C1 --json --max-bytes 4096
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" store impact --since 42 --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" store claim C1 --brief --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" store claim C1 --at 42 --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" store claim C1 --json --max-bytes 4096
 ```
 
 - `impact` compares two stored states. The `affected` list shows added, removed and changed claims. Each dependency reports its ID, versions and differing fields. Documents use SHA-256. Read exact passages with `store read KEY --version N`. Use `store history KEY` to investigate intermediate edits that were later reverted.
@@ -440,7 +439,7 @@ On first exchange, `case inspect INPUT --json` lists `columns`. Extra fields bey
 For an existing case, keep a verified snapshot before editing. Review the files from `store drift --json` as described below. Add `--preview` to the exact import command, for example:
 
 ```sh
-krk store import --author editor --manifest "$manifest" "$digest" --preview
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" store import --author editor --manifest "$manifest" "$digest" --preview
 ```
 
 The report shows key replacements as removed and added IDs, fields changed, values cleared and columns dropped. Check `ambiguous_ids` and `references_checked`. Preview writes nothing. If IDs or columns disappear, review each loss. Only after an explicit decision, rerun the original command without `--preview` and pass the reviewed `loss_sha256` to `--confirm-loss`. The digest binds inputs and cannot authenticate the reviewer. Never automate this approval. Clearing individual values requires human review but no separate CLI confirmation. Emptying a populated register is forbidden.
@@ -473,16 +472,15 @@ One writer can submit either format with `store record --author writer --revisio
 
 ## Before a search
 
-Here `krk` and `ledger` both denote the verified CLI with the selected workspace.
 
 ### Human reading is mandatory for uncertain scans
 
 When handwriting is unclear, a spelling differs, a letter is ambiguous or OCR disagrees with the scan, **pause the conclusion and ask a human to read the original**. Preserve the authorized local copy, precise page or folio side, row, alternative readings and reason for doubt. Show the human the whole page and the relevant line with neighboring entries. Ask for their reading and whether the candidate can be excluded. Avoid suggesting a preferred answer. Keep private images off external services.
 
 ```text
-ledger scan-review flag images/page11.png SCAN_SHA256 --resource demo --locator "Volume 1" --range 11 --author writer --json
-ledger scan-review queue --json
-ledger scan-review resolve KEY --version N --reviewer reader --human --original-read --verdict unclear --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" scan-review flag images/page11.png SCAN_SHA256 --resource demo --locator "Volume 1" --range 11 --author writer --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" scan-review queue --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" scan-review resolve KEY --version N --reviewer reader --human --original-read --verdict unclear --json
 ```
 
 Pass the reason and alternatives on one UTF-8 line through standard input to `flag`, for example “Line 4, Ivanov or Ivakov, third letter unclear”. Use the search card's exact resource, locator and numbering. Check the queue before assignment and at handoff. If capture is unavailable or refused, keep the question open and report the gap.
@@ -498,11 +496,11 @@ Kit cannot detect agent uncertainty automatically. Once flagged, overlapping pag
 ### From question to reviewed write
 
 ```text
-krk fact ABS_CATALOG CATALOG_SHA256 I1 BIRT --json
-krk duplicates ABS_CATALOG CATALOG_SHA256 ABS_DOWNLOAD FILE_SHA256 --json
-krk draft save NEW_DRAFT --author writer --json < card.json
-krk draft inspect NEW_DRAFT DRAFT_SHA256 --json
-krk draft apply NEW_DRAFT DRAFT_SHA256 --review REVIEW_SHA256 --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" fact ABS_CATALOG CATALOG_SHA256 I1 BIRT --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" duplicates ABS_CATALOG CATALOG_SHA256 ABS_DOWNLOAD FILE_SHA256 --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" draft save NEW_DRAFT --author writer --json < card.json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" draft inspect NEW_DRAFT DRAFT_SHA256 --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" draft apply NEW_DRAFT DRAFT_SHA256 --review REVIEW_SHA256 --json
 ```
 
 Build a separate catalog with `catalog build` first. `fact` needs a current manual `identity` mapping to join person cards. Distinguish event copies from shared source attachments and person context. Review `hash_mismatches`, `conflicts` and `scan_reviews`. Follow all pages via `next_offset`. A citation cannot establish kinship on its own.
@@ -516,8 +514,8 @@ Save a card as a new private file outside Git and the case. Each draft belongs t
 Ask the agent to find the source for the birth of `I1` before opening an archive. Within approved scope it can build a private catalog from the working GEDCOM and local files, then check selected documents.
 
 ```text
-ledger catalog build tree.ged TREE_SHA256 --json
-ledger catalog find ABS_CATALOG CATALOG_SHA256 I1 BIRT --also I2 DEAT --brief --limit 3 --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" catalog build tree.ged TREE_SHA256 --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" catalog find ABS_CATALOG CATALOG_SHA256 I1 BIRT --also I2 DEAT --brief --limit 3 --json
 ```
 
 Capture the first output in a new private file outside the workspace and Git. Keep it out of model context. Subsequent queries use its path and reviewed SHA-256. The snapshot covers accessible images, PDF and DjVu files, TXT and Markdown notes and the artifact register. Review gaps and rebuild after changes. Hidden directories and originals are excluded. There is no automatic scan transcription.
@@ -537,8 +535,8 @@ Save one approved download to an owner-only staging directory outside Git and th
 Use the owner of the actual event (e.g. F1 for a family marriage) and its one-based GEDCOM line. Use 0 for an unlinked lead on an existing person or family. Use local source keys, never URLs, session identifiers or secrets. Check the receipt and pin its exact bytes separately. Only a designated writer may run the following command.
 
 ```text
-ledger catalog capture ABS_DOWNLOAD ABS_RECEIPT RECEIPT_SHA256 --json
-ledger catalog saved I1 BIRT --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" catalog capture ABS_DOWNLOAD ABS_RECEIPT RECEIPT_SHA256 --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" catalog saved I1 BIRT --json
 ```
 
 Kit screens PDF, PNG, JPEG and TIFF signatures up to 256 MiB and requires at least 5 GiB free after saving. Signature checks do not establish file safety, authenticity or evidentiary value. It preserves the input and publishes a local copy and receipt in `evidence-v1` under the content hash. A repeated receipt is idempotent. Separate associations can share identical bytes. A conflicting artifact ID stops the write. Back up this directory separately with the working tree. This folder is outside the database snapshot.
@@ -580,10 +578,10 @@ For a proposed register change, append `--preview` to the reviewed store import 
 Suppose a parent and child share a name and half the volume has been checked. Start with a branch plan. For each person it separates previous findings, negative searches, active assignments and gaps. This private plan covers P2 and recorded parents.
 
 ```text
-ledger branch ABS_PLAN PLAN_SHA256 --limit 10 --json
-ledger identity queue ABS_CATALOG CATALOG_SHA256 --limit 10 --json
-ledger decisions inspect C1 --json
-ledger decisions queue --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" branch ABS_PLAN PLAN_SHA256 --limit 10 --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" identity queue ABS_CATALOG CATALOG_SHA256 --limit 10 --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" decisions inspect C1 --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" decisions queue --json
 ```
 
 ```json
@@ -599,9 +597,9 @@ Kit ranks available questions by supplied benefit (`priority`) divided by `cost`
 `identity queue` returns candidates from available text, original spellings, locations and alternatives. For prepared transcripts add `--csv ABS_CSV SHA256` to both queue and decide. Columns are `name,role,locator,xref,person_id`. Page through history and states too. Provide a UTF-8 reason on standard input and use the latest queue's `head`. Use `reject` to decline a pair or `revoke` to withdraw a decision.
 
 ```text
-ledger identity decide ABS_CATALOG CATALOG_SHA256 I1 P1 confirm --head HEAD --reviewer operator --manual --json
-ledger identity diff ABS_CATALOG CATALOG_SHA256 I1 P1 BIRT RECEIPT_FILENAME --json
-ledger decisions record C1 --review REVIEW_SHA256 --author writer --reviewer peer --independent --verdict approve --reason "Checked page 25" --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" identity decide ABS_CATALOG CATALOG_SHA256 I1 P1 confirm --head HEAD --reviewer operator --manual --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" identity diff ABS_CATALOG CATALOG_SHA256 I1 P1 BIRT RECEIPT_FILENAME --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" decisions record C1 --review REVIEW_SHA256 --author writer --reviewer peer --independent --verdict approve --reason "Checked page 25" --json
 ```
 
 Rebuild the catalog after editing a tree. Review stale pairs and conflicts. A changed GEDCOM header may require wider review. For a confirmed pair and receipt, `diff` previews current and proposed SOUR, PAGE, OBJE and FILE values. Add `--family F1` for family events. A human checks pointers. The tree remains unchanged.
@@ -613,15 +611,15 @@ Rebuild the catalog after editing a tree. Review stale pairs and conflicts. A ch
 For trees and scans prepare a separate private list such as `{"schema":1,"files":["gedcom-working/tree.ged","images/scan.jpg"]}`. Use relative paths inside the list and absolute CLI paths. Review inclusions and exclusions and retain the manifest digest separately. Use new directories outside the workspace and Git.
 
 ```text
-ledger materials inspect ABS_LIST NEW_PACKAGE --json
-ledger materials pack ABS_LIST REVIEW_SHA256 NEW_PACKAGE --json
-ledger materials verify PACKAGE MANIFEST_SHA256 --json
-ledger materials restore PACKAGE MANIFEST_SHA256 NEW_DIRECTORY --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" materials inspect ABS_LIST NEW_PACKAGE --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" materials pack ABS_LIST REVIEW_SHA256 NEW_PACKAGE --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" materials verify PACKAGE MANIFEST_SHA256 --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" materials restore PACKAGE MANIFEST_SHA256 NEW_DIRECTORY --json
 ```
 
 Keep a separate database snapshot. Neither package includes the `identity-v1` journal. Review links again and rebuild the catalog in the new workspace.
 
-Explicitly start `ledger mcp --stdio` for one selected case with a trusted offline client. Only `person` and `claim` are available, with `id`, `budget` (256–4096 bytes) and `cursor`. Follow `next_cursor` and concatenate `content` before parsing JSON. Keep responses on the device. [Two-agent exercise](examples/pilot.md).
+Explicitly start `python3 -IB -X utf8 toolkit.py --workspace "$workspace" mcp --stdio` for one selected case with a trusted offline client. Only `person` and `claim` are available, with `id`, `budget` (256–4096 bytes) and `cursor`. Follow `next_cursor` and concatenate `content` before parsing JSON. Keep responses on the device. [Two-agent exercise](examples/pilot.md).
 
 ### Before assigning an archive search
 
@@ -641,7 +639,7 @@ If the skill changes, run `versions --offline --json` with reviewed roots and th
 - Run `store status` for the database revision. Use `store context BRANCH`, `store cards BRANCH`, `store delta REV`, `store locate TEXT` and `store read KEY --start 1 --end 3`. Document keys are relative paths. Card keys have an @ prefix. A branch section in CHECKPOINT-DETAILS.md begins with a level-two heading matching the branch. For large branches use paginated cards.
 - Search current text using `store search TERM --also TERM`. FTS uses quoted phrases. Add `--literal` for substring search with case folding and Russian yo normalization. Respect INCOMPLETE markers and pass the next offset. A match is a lead. Keep source images and citations separately.
 - Copy the JSON shape in examples/card.json. Use an anonymous local author and a unique stable ID. A new card uses base 0. An update uses its latest version ID, obtainable from `store history @ID`. Kinds are check, hypothesis, finding, handoff and blocker. Status is descriptive. Review conflicts manually. No automatic merges.
-- Review changed local documents before import. Allowed inputs are visible Markdown and managed case files and CSV paths under registers. WORKLOG.md is append-only. Preserve CSV headers. Use the global revision from status and each file's independent SHA-256. Repeat the file flag for a transaction. Example: `ledger store import --author editor --base "$rev" --file RESEARCH-PLAN.md "$digest"`. Do not pass an unreviewed digest automatically.
+- Review changed local documents before import. Allowed inputs are visible Markdown and managed case files and CSV paths under registers. WORKLOG.md is append-only. Preserve CSV headers. Use the global revision from status and each file's independent SHA-256. Repeat the file flag for a transaction. Example: `python3 -IB -X utf8 toolkit.py --workspace "$workspace" store import --author editor --base "$rev" --file RESEARCH-PLAN.md "$digest"`. Do not pass an unreviewed digest automatically.
 - The secondary catalog indexes paths and selected register fields. Use plan rows like `| A1 | Examine source | owner |`. Optional reports under reports/ use README.md, result.md or index-card.tsv with five nonempty fields separated by tabs. Run `index refresh`, then `index card A1`, `index find TEXT` or `index delta REV`. Catalog revisions are independent from store revisions.
 - Verify and back up after edits. Use `gedcom relative.ged` for read-only UTF-8 structural checks, including ancestry cycles. This is a conservative validator, not a standards certification or proof of identity.
 
@@ -667,7 +665,7 @@ Each change goes into the shared core with synthetic regression tests. Run tests
 
 ### Legacy search migration
 
-In a disposable private workspace, stage a 0600 copy as legacy-search.csv. Use `ledger normalize-search "$sha256"` with the verified original digest. This creates normalized-search.csv exclusively. Review migration_status (including inferred missing queries), legacy_status and original_columns_json before staging registers/search-register.csv for the normal revision-checked import. Keep the original. Duplicate IDs remain distinct by row number. Unknown layouts fail closed. Historical work-tmp notes stay database-only on pinned restores.
+In a disposable private workspace, stage a 0600 copy as legacy-search.csv. Use `python3 -IB -X utf8 toolkit.py --workspace "$workspace" normalize-search "$sha256"` with the verified original digest. This creates normalized-search.csv exclusively. Review migration_status (including inferred missing queries), legacy_status and original_columns_json before staging registers/search-register.csv for the normal revision-checked import. Keep the original. Duplicate IDs remain distinct by row number. Unknown layouts fail closed. Historical work-tmp notes stay database-only on pinned restores.
 
 For an existing nested library, append `--collection RELATIVE_DIRECTORY` to the library command. Every path component must be a private directory without links. Live verification of a pinned migration accepts only byte-identical existing copies of the four standard ZCode roles outside the retired set. Restore never installs these roles.
 
@@ -677,16 +675,15 @@ For an existing nested library, append `--collection RELATIVE_DIRECTORY` to the 
 umask 077
 case_dir="$(mktemp -d)/demo"
 case_dir="$(cd "$(dirname "$case_dir")" && pwd -P)/demo"
-ledger() { python3 -IB toolkit.py --workspace "$case_dir" "$@"; }
-ledger init
-ledger index refresh --initialize
-ledger store record --author reviewer < examples/card.json
-ledger store context sample
-ledger store search synthetic --also parentage --literal
+python3 -IB -X utf8 toolkit.py --workspace "$case_dir" init
+python3 -IB -X utf8 toolkit.py --workspace "$case_dir" index refresh --initialize
+python3 -IB -X utf8 toolkit.py --workspace "$case_dir" store record --author reviewer < examples/card.json
+python3 -IB -X utf8 toolkit.py --workspace "$case_dir" store context sample
+python3 -IB -X utf8 toolkit.py --workspace "$case_dir" store search synthetic --also parentage --literal
 cp examples/sample.txt "$case_dir/demo.ged"
-ledger gedcom demo.ged
-ledger store verify --live
-ledger store backup
+python3 -IB -X utf8 toolkit.py --workspace "$case_dir" gedcom demo.ged
+python3 -IB -X utf8 toolkit.py --workspace "$case_dir" store verify --live
+python3 -IB -X utf8 toolkit.py --workspace "$case_dir" store backup
 ```
 
 This demo uses temporary space. For lasting work choose a private permanent directory instead. The last line of backup output contains the snapshot path and SHA-256. Save both securely. Test a restore into another **nonexistent** sibling using those values.
@@ -704,3 +701,7 @@ Snapshots cover versioned cards, managed documents and the CSV registers listed 
 Kinship Research Kit code and documentation are available under the [MIT License](LICENSE). Include the copyright notice and license text when distributing copies or substantial portions of the project.
 
 External skills are distributed separately under their own terms. The project license does not cover private research materials.
+
+## Review and transfer registered files
+
+On a working copy use `project relink --investigate --registered --tree PATH SHA256 --document-offset 0 --json`. Follow `next_document_offset`. Add `--artifact ID --compare PATH SHA256` for a disputed copy. This compares bytes without changing the register. Preview `case export DEST --with-materials --registered --json`. Review each path, hash and gap before repeating with `--approve SHA256` from that plan. Select a new workspace for `case inspect DEST --with-materials --json`, then `case import DEST INSPECT_SHA256 --with-materials --json` and `case audit --json`. The `--registered` option extends checks to explicitly registered paths with digests inside historical groups. Back up the database and other documents separately.

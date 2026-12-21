@@ -84,7 +84,10 @@ def inspect(root,r,app):
             if not root.is_absolute() or root!=root.resolve(strict=True) or not root.is_dir() or overlaps(root,r.ROOT):
                 raise ValueError("invalid installation")
             mode = "compatible"
-            for name,digest in known["files"].items():
+            # Select one complete manifest before comparing any other files.
+            # Never accept a mix of individually known hashes across releases.
+            files = known["files"]
+            for name in sorted(files,key=lambda name:name!="SKILL.md"):
                 try:
                     raw = read(root/name)
                 except FileNotFoundError:
@@ -95,7 +98,11 @@ def inspect(root,r,app):
                     continue
                 if name=="SKILL.md":
                     declared = app.load("preflight",r.ROOT).declared_version(raw)
-                if hashlib.sha256(raw).hexdigest()==digest:
+                    alternate = known["alternatives"].get(declared)
+                    if alternate:
+                        known.update(version=declared,revision=alternate["revision"])
+                        files.update(alternate["overrides"])
+                if hashlib.sha256(raw).hexdigest()==files[name]:
                     continue
                 changed.append(name)
                 affected.add(area(name))

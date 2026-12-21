@@ -1,8 +1,18 @@
 {
-  "version": "1.80.0",
-  "revision": "a64270f6ca46157d9c3cbe10f95fc19648761dde",
+  "version": "1.81.0",
+  "revision": "986e8b2a90cc28f6620049997930680280cab94c",
+  "alternatives": {
+    "1.80.0": {
+      "revision": "a64270f6ca46157d9c3cbe10f95fc19648761dde",
+      "overrides": {
+        "SKILL.md": "ede25241c9fdf09457183f06dc485ea27d9dcc9b167b7ec796215f9283ae924d",
+        "references/changelog.md": "e9be73792ae01a4f2930c2a7e0eeaf600ba81d3544c3d2a36d170dd34874ad2d",
+        "references/metric-books-scans.md": "ab6cac4da574f06af27dca8991b292ed3ff956bc542c202d5161319e48c1b86d"
+      }
+    }
+  },
   "files": {
-    "SKILL.md": "ede25241c9fdf09457183f06dc485ea27d9dcc9b167b7ec796215f9283ae924d",
+    "SKILL.md": "cfacbcb9b0e9dc902ef183157f461d301005e6ba7be0402f37cbd36d8abf1a2f",
     "assets/artifact-register.csv": "4a0a16264dae7be15b7d4806b503d2a43b04d09001d9cb16685b486cc565de0c",
     "assets/cano-vital-record-request.template.docx": "5a039cf0ed779f92651b3e663d4a20995b92dc03a4fafd7108da058d4d17d2fe",
     "assets/case-intake.template.yaml": "475c9e614f6d724bf29371679001dca04b3d66b04afc3525d555bdd54cc9ee59",
@@ -18,7 +28,7 @@
     "references/bessarabia-moldova.md": "46d78759f7aecc12c87612135dfe3155775386c3e91876a688d308bbb700d04f",
     "references/black-sea-germans.md": "f83b3e9e3e76f4a835a9aa20760f7dbbd32caa5d4d31da6acd91c6dd2be3e401",
     "references/browser-and-captcha.md": "ba2562f2dfe0e4ffe9a8067c0117a4bc5c41c3022f2b61d2393e26319e77cbb3",
-    "references/changelog.md": "e9be73792ae01a4f2930c2a7e0eeaf600ba81d3544c3d2a36d170dd34874ad2d",
+    "references/changelog.md": "b1d3ff34cfbaf7aa34e159b26927db45b23dedb0d51c0bc83476c88de5cba94e",
     "references/chechnya-deportation.md": "8040d6403ba65e958e7ecb844c4e5c2544739ecc4c8a5930db31942e9f9c4234",
     "references/correspondence.md": "e0d23ba82100a7a87b955dc6227794c948ad3d4262c1f533a51b1f9bc3f8152a",
     "references/evidence-protocol.md": "ec0ca34fd9e8ca337e2b2e95b461189c9cdf0db64c587019928bf7c4d1541310",
@@ -32,7 +42,7 @@
     "references/habsburg-galicia-bukovina.md": "ab9901f7a27fc14d41e90f397218f3908605eaf040cc704ce5a55e2f8c6417d0",
     "references/lithuania-belarus.md": "485c0044ed3cae190ffda9e237ebe231e62e66a153d3b9009fcae9e5d66ece89",
     "references/mennonites-russian-germans.md": "70fc01579bbc4af3ea4202034e2f6cd634cc987124671ae0ca6644def8baf626",
-    "references/metric-books-scans.md": "ab6cac4da574f06af27dca8991b292ed3ff956bc542c202d5161319e48c1b86d",
+    "references/metric-books-scans.md": "13108aae20ae393c8f26444f2cfc4c18f4a63cf7eb602bb997fc66909555abdf",
     "references/orenburg-chelyabinsk-verkhneuralsk.md": "6d3c6c808256ff49501893ee456ce94a64091941491f39bd85648174ad5e36c3",
     "references/orphans-guardianship-adoption.md": "7c5b1fab017e88e46179f9f8f759375cabf8f4c8aac3b66df3320282d890874b",
     "references/photo-search.md": "f2abafb272eb0b34f954f0c4f59e4a485ad030d2013459c11a00efa7aa9e590d",

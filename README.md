@@ -2,6 +2,8 @@
 
 [Русский](README.ru.md) · [Connect an agent](AGENT-SETUP.md) · [Guide](GUIDE.en.md)
 
+**Local RC.2 candidate** supports reviewed skill versions 1.80.0 and 1.81.0. Preview registered files and SHA-256 hashes before transfer. Incomplete references stay open for review.
+
 **Why send an AI agent back to the archive for a record you already have?**
 
 Pair Kinship Research Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research). The skill guides source selection and evidence review. Kit checks your files and search history first. Your agent gets the relevant lines and can see which pages still need a look. Local search also works without the skill.
@@ -53,7 +55,7 @@ We tested a local build of Kit 0.1.0-rc.1 on a copy of one archive using an Inte
 | Response tokens | 81,677 | **57,935** |
 | Matching locations | 914 | 914 |
 
-Batching saved **29% of response tokens** in an open session. Both modes returned the same documents, versions, line numbers and freshness flags. Medians cover ten paired trials with alternating order and a 64 KiB limit per reply. When the next question depends on the answer, use `krk lookup --follow`.
+Batching saved **29% of response tokens** in an open session. Both modes returned the same documents, versions, line numbers and freshness flags. Medians cover ten paired trials with alternating order and a 64 KiB limit per reply. When the next question depends on the answer, use `python3 -IB -X utf8 toolkit.py --profile "$PROFILE" lookup --follow`.
 
 **Keep the context small.** In a separate five-ID lookup, the agent received all 52 hits in **3,861 tokens** with excerpts or 13,509 with full lines. It can request the exact line in the same session.
 
@@ -111,24 +113,24 @@ On 50,000 files, five questions in one Kit session took 5.11 s versus 16.10 s fo
 
 ## Questions to ask your agent
 
-Here `krk` runs Kit for a verified case. `CAT` and `HASH` stand for the catalog path and its SHA-256. The last column shows excerpts from separate fictional examples.
+Append each command below to `python3 -IB -X utf8 toolkit.py --profile "$PROFILE"`. `CAT` and `HASH` stand for the catalog path and its SHA-256. The last column shows excerpts from separate fictional examples.
 
 | Question | Short command | Example response |
 |---|---|---|
-| Where do both spellings occur? | `krk lookup Ivanov Ivakov` | `"excerpts_only":true` |
-| Which claims have local files? | `krk lookup --claim C1 --claim C2` | `"details_omitted":true` |
-| Where can I find a missing link? | `krk project relink --investigate --json` | `"suggestions_only":true` |
-| Do the registers agree? | `krk sync-registers --json` | `"next_action":"case_audit"` |
-| Where is the birth citation? | `krk fact CAT HASH I1 BIRT --json` | `"locator":"Book 1 p25"` |
-| Which pages remain? | `krk store check-search --brief --json < plan.json` | `"gaps":[[21,25]]` |
-| Is the volume already assigned? | `krk store dispatch PLAN SHA --json` | `"decision":"in_progress"` |
-| Where should this branch start? | `krk branch PLAN SHA --json` | `"state":"review_new_copy"` |
-| Is this scan saved under another name? | `krk duplicates CAT HASH FILE SHA --json` | `"verified_count":2` |
-| Which scans need human eyes? | `krk scan-review queue --json` | `"status":"unclear"` |
-| Whose names could be confused? | `krk identity queue CAT HASH --json` | `"ambiguous":true` |
-| Which source contradicts the claim? | `krk store claim C1 --brief --json` | `"against":["A3"]` |
-| What needs a new review? | `krk decisions queue --json` | `"state":"recheck"` |
-| What did the other agent change? | `krk draft inspect FILE SHA --json` | `"conflicting_fields":["summary"]` |
+| Where do both spellings occur? | `lookup Ivanov Ivakov` | `"excerpts_only":true` |
+| Which claims have local files? | `lookup --claim C1 --claim C2` | `"details_omitted":true` |
+| Where can I find a missing link? | `project relink --investigate --json` | `"suggestions_only":true` |
+| Do the registers agree? | `sync-registers --json` | `"next_action":"case_audit"` |
+| Where is the birth citation? | `fact CAT HASH I1 BIRT --json` | `"locator":"Book 1 p25"` |
+| Which pages remain? | `store check-search --brief --json < plan.json` | `"gaps":[[21,25]]` |
+| Is the volume already assigned? | `store dispatch PLAN SHA --json` | `"decision":"in_progress"` |
+| Where should this branch start? | `branch PLAN SHA --json` | `"state":"review_new_copy"` |
+| Is this scan saved under another name? | `duplicates CAT HASH FILE SHA --json` | `"verified_count":2` |
+| Which scans need human eyes? | `scan-review queue --json` | `"status":"unclear"` |
+| Whose names could be confused? | `identity queue CAT HASH --json` | `"ambiguous":true` |
+| Which source contradicts the claim? | `store claim C1 --brief --json` | `"against":["A3"]` |
+| What needs a new review? | `decisions queue --json` | `"state":"recheck"` |
+| What did the other agent change? | `draft inspect FILE SHA --json` | `"conflicting_fields":["summary"]` |
 
 When handwriting or spelling is uncertain the agent must show the original to a human. After `scan-review flag`, Kit blocks a negative result until the issue is resolved. Always verify kinship independently.
 
@@ -137,25 +139,25 @@ When handwriting or spelling is uncertain the agent must show the original to a 
 
 | Task | Command | Example response |
 |---|---|---|
-| Keep a downloaded scan | `krk catalog capture FILE RECEIPT SHA --json` | `"state":"saved"` |
-| Check five-register references | `krk case audit --json` | `"references_valid":true` |
-| Reuse OCR for print | `krk index ocr frames.tsv 1 1` | `"reused":true` |
-| Preview a GEDCOM edit | `krk identity diff CAT HASH I1 P1 BIRT RECEIPT --json` | `"tree_written":false` |
-| Check space for a package | `krk materials inspect LIST NEW --json` | `"space_available":true` |
-| Inspect a source correction | `krk store impact --since 7 --json` | `"kind":"document"` |
-| Connect local MCP | `krk mcp --stdio` | `tools/list → claim, person` |
+| Keep a downloaded scan | `catalog capture FILE RECEIPT SHA --json` | `"state":"saved"` |
+| Check five-register references | `case audit --json` | `"references_valid":true` |
+| Reuse OCR for print | `index ocr frames.tsv 1 1` | `"reused":true` |
+| Preview a GEDCOM edit | `identity diff CAT HASH I1 P1 BIRT RECEIPT --json` | `"tree_written":false` |
+| Check space for a package | `materials inspect LIST NEW --json` | `"space_available":true` |
+| Inspect a source correction | `store impact --since 7 --json` | `"kind":"document"` |
+| Connect local MCP | `mcp --stdio` | `tools/list → claim, person` |
 
 </details>
 
 
 ## Before a search
 
-Ask your agent to follow [setup](AGENT-SETUP.md) and try the [fictional case](GUIDE.en.md). With a verified profile, define `krk() { python3 -IB -X utf8 toolkit.py --profile "$PROFILE" "$@"; }` in a POSIX shell in the Kit directory. Follow the [planning and human review procedure](GUIDE.en.md) before assignment. Claim review requires one imported case with all five registers. Use `onboard --json` for the first inventory and `case readiness --discover --json` for a legacy store.
+Ask your agent to follow [setup](AGENT-SETUP.md) and try the [fictional case](GUIDE.en.md). Follow the [planning and human review procedure](GUIDE.en.md) before assignment. Claim review requires one imported case with all five registers. Use `onboard --json` for the first inventory and `case readiness --discover --json` for a legacy store.
 
 ### Interactive search
 
-Batch variants with `krk lookup Ivanov Ivakov` (uses `--also`). For follow-ups, run `krk lookup --follow` (brief `store search-session`). For one question use `krk lookup Ivanov`. [Expand a line and follow incomplete pages](GUIDE.en.md).
+Batch variants with `python3 -IB -X utf8 toolkit.py --profile "$PROFILE" lookup Ivanov Ivakov` (uses `--also`). For follow-ups, run `python3 -IB -X utf8 toolkit.py --profile "$PROFILE" lookup --follow` (brief `store search-session`). For one question use `python3 -IB -X utf8 toolkit.py --profile "$PROFILE" lookup Ivanov`. [Expand a line and follow incomplete pages](GUIDE.en.md).
 
 ### Check a stored revision
 
-Run `krk store status --live`. Review differences privately with the writer using [the manifest procedure](GUIDE.en.md). Kit runs offline and leaves your tree untouched. Windows is experimental. [Security](SECURITY.md) · [MIT](LICENSE)
+Run `python3 -IB -X utf8 toolkit.py --profile "$PROFILE" store status --live`. Review differences privately with the writer using [the manifest procedure](GUIDE.en.md). Kit runs offline and leaves your tree untouched. Windows is experimental. [Security](SECURITY.md) · [MIT](LICENSE)

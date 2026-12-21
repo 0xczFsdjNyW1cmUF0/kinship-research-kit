@@ -448,6 +448,19 @@ def check(db, plan, validators, unsafe, reg):
             # Structured skill queries can contain additional field names.
             # A lexical match without a person ID is only a lead.
             unassigned.append(origin(path,v,n))
+    # Private legacy searches carry no verified page coverage. Surface their
+    # row locations only, without exposing original queries or contact data.
+    for path,v,n,row in reg.get("search",[]):
+        query = words(row.get("query_description",""))
+        if not wanted or not wanted <= query:
+            continue
+        people = split_ids(row,"relevant_ids")
+        sources = split_ids(row,"databases")
+        same = any(resource_names(s) & names for s in sources)
+        if ids.intersection(people) and (wanted==query or same):
+            legacy.append(origin(path,v,n))
+        elif same and not people:
+            unassigned.append(origin(path,v,n))
     if (legacy or unassigned) and state=="new":
         state = "candidate"
     if restrictions:

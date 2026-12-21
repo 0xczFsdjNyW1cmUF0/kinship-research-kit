@@ -7,14 +7,14 @@
 После [проверки среды](AGENT-SETUP.md) добавляйте команды к `python3 -IB -X utf8 toolkit.py --profile "$PROFILE"`. Полные отчёты остаются локально.
 
 1. При каждом открытии выполните `project open --json --brief`. Для переноса одного дела добавьте `--into NEW`. Проверьте полный план без `--brief`, затем добавьте к прежней команде `append_argv`. Для сверки переноса укажите исходный профиль и `project resume --json --receipt FILE SHA256 DESTINATION`. При частичном результате сохраняйте обе папки. Для повторного переноса выберите новый адрес.
-2. После обновления выполните `project compat --json`. База сравнения — 1.80.0. Для нестандартной установки задайте KRK_SKILL_ROOT всем командам. В режиме standalone скилл не найден. При review или disabled остановите обмен и передайте владельцу причину. Для подключения инструкций проверьте `project link --json`, для удаления блока добавьте `--remove`. Применяйте только проверенный план через `--apply SHA256`.
+2. После обновления выполните `project compat --json`. База сравнения — 1.81.0. Проверенная 1.80.0 также поддерживается. Для нестандартной установки задайте KRK_SKILL_ROOT всем командам. В режиме standalone скилл не найден. При review или disabled остановите обмен и передайте владельцу причину. Для подключения инструкций проверьте `project link --json`, для удаления блока добавьте `--remove`. Применяйте только проверенный план через `--apply SHA256`.
 3. В целевой области сверьте ссылки через `project relink --json`. Совпадение имени служит подсказкой. Для проверенной копии SQLite добавьте к открытию `--snapshot FILE SHA256 CASE`. Kit читает её без изменения таблиц скилла. Для расходящихся CSV сначала проверьте план синхронизации.
 4. Выполните `research prepare --json --claim C1` для нужного ID. Прочитайте все страницы через `--page N`. Неясный скан передайте человеку. Передайте событие search-once через стандартный ввод в `research record --json --claim C1 --author writer --review HASH`. При нескольких страницах повторите `--seen PAGE_HASH` для каждой. Сверьте экспорт с журналом скилла.
 5. Проверьте `project close --json`, затем добавьте `--revision N` для снимка и обновления индекса. Внешние материалы сохраняйте отдельно. Для экспорта укажите `--export NEW`. Проверьте closed и оставшиеся пробелы. local_ready означает возможность локальной работы, а не полноту доказательств.
 
 ## Что проверить до переноса
 
-В `doctor --self-test` смотрите `skill_contract`. Kit ориентируется на проверенную версию 1.80.0. Для старой установки агент запрашивает согласие, проверяет отдельную копию через `project compat --candidate PATH --json`, выполняет нужные миграции скилла на копии дела, сверяет реестры и пересобирает SQLite. Затем выбирает установку через `KRK_SKILL_ROOT` и повторяет проверку. При несовместимости новой версии можно продолжить работу со скиллом отдельно. Временный переход на 1.80.0 требует отдельного согласия, резервной копии и проверки обратного переноса без потерь. `project compat --json --issue-out FILE` готовит локальный черновик. Публикация требует разрешения.
+В `doctor --self-test` смотрите `skill_contract`. Kit ориентируется на проверенную версию 1.81.0. Для старой установки агент запрашивает согласие, проверяет отдельную копию через `project compat --candidate PATH --json`, выполняет нужные миграции скилла на копии дела, сверяет реестры и пересобирает SQLite. Затем выбирает установку через `KRK_SKILL_ROOT` и повторяет проверку. При несовместимости новой версии можно продолжить работу со скиллом отдельно. Временный переход на 1.81.0 требует отдельного согласия, резервной копии и проверки обратного переноса без потерь. `project compat --json --issue-out FILE` готовит локальный черновик. Публикация требует разрешения.
 
 `project helpers --json` подбирает дополнительные скиллы для GEDCOM, PDF, таблиц и документов выбранного дела. Для нескольких дел задайте `--group`. Агент сверяет список с доступными инструментами через `--available`, объясняет пользу и разрешения отсутствующего скилла, проверяет источник и только с согласия пользователя устанавливает его средствами среды. После установки повторно проверяет доступность. Отказ не мешает миграции.
 
@@ -210,14 +210,14 @@ Kit проверяет полнотекстовый индекс, докумен
 
 Если `doctor.search_session_options` содержит `--max-scratch-mib`, этим флагом можно снизить порог параллельной проверки. Значение `0` включает последовательный режим. Kit сравнивает с порогом суммарный размер страниц SQLite. Память процесса может превышать этот размер даже в последовательном режиме.
 
-Агент проверяет `doctor.search_session`, запускает `ledger store search-session` и передаёт по одному объекту JSON в строке. Вот пример для учебного архива из 1 000 файлов ниже, пока его временная папка ещё существует.
+Агент проверяет `doctor.search_session`, запускает `python3 -IB -X utf8 toolkit.py --profile "$PROFILE" store search-session` и передаёт по одному объекту JSON в строке. Вот пример для учебного архива из 1 000 файлов ниже, пока его временная папка ещё существует.
 
 ```jsonl
 {"term":"Пётр Тестов"}
 {"term":"учебной описи","path":"test0750.md","limit":3}
 ```
 
-**Если сеанс уже открыт**, отправьте известные варианты одним сообщением. Сначала убедитесь, что `doctor.search_session_batch` равно `true`. Если `doctor.search_session_options` содержит `--ready`, можно запустить `ledger store search-session --ready`. После проверки снимка Kit выдаст отдельную строку с `ready: true` и ревизией. Подготовка занимает время и память даже без запросов.
+**Если сеанс уже открыт**, отправьте известные варианты одним сообщением. Сначала убедитесь, что `doctor.search_session_batch` равно `true`. Если `doctor.search_session_options` содержит `--ready`, можно запустить `python3 -IB -X utf8 toolkit.py --profile "$PROFILE" store search-session --ready`. После проверки снимка Kit выдаст отдельную строку с `ready: true` и ревизией. Подготовка занимает время и память даже без запросов.
 
 ```jsonl
 {"term":"Пётр Тестов","also":["Петр Тестов","Мария Тестова"],"limit":4}
@@ -342,7 +342,7 @@ python3 -IB -X utf8 tools/benchmark.py --sizes 1000 10000 50000
 | Linux / macOS · Python 3.11+ | `python3 -IB -X utf8 toolkit.py doctor --self-test` |
 
 3. Требуй код 0 и JSON с `schema=1`, `problems=[]`, `self_test=passed`. Выбирай только команды из `commands`. Отдельно проверь навыки и разрешения. В Windows недоступны `pace`, `disk`, `library`, `transfer` и проверка `--agent-policy`. Если действие требует отсутствующей защиты, останови его.
-4. В примерах `ledger` и `krk` обозначают вызов проверенного интерпретатора с `-IB -X utf8 toolkit.py --workspace WORK` или `--profile PROFILE`. Передавай пути отдельными аргументами. Храни данные вне Git и синхронизируемых папок. Права 0700/0600 относятся к POSIX, в Windows проверяй ACL.
+4. Используйте проверенный Python и абсолютный путь к профилю. Передавай пути отдельными аргументами. Храни данные вне Git и синхронизируемых папок. Права 0700/0600 относятся к POSIX, в Windows проверяй ACL.
 5. Для входящего дела начни с `case inspect INPUT --json` и раздела обмена. Для существующей базы прочитай `store status`, `store context BRANCH` и `store delta REV` с последней известной ревизии. При конфликте перечитай изменения. Заверши через `store verify --live` и `store backup`. Сообщи ревизию, проверенное покрытие, пробелы и следующий шаг. Не публикуй отчёты или пути.
 
 ### Автономная проверка версий
@@ -365,7 +365,7 @@ py -3.13 -m venv "$venv"
 
 ## Локальный OCR для агента
 
-Переиспользуй имеющийся текст. Для разрешённой печати вызови `ledger index ocr frames.tsv 1 10`. Каждая строка TSV содержит номер от 1, относительный путь к PNG/JPEG и слово `print`. Рукописи читай визуально. В macOS нужны Apple Vision, Swift, sandbox-exec и языки ru-RU/en-US. В Windows и Linux нужен локальный Tesseract с моделями rus и eng. Пути приведены ниже. У Tesseract нет встроенной в Kit сетевой изоляции. Соблюдай SECURITY.md.
+Переиспользуй имеющийся текст. Для разрешённой печати вызови `python3 -IB -X utf8 toolkit.py --profile "$PROFILE" index ocr frames.tsv 1 10`. Каждая строка TSV содержит номер от 1, относительный путь к PNG/JPEG и слово `print`. Рукописи читай визуально. В macOS нужны Apple Vision, Swift, sandbox-exec и языки ru-RU/en-US. В Windows и Linux нужен локальный Tesseract с моделями rus и eng. Пути приведены ниже. У Tesseract нет встроенной в Kit сетевой изоляции. Соблюдай SECURITY.md.
 
 Поле `ocr.status=probe-on-use` означает предварительную проверку. Читай JSON по строкам. Код 2, `ocr_unavailable`, `ocr_failed` или пропуск кадра означают неполное покрытие. Зафиксируй пробел без облачной замены. Сверяй совпадения и слабые строки с оригиналом. Отсутствие совпадений ничего не доказывает.
 
@@ -391,18 +391,17 @@ $env:KRK_TEST_TESSERACT = '1'
 
 ```sh
 umask 077
-krk() { python3 -IB toolkit.py --workspace "$workspace" "$@"; }
-krk case inspect "$source_dir" --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" case inspect "$source_dir" --json
 ```
 
 Сверьте перечни включённых и пропущенных файлов, число строк и хеши. Сохраните итоговую сумму SHA-256 в переменной `approved_sha256` только после проверки. Отчёт содержит имена файлов и предназначен для локального просмотра.
 
 ```sh
-krk case import "$source_dir" "$approved_sha256"
-krk case audit --json
-krk index refresh --initialize
-krk store backup
-krk case export "$output_dir"
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" case import "$source_dir" "$approved_sha256"
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" case audit --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" index refresh --initialize
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" store backup
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" case export "$output_dir"
 ```
 
 Входные `person-register.csv`, `relationship-register.csv`, `artifact-register.csv`, `claims-register.csv` и `search-log.csv` должны быть вместе в корне дела либо в `registers/`. Допустим `claims-history.csv` с ключом `claim_id` и номером `seq`. KRK сохраняет исходные байты UTF-8, дополнительные столбцы, несколько субъектов, пустые шаблоны и отрицательные результаты. Собственный `search-register.csv` остаётся в KRK. Экспорт возвращает реестры в корень нового дела.
@@ -413,13 +412,13 @@ krk case export "$output_dir"
 
 ## Что изменилось в доказательствах
 
-Допустим, в учебном деле две выписки относятся к одной записи. Агент по заданию исследователя исправил расшифровку в `sources/folio.md`. В реестре этот путь указан в `source_url_or_path`. До исправления агент сохранил номер ревизии из `store status`, а затем внёс проверенную версию файла через `store import`. Подставьте реальный номер вместо 42 и ID из своего реестра вместо C1. Команды используют функцию `krk` из раздела обмена.
+Допустим, в учебном деле две выписки относятся к одной записи. Агент по заданию исследователя исправил расшифровку в `sources/folio.md`. В реестре этот путь указан в `source_url_or_path`. До исправления агент сохранил номер ревизии из `store status`, а затем внёс проверенную версию файла через `store import`. Подставьте реальный номер вместо 42 и ID из своего реестра вместо C1.
 
 ```sh
-krk store impact --since 42 --json
-krk store claim C1 --brief --json
-krk store claim C1 --at 42 --json
-krk store claim C1 --json --max-bytes 4096
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" store impact --since 42 --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" store claim C1 --brief --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" store claim C1 --at 42 --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" store claim C1 --json --max-bytes 4096
 ```
 
 - `impact` сравнивает два сохранённых состояния. В `affected` видны добавленные, исчезнувшие и изменённые утверждения. Для каждой зависимости указаны ID, версии и изменившиеся поля. Для текста документа сравниваются SHA-256. Точные прежние строки можно открыть через `store read KEY --version N`. Промежуточные правки с возвратом к исходному значению смотрите через `store history KEY`.
@@ -442,7 +441,7 @@ python3 -IB -X utf8 -m unittest discover -s tools -p test_case.py -k test_claim_
 Для редактирования уже принятого дела сохраните проверенный снимок до изменений. Проверьте перечень файлов из `store drift --json` по инструкции ниже. Добавьте `--preview` к точной команде импорта, например:
 
 ```sh
-krk store import --author editor --manifest "$manifest" "$digest" --preview
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" store import --author editor --manifest "$manifest" "$digest" --preview
 ```
 
 Отчёт показывает смену ключей как исчезновение и добавление ID, изменение полей, очищенные значения и удаление колонок. Проверьте `ambiguous_ids` и `references_checked`. Предпросмотр не записывает данные. Если исчезают ID или колонки, разберите каждую потерю. Только после явного решения повторите исходную команду без `--preview`, добавив `--confirm-loss` со значением `loss_sha256`. Это привязка к проверяемым входам, а не удостоверение личности. Не передавайте хеш автоматически. Очистка отдельных значений требует проверки человеком, отдельное подтверждение CLI для неё не требуется. Полное опустошение заполненного реестра запрещено.
@@ -475,16 +474,15 @@ krk store import --author editor --manifest "$manifest" "$digest" --preview
 
 ## До нового поиска
 
-Здесь `krk` и `ledger` обозначают один и тот же проверенный запуск с выбранной областью.
 
 ### Сомнительную запись обязательно читает человек
 
 Если почерк неразборчив, фамилия написана иначе, буква спорная или OCR расходится с изображением, **остановите вывод по этой записи и передайте оригинал человеку**. Сохраните доступную локальную копию, точный лист и сторону, строку, варианты чтения и причину сомнения. Покажите человеку страницу целиком и нужную строку с соседними записями. Спросите, что он видит и можно ли исключить совпадение. Не подсказывайте ему предпочтительный ответ. Не отправляйте частные изображения во внешние сервисы.
 
 ```text
-ledger scan-review flag images/page11.png SCAN_SHA256 --resource demo --locator "Volume 1" --range 11 --author writer --json
-ledger scan-review queue --json
-ledger scan-review resolve KEY --version N --reviewer reader --human --original-read --verdict unclear --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" scan-review flag images/page11.png SCAN_SHA256 --resource demo --locator "Volume 1" --range 11 --author writer --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" scan-review queue --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" scan-review resolve KEY --version N --reviewer reader --human --original-read --verdict unclear --json
 ```
 
 Для `flag` передайте одной строкой через стандартный ввод в UTF-8 причину и варианты, например «Строка 4, Иванов или Иваков, спорная третья буква». Укажите те же ресурс, локатор и нумерацию, что в карточке. Проверяйте очередь перед назначением и при передаче работы. Если файл пока нельзя сохранить или Kit отказал, оставьте вопрос открытым и сообщите о препятствии.
@@ -500,11 +498,11 @@ Kit не определяет сомнение агента автоматиче
 ### От вопроса до безопасной записи
 
 ```text
-krk fact ABS_CATALOG CATALOG_SHA256 I1 BIRT --json
-krk duplicates ABS_CATALOG CATALOG_SHA256 ABS_DOWNLOAD FILE_SHA256 --json
-krk draft save NEW_DRAFT --author writer --json < card.json
-krk draft inspect NEW_DRAFT DRAFT_SHA256 --json
-krk draft apply NEW_DRAFT DRAFT_SHA256 --review REVIEW_SHA256 --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" fact ABS_CATALOG CATALOG_SHA256 I1 BIRT --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" duplicates ABS_CATALOG CATALOG_SHA256 ABS_DOWNLOAD FILE_SHA256 --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" draft save NEW_DRAFT --author writer --json < card.json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" draft inspect NEW_DRAFT DRAFT_SHA256 --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" draft apply NEW_DRAFT DRAFT_SHA256 --review REVIEW_SHA256 --json
 ```
 
 Для `fact` сначала создайте отдельный каталог через `catalog build`. Для объединения с карточками нужна действующая ручная привязка `identity`. Для выбранного события отличайте прямые копии от вложений общего источника и контекста персоны. Сверьте `hash_mismatches`, `conflicts` и `scan_reviews`, прочтите все страницы по `next_offset`. Наличие цитаты не доказывает родство.
@@ -518,8 +516,8 @@ krk draft apply NEW_DRAFT DRAFT_SHA256 --review REVIEW_SHA256 --json
 Перед обращением в архив попросите агента найти, например, источник рождения `I1`. При согласованном доступе он создаст частный каталог по рабочему GEDCOM и местным файлам, затем проверит выбранные документы.
 
 ```text
-ledger catalog build tree.ged TREE_SHA256 --json
-ledger catalog find ABS_CATALOG CATALOG_SHA256 I1 BIRT --also I2 DEAT --brief --limit 3 --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" catalog build tree.ged TREE_SHA256 --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" catalog find ABS_CATALOG CATALOG_SHA256 I1 BIRT --also I2 DEAT --brief --limit 3 --json
 ```
 
 Первую выдачу агент сохраняет в новый закрытый файл вне рабочей области и Git. В модель её не отправляют. Повторный поиск использует путь и проверенный SHA-256 этого файла. Снимок включает доступные изображения, PDF и DjVu, текстовые выписки TXT и Markdown и реестр документов. Проверьте пропуски и пересоздайте каталог после изменений. Скрытые каталоги и оригиналы исключены. Содержимое сканов автоматически не распознаётся.
@@ -528,9 +526,9 @@ ledger catalog find ABS_CATALOG CATALOG_SHA256 I1 BIRT --also I2 DEAT --brief --
 
 ### Как новая находка попадает в каталог
 
-Сначала агент проверяет `ledger catalog saved I1 BIRT --json`. Если локального документа нет и доступ разрешён, агент сохраняет файл или снимок страницы через штатную функцию разрешённого браузера. Kit работает локально. Он не переходит по ссылкам и не получает паролей или cookies.
+Сначала агент проверяет `python3 -IB -X utf8 toolkit.py --workspace "$workspace" catalog saved I1 BIRT --json`. Если локального документа нет и доступ разрешён, агент сохраняет файл или снимок страницы через штатную функцию разрешённого браузера. Kit работает локально. Он не переходит по ссылкам и не получает паролей или cookies.
 
-Загруженный файл и квитанцию агент помещает в закрытый каталог вне Git и рабочей области. Агент проверяет источник и записывает в квитанцию ID документа, архивный шифр, страницу, время с часовым поясом, хеши загрузки и GEDCOM, владельца события и номер строки. Уполномоченный исполнитель запускает `ledger catalog capture ABS_DOWNLOAD ABS_RECEIPT RECEIPT_SHA256 --json`. [Формат и пример](GUIDE.en.md) приведены в разделе «Keep a download with the event it documents».
+Загруженный файл и квитанцию агент помещает в закрытый каталог вне Git и рабочей области. Агент проверяет источник и записывает в квитанцию ID документа, архивный шифр, страницу, время с часовым поясом, хеши загрузки и GEDCOM, владельца события и номер строки. Уполномоченный исполнитель запускает `python3 -IB -X utf8 toolkit.py --workspace "$workspace" catalog capture ABS_DOWNLOAD ABS_RECEIPT RECEIPT_SHA256 --json`. [Формат и пример](GUIDE.en.md) приведены в разделе «Keep a download with the event it documents».
 
 Kit проверяет контрольную сумму и сигнатуру PDF, PNG, JPEG или TIFF до 256 МиБ и сохраняет файл в `evidence-v1`. При одинаковом содержимом несколько ссылок используют одну копию. Ссылка на существующее событие доступна в `catalog find` сразу. Для находки без события укажите строку 0. Она останется подсказкой в `catalog saved`. После изменения дерева проверьте старые привязки через `catalog saved` и пересоберите каталог перед `catalog find`. Исходные материалы и `evidence-v1` нужно резервировать отдельно от базы.
 
@@ -565,10 +563,10 @@ Kit проверяет контрольную сумму и сигнатуру P
 Допустим, у отца и сына одно имя, а в деле уже просмотрена половина листов. Сначала постройте карту ветки. Она покажет для каждого человека предыдущие находки, отрицательные результаты, занятые участки и пропуски. Пример частного плана охватывает P2 и родителей по реестру связей.
 
 ```text
-ledger branch ABS_PLAN PLAN_SHA256 --limit 10 --json
-ledger identity queue ABS_CATALOG CATALOG_SHA256 --limit 10 --json
-ledger decisions inspect C1 --json
-ledger decisions queue --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" branch ABS_PLAN PLAN_SHA256 --limit 10 --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" identity queue ABS_CATALOG CATALOG_SHA256 --limit 10 --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" decisions inspect C1 --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" decisions queue --json
 ```
 
 ```json
@@ -584,9 +582,9 @@ ledger decisions queue --json
 `identity queue` показывает кандидатов из доступного текста, исходное написание, место и альтернативы. Для подготовленных выписок добавьте `--csv ABS_CSV SHA256` и при просмотре, и при решении. Поля — `name,role,locator,xref,person_id`. Проверьте также страницы истории и состояний. Передавайте обоснование решения через стандартный ввод в UTF-8. Используйте `head` последнего просмотра. Отклонить пару можно через `reject`, отозвать решение через `revoke`.
 
 ```text
-ledger identity decide ABS_CATALOG CATALOG_SHA256 I1 P1 confirm --head HEAD --reviewer operator --manual --json
-ledger identity diff ABS_CATALOG CATALOG_SHA256 I1 P1 BIRT RECEIPT_FILENAME --json
-ledger decisions record C1 --review REVIEW_SHA256 --author writer --reviewer peer --independent --verdict approve --reason "Checked page 25" --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" identity decide ABS_CATALOG CATALOG_SHA256 I1 P1 confirm --head HEAD --reviewer operator --manual --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" identity diff ABS_CATALOG CATALOG_SHA256 I1 P1 BIRT RECEIPT_FILENAME --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" decisions record C1 --review REVIEW_SHA256 --author writer --reviewer peer --independent --verdict approve --reason "Checked page 25" --json
 ```
 
 После изменения дерева пересоберите каталог. Проверьте устаревшие пары и конфликты. Смена заголовка GEDCOM может потребовать общей перепроверки. Для подтверждённой пары и квитанции `diff` показывает текущие и предложенные SOUR, PAGE, OBJE и FILE. Для семейного события добавьте `--family F1`. Ссылки проверяет человек, дерево остаётся без изменений.
@@ -598,15 +596,15 @@ ledger decisions record C1 --review REVIEW_SHA256 --author writer --reviewer pee
 Для дерева и сканов подготовьте отдельный закрытый список, например `{"schema":1,"files":["gedcom-working/tree.ged","images/scan.jpg"]}`. Пути внутри списка относительные, аргументы команд абсолютные. Проверьте состав и исключения, сохраните хеш манифеста отдельно. Используйте новые каталоги вне рабочей области и Git.
 
 ```text
-ledger materials inspect ABS_LIST NEW_PACKAGE --json
-ledger materials pack ABS_LIST REVIEW_SHA256 NEW_PACKAGE --json
-ledger materials verify PACKAGE MANIFEST_SHA256 --json
-ledger materials restore PACKAGE MANIFEST_SHA256 NEW_DIRECTORY --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" materials inspect ABS_LIST NEW_PACKAGE --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" materials pack ABS_LIST REVIEW_SHA256 NEW_PACKAGE --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" materials verify PACKAGE MANIFEST_SHA256 --json
+python3 -IB -X utf8 toolkit.py --workspace "$workspace" materials restore PACKAGE MANIFEST_SHA256 NEW_DIRECTORY --json
 ```
 
 Штатный снимок базы нужен отдельно. Журнал привязок `identity-v1` в эти пакеты не входит. В новой области перепроверьте связи и пересоберите каталог.
 
-Локальный клиент MCP можно явно подключить через `ledger mcp --stdio` только к одному делу. Разрешены `person` и `claim` с полями `id`, `budget` (256–4096 байт) и `cursor`. Продолжайте с `next_cursor`, соединяйте `content` перед разбором JSON. Клиент должен оставлять данные на устройстве. [Проверка двух агентов](examples/pilot.md).
+Локальный клиент MCP можно явно подключить через `python3 -IB -X utf8 toolkit.py --workspace "$workspace" mcp --stdio` только к одному делу. Разрешены `person` и `claim` с полями `id`, `budget` (256–4096 байт) и `cursor`. Продолжайте с `next_cursor`, соединяйте `content` перед разбором JSON. Клиент должен оставлять данные на устройстве. [Проверка двух агентов](examples/pilot.md).
 
 ## Совместная работа
 
@@ -625,18 +623,18 @@ ledger materials restore PACKAGE MANIFEST_SHA256 NEW_DIRECTORY --json
 ## Справочник команд
 
 
-| Задача | Команда после определения функции ledger |
+| Задача | Команда для выбранной рабочей области |
 |---|---|
-| Проверить ревизию базы | `ledger store status` |
-| Получить контекст отдельной ветви | `ledger store context sample` |
-| Прочитать карточки или историю | `ledger store cards sample`, `ledger store history @sample-1` |
-| Увидеть изменения после ревизии | `ledger store delta 7` |
-| Найти имя документа или фрагмент | `ledger store locate PLAN`, `ledger store read WORKLOG.md --start 1 --end 1` |
-| Найти несколько выражений за одну проверку | `ledger store search synthetic --also initial --literal` |
-| Обновить каталог и найти карточку плана | `ledger index refresh`, `ledger index card A1` |
-| Проверить полноту пронумерованных строк | `ledger index audit entries.tsv 1 10` |
-| Проверить структурные связи GEDCOM в режиме чтения | `ledger gedcom demo.ged` |
-| Оценить свободное место и доступную очистку | `ledger disk` |
+| Проверить ревизию базы | `python3 -IB -X utf8 toolkit.py --workspace "$workspace" store status` |
+| Получить контекст отдельной ветви | `python3 -IB -X utf8 toolkit.py --workspace "$workspace" store context sample` |
+| Прочитать карточки или историю | `python3 -IB -X utf8 toolkit.py --workspace "$workspace" store cards sample`, `python3 -IB -X utf8 toolkit.py --workspace "$workspace" store history @sample-1` |
+| Увидеть изменения после ревизии | `python3 -IB -X utf8 toolkit.py --workspace "$workspace" store delta 7` |
+| Найти имя документа или фрагмент | `python3 -IB -X utf8 toolkit.py --workspace "$workspace" store locate PLAN`, `python3 -IB -X utf8 toolkit.py --workspace "$workspace" store read WORKLOG.md --start 1 --end 1` |
+| Найти несколько выражений за одну проверку | `python3 -IB -X utf8 toolkit.py --workspace "$workspace" store search synthetic --also initial --literal` |
+| Обновить каталог и найти карточку плана | `python3 -IB -X utf8 toolkit.py --workspace "$workspace" index refresh`, `python3 -IB -X utf8 toolkit.py --workspace "$workspace" index card A1` |
+| Проверить полноту пронумерованных строк | `python3 -IB -X utf8 toolkit.py --workspace "$workspace" index audit entries.tsv 1 10` |
+| Проверить структурные связи GEDCOM в режиме чтения | `python3 -IB -X utf8 toolkit.py --workspace "$workspace" gedcom demo.ged` |
+| Оценить свободное место и доступную очистку | `python3 -IB -X utf8 toolkit.py --workspace "$workspace" disk` |
 
 ### Ведение записей
 
@@ -644,13 +642,13 @@ ledger materials restore PACKAGE MANIFEST_SHA256 NEW_DIRECTORY --json
 
 По умолчанию поиск использует полнотекстовые фразы. Параметр `--literal` включает поиск подстроки без учёта регистра и различий «е» и «ё». Если команда вывела INCOMPLETE, запросите следующую страницу через `--offset`. Начало раздела ветви в CHECKPOINT-DETAILS.md имеет вид `## sample`. В RESEARCH-PLAN.md используйте строки вида `| A1 | Проверить запись | Исполнитель |`. Ревизии вспомогательного каталога и основной базы независимы.
 
-После проверки локальной правки используйте `ledger store import --author editor --base "$rev" --file RESEARCH-PLAN.md "$digest"`. Переменная rev содержит общую ревизию, digest — SHA-256 именно проверенного файла. Для одной транзакции повторите флаг --file для каждого файла. Журнал WORKLOG.md допускает только добавление строк. Сохраняйте заголовки всех CSV-реестров. Проверяйте права доступа и целостность перед резервированием.
+После проверки локальной правки используйте `python3 -IB -X utf8 toolkit.py --workspace "$workspace" store import --author editor --base "$rev" --file RESEARCH-PLAN.md "$digest"`. Переменная rev содержит общую ревизию, digest — SHA-256 именно проверенного файла. Для одной транзакции повторите флаг --file для каждого файла. Журнал WORKLOG.md допускает только добавление строк. Сохраняйте заголовки всех CSV-реестров. Проверяйте права доступа и целостность перед резервированием.
 
 Типовой каталог с данными включает SQLite, архив исходных версий, рабочие документы, реестры и вспомогательный индекс. Программа не редактирует дерево. Для восстановления старого снимка с реестром архивированных путей добавьте в закрытый профиль поле archived_paths_sha256 с независимо проверенной контрольной суммой этого реестра. Она отличается от суммы файла снимка. Восстанавливайте только в новый каталог. Скрытые исторические заметки и текстовые инструкции могут остаться доступны только через store read. Старые внешние CSV и библиотеку переносите отдельно после проверки состава и прав. Перед переключением сравните ключи, версии и контрольные суммы с оригиналами.
 
 ### Локальные материалы
 
-Команда `ledger library ДЕЙСТВИЕ "$rules"` читает закрытый JSON с правилами вне репозитория. Библиотека располагается в папке library внутри рабочей области. Инструменты создают новые отчёты в library/catalog/snapshots. Работайте с доверенными регулярными выражениями и проверяйте результаты по оригиналам.
+Команда `python3 -IB -X utf8 toolkit.py --workspace "$workspace" library ДЕЙСТВИЕ "$rules"` читает закрытый JSON с правилами вне репозитория. Библиотека располагается в папке library внутри рабочей области. Инструменты создают новые отчёты в library/catalog/snapshots. Работайте с доверенными регулярными выражениями и проверяйте результаты по оригиналам.
 
 | Действие | Входные материалы и поля JSON |
 |---|---|
@@ -665,7 +663,7 @@ ledger materials restore PACKAGE MANIFEST_SHA256 NEW_DIRECTORY --json
 Входные пути библиотеки относительны её корню. Содержимое CSV и TSV из внешних источников открывайте как текст, не исполняйте формулы. Файлы должны быть закрыты для других пользователей.
 
 
-Проверка исторического пакета `ledger transfer "$directory" "$manifest_hash"` использует переданный отдельно SHA-256 файла MANIFEST.json и проверяет состав комплекта. Команда `ledger disk --apply` предназначена только для явно отложенных файлов work-tmp/discard/*.ready старше часа и старого воспроизводимого кэша Python. Предварительно проверьте вывод без флага. Не используйте эту папку для документов.
+Проверка исторического пакета `python3 -IB -X utf8 toolkit.py --workspace "$workspace" transfer "$directory" "$manifest_hash"` использует переданный отдельно SHA-256 файла MANIFEST.json и проверяет состав комплекта. Команда `python3 -IB -X utf8 toolkit.py --workspace "$workspace" disk --apply` предназначена только для явно отложенных файлов work-tmp/discard/*.ready старше часа и старого воспроизводимого кэша Python. Предварительно проверьте вывод без флага. Не используйте эту папку для документов.
 
 ### Навыки и контроль доступа
 
@@ -695,7 +693,7 @@ ledger materials restore PACKAGE MANIFEST_SHA256 NEW_DIRECTORY --json
 
 ### Разовый перенос старого журнала поиска
 
-В отдельной закрытой копии поместите исходный CSV в корень рабочей области под именем `legacy-search.csv` с правами 0600. Сверьте SHA-256 с оригиналом и выполните `ledger normalize-search "$sha256"`. Команда создаёт новый `normalized-search.csv` без перезаписи файлов и без импорта. Проверьте столбцы migration_status и legacy_status, особенно предполагаемый пропуск описания запроса. Для каждой строки сохранены её номер и исходные поля в JSON. Повторные идентификаторы не объединяются. Неизвестный формат прерывает преобразование. После сверки перенесите результат в registers/search-register.csv и используйте штатный импорт с проверкой ревизии и хеша. Храните оригинал отдельно. При восстановлении с проверенным реестром архива старые заметки work-tmp остаются только в базе.
+В отдельной закрытой копии поместите исходный CSV в корень рабочей области под именем `legacy-search.csv` с правами 0600. Сверьте SHA-256 с оригиналом и выполните `python3 -IB -X utf8 toolkit.py --workspace "$workspace" normalize-search "$sha256"`. Команда создаёт новый `normalized-search.csv` без перезаписи файлов и без импорта. Проверьте столбцы migration_status и legacy_status, особенно предполагаемый пропуск описания запроса. Для каждой строки сохранены её номер и исходные поля в JSON. Повторные идентификаторы не объединяются. Неизвестный формат прерывает преобразование. После сверки перенесите результат в registers/search-register.csv и используйте штатный импорт с проверкой ревизии и хеша. Храните оригинал отдельно. При восстановлении с проверенным реестром архива старые заметки work-tmp остаются только в базе.
 
 При переносе существующей библиотеки можно сохранить её расположение внутри рабочей области. Добавьте к команде library параметр `--collection ОТНОСИТЕЛЬНЫЙ_КАТАЛОГ`. Все компоненты пути должны быть закрытыми каталогами без ссылок. При проверке существующего профиля с закреплённым реестром архива допускаются четыре уже установленных файла ролей ZCode только при точном совпадении с текущими версиями в базе. Восстановление не устанавливает эти роли.
 
@@ -705,16 +703,15 @@ ledger materials restore PACKAGE MANIFEST_SHA256 NEW_DIRECTORY --json
 umask 077
 case_dir="$(mktemp -d)" || exit 1
 case_dir="$(cd "$case_dir" && pwd -P)/demo"
-ledger() { python3 -IB toolkit.py --workspace "$case_dir" "$@"; }
-ledger init
-ledger index refresh --initialize
-ledger store record --author reviewer < examples/card.json
-ledger store context sample
-ledger store search synthetic --also parentage --literal
+python3 -IB -X utf8 toolkit.py --workspace "$case_dir" init
+python3 -IB -X utf8 toolkit.py --workspace "$case_dir" index refresh --initialize
+python3 -IB -X utf8 toolkit.py --workspace "$case_dir" store record --author reviewer < examples/card.json
+python3 -IB -X utf8 toolkit.py --workspace "$case_dir" store context sample
+python3 -IB -X utf8 toolkit.py --workspace "$case_dir" store search synthetic --also parentage --literal
 cp examples/sample.txt "$case_dir/demo.ged"
-ledger gedcom demo.ged
-ledger store verify --live
-ledger store backup
+python3 -IB -X utf8 toolkit.py --workspace "$case_dir" gedcom demo.ged
+python3 -IB -X utf8 toolkit.py --workspace "$case_dir" store verify --live
+python3 -IB -X utf8 toolkit.py --workspace "$case_dir" store backup
 ```
 
 Сохраните путь к снимку и его SHA-256 отдельно. Для восстановления укажите ещё один новый каталог, путь к проверенному снимку и его доверенную контрольную сумму.
@@ -732,3 +729,7 @@ python3 -IB toolkit.py --workspace "$case_dir-restored" index refresh --initiali
 Код и документация Kinship Research Kit распространяются по [лицензии MIT](LICENSE). При распространении копий или существенных частей проекта сохраняйте уведомление об авторских правах и текст лицензии.
 
 Внешние навыки поставляются отдельно на собственных условиях. Лицензия проекта не распространяется на личные материалы исследований.
+
+## Проверка и перенос материалов
+
+Для рабочей копии начните с `project relink --investigate --registered --tree PATH SHA256 --document-offset 0 --json`. Следуйте `next_document_offset`. Для проверки спорной копии добавьте `--artifact ID --compare PATH SHA256`. Это сравнение байтов без изменения реестра. Для переноса выполните `case export DEST --with-materials --registered --json`. Проверьте каждый путь, хеш и пропуски. Повторите с `--approve SHA256` из плана. В новой области выполните `case inspect DEST --with-materials --json`, затем `case import DEST INSPECT_SHA256 --with-materials --json` и `case audit --json`. Параметр `--registered` разрешает проверять только явно указанные файлы с хешем даже внутри исторических групп. Снимки базы и остальные документы храните отдельно.

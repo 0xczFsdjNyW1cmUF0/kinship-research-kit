@@ -31,7 +31,9 @@ def direct_files(tree,r,app):
 
 
 def event_data(found,sections,gaps,direct):
-    artifacts = set()
+    artifacts = set(found.get("event_digest_artifacts",[]))
+    if found.get("source_id_collisions"):
+        gaps.add("gedcom_source_id_collision")
     for entry in found["events"]:
         rows = entry["records"]
         fields = [f for row in rows for f in row["fields"]]
@@ -40,7 +42,8 @@ def event_data(found,sections,gaps,direct):
         refs = [[row["owner"],row["line"],tag,x] for row in rows for tag,x in row["refs"]
                 if tag in ("SOUR","OBJE")]
         anchor = select(entry,"owner role line")
-        sections["events"].append(dict(anchor,fields=fields,refs=refs,artifact_ids=ids))
+        sections["events"].append(dict(anchor,fields=fields,refs=refs,artifact_ids=ids,
+            gedcom_source_ids=sorted({ref[3] for ref in refs if ref[2]=="SOUR"})))
         if not any(f[2]=="PAGE" for f in fields):
             gaps.add("missing_page")
         if not any(ref[2]=="SOUR" for ref in refs) and not any(f[2]=="SOUR" for f in fields):
@@ -79,6 +82,16 @@ def reviewed_artifacts(found,snapshot,artifacts,sections,gaps):
     if sections["hash_warnings"]:
         gaps.add("review_artifact_locations")
     mismatches = [row for row in found["hash_mismatches"] if row[0] in artifacts]
+    # A shared source may cover many events. Only a direct event file or
+    # a current receipt can move a claim beyond general person context.
+    direct_hashes = {row["sha256"] for row in sections.get("copies",[]) if row["origin"]=="gedcom_file"}
+    by_digest = {}
+    for row in sections["hash_matches"]:
+        if row["sha256"] in direct_hashes:
+            by_digest.setdefault(row["sha256"],set()).add(row["artifact_id"])
+    linked = {next(iter(ids)) for ids in by_digest.values() if len(ids)==1}
+    if any(len(ids)>1 for ids in by_digest.values()):
+        gaps.add("ambiguous_artifact_digest")
     for receipt in found.get("captures",[]):
         aid = receipt["artifact"]
         row = snapshot.rows["artifacts"].get(aid) if snapshot else None
@@ -92,10 +105,15 @@ def reviewed_artifacts(found,snapshot,artifacts,sections,gaps):
             pair = [aid,receipt["file"]]
             if pair not in mismatches:
                 mismatches.append(pair)
+        else:
+            linked.add(aid)
     sections["hash_mismatches"] = mismatches
     if mismatches:
         gaps.add("artifact_hash_mismatch")
         artifacts.difference_update(aid for aid,_ in mismatches)
+    if artifacts-linked and found.get("events"):
+        gaps.add("unverified_artifact_reference")
+    artifacts.intersection_update(linked)
 
 
 def page_overlap(review,locator,span,fields):

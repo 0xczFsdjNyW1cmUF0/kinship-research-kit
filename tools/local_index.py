@@ -102,13 +102,16 @@ def read(name):
 def fingerprint(s):
     return f"{s.st_size}:{s.st_mtime_ns}:{s.st_ctime_ns}:{s.st_ino}"
 
-def inventory(start=None,*,include_markdown=False):
+def inventory(start=None,*,include_markdown=False,markers=None):
     extensions = EXT | {".markdown"} if include_markdown else EXT
     def fail(err):
         raise err
     device = ROOT.stat().st_dev
     for root,dirs,files in os.walk(start or ROOT,onerror=fail):
         p = Path(root)
+        if markers is not None:
+            names,seen = markers
+            seen.update((p/x).relative_to(ROOT).as_posix() for x in names.intersection(files+dirs))
         dirs[:] = [x for x in dirs if not x.startswith('.') and x.casefold() not in SKIP
                    and not (p/x).is_symlink() and (p/x).stat().st_dev==device]
         for x in files:
@@ -391,11 +394,19 @@ def vision_data(raw):
                 not line['text'].strip() or not unit(line.get('confidence'))):
             raise ValueError("invalid OCR line")
         box=line.get('box')
-        if not isinstance(box,list) or len(box)!=4 or not all(map(unit,box)):
+        if (not isinstance(box,list) or len(box)!=4 or
+                not all(type(n) in (float,int) and -1e-7<=n<=1+1e-7 for n in box)):
             raise ValueError("invalid OCR box")
         x,y,w,h=box
-        if not w or not h or x+w>1.000001 or y+h>1.000001:
+        if w<=0 or h<=0 or x+w>1.000001 or y+h>1.000001:
             raise ValueError("invalid OCR bounds")
+        # Vision may return a tiny negative origin at the edge of a scan.
+        left,top = max(0,x),max(0,y)
+        right,bottom = min(1,x+w),min(1,y+h)
+        if right<=left or bottom<=top:
+            raise ValueError("empty OCR bounds")
+        if left!=x or top!=y or right!=x+w or bottom!=y+h:
+            line["box"] = [left,top,right-left,bottom-top]
     return obj
 
 ocr = runpy.run_path(str(Path(__file__).with_name("print_ocr.py")))

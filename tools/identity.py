@@ -92,6 +92,10 @@ def inputs(a,r,app,gate,index):
     raw = r.reviewed_input(a.catalog,a.digest,"catalog")
     cat = json.loads(raw,object_pairs_hook=r.unique_object)
     require(cat["schema"]==1 and cat["workspace"]==r.workspace_id(),"wrong workspace")
+    try:
+        app.load("catalog",r.ROOT).check_scope(cat,r,index)
+    except ValueError:
+        raise Refusal("check case isolation and refresh catalog") from None
     return tree_inputs(cat["tree"],r,app,gate,index,cat)
 
 
@@ -229,7 +233,7 @@ def documents(r,gate,index,cat):
         yield key,data
 
 
-def mentions(a,r,gate,index,cat,individuals,people,controls):
+def mentions(a,r,gate,index,cat,individuals,people,controls,skipped):
     names = defaultdict(set)
     labels = defaultdict(set)
     for x,row in individuals.items():
@@ -258,7 +262,12 @@ def mentions(a,r,gate,index,cat,individuals,people,controls):
         # Keep the digest check above. Agent rules are not source records.
         if key in controls:
             continue
-        for line,text in enumerate(data.decode("utf-8-sig").splitlines(),1):
+        try:
+            decoded = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            skipped.append(dict(document=key,sha256=cat["documents"][key],reason="invalid_utf8"))
+            continue
+        for line,text in enumerate(decoded.splitlines(),1):
             # Preserve spelling. Match whole names only, never infer from a partial token.
             tokens = list(re.finditer(r"[\w.-]+",text))
             xs = {t.group() for t in tokens if t.group() in individuals}
@@ -268,7 +277,8 @@ def mentions(a,r,gate,index,cat,individuals,people,controls):
                     if start+size>len(tokens):
                         continue
                     name = text[t.start():tokens[start+size-1].end()].strip(".")
-                    if normal(name) in names or normal(name) in labels:
+                    token = normal(name)
+                    if token in names or token in labels:
                         yield mention(key,line,name,"text",f"{line}:{t.start()+1}",xs,ps)
     if a.csv:
         path,digest = a.csv
@@ -425,12 +435,16 @@ def run(a,r,app,db=None):
         names = r.boundary["POLICY_NAMES"]
         controls = {key for key in cat["documents"] if Path(key).name.casefold() in names}
         result["excluded_instruction_files"] = len(controls)
-        for total,row in enumerate(mentions(a,r,gate,index,cat,individuals,people,controls),1):
+        skipped = []
+        for total,row in enumerate(mentions(a,r,gate,index,cat,individuals,people,controls,skipped),1):
             if a.offset<total<=a.offset+a.limit:
                 row["alternatives"] = [dict(xref=x,person_id=p,state=latest.get((x,p),"pending"),
                     conflict=conflict(x,p,individuals,latest)) for x in row["xrefs"] for p in row["person_ids"]]
                 page.append(row)
         result.update(mentions=page,count=total,next_offset=a.offset+a.limit if total>a.offset+a.limit else None)
+        result.update(undecodable=len(skipped),skipped_documents=skipped,
+                      foreign_cases=cat.get("foreign_cases",0),
+                      gaps=["undecodable_documents"] if skipped else [])
         scoped = [item for item in events if item["tree"]==cat["tree"]]
         mappings = [dict(xref=x,person_id=p,state=d) for (x,p),d in latest.items()]
         for key,rows,start in (("history",scoped,a.history_offset),("states",mappings,a.states_offset)):
