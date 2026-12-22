@@ -180,15 +180,18 @@ def check(r,app,receipt_path,digest,destination):
     # A first read after a writer closed can create SQLite's empty WAL and
     # shared-memory files. Establish them before recording the filesystem state.
     # Do not open a source store outside the selected migration scope.
+    scope = receipt.get("isolation",{})
+    active = receipt.get("selected_group")=="registers" and scope.get("source_has_store") is True
     for owner in (target,r):
-        if owner is r and (receipt.get("isolated_case") or not os.path.lexists(r.ROOT/app.MARK)):
-            continue
+        if owner is r:
+            if (receipt.get("isolated_case") and not active) or not os.path.lexists(r.ROOT/app.MARK):
+                continue
+            require(r.read(app.MARK,exact=True)==app.manifest(r),"baseline changed")
         if os.path.lexists(owner.DB):
             with closing(owner.connect(owner.DB)) as db:
                 db.execute("pragma data_version").fetchone()
                 db.check_paths()
     initial = migration_stamp(r),migration_stamp(target)
-    scope = receipt.get("isolation",{})
     options = SimpleNamespace(register_set=receipt.get("selected_set"),group=receipt.get("selected_group"),
                               tree=scope.get("requested_tree",receipt.get("selected_tree")),
                               registered=scope.get("include_registered") is True,

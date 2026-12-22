@@ -171,6 +171,12 @@ def restrict(r,app,scan,group,existing,*,ranking=False,tree=None,registered_only
                 _,pending,_ = app.load("search_once",r.ROOT).project(db,r,r.case_format["stored"](db))
                 if pending:
                     raise ValueError("export pending search events before isolating active registers")
+        # First use of a WAL database may create reader sidecars after
+        # discovery. Count the resulting files consistently on both passes.
+        for suffix in ("-wal","-shm"):
+            path = Path(str(r.DB)+suffix)
+            if path.exists():
+                scan["files"].add(path.relative_to(r.ROOT).as_posix())
     base = app.load("onboard_move",r.ROOT).root_of
     root = base(group)
     foreign = [base(other) for other in groups if other!=group and base(other).is_relative_to(root)]

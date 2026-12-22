@@ -39,6 +39,27 @@ class Intake(unittest.TestCase):
         result = self.start("--brief",*plan["append_argv"],ok=False)
         self.assertEqual(result["unresolved_links"],1)
 
+    def test_active_registers_first_wal_read(self):
+        self.create()
+        self.src = self.w
+        self.w = self.home/"isolated"
+        args = ("--group","registers")
+        first = self.start(*args)["plan_sha256"]
+        self.assertEqual(first,self.start(*args)["plan_sha256"])
+        self.start(*args,"--apply",first)
+        from hashlib import sha256
+        receipt = self.w/".krk-migration.json"
+        pin = sha256(receipt.read_bytes()).hexdigest()
+        revision = self.cli("store","status",root=self.src).split()[1]
+        path = self.src/"WORKLOG.md"
+        data = path.read_bytes()+b"\nMore work\n"
+        path.write_bytes(data)
+        self.cli("store","import","--base",revision,"--author","agent","--file",
+                 "WORKLOG.md",sha256(data).hexdigest(),root=self.src)
+        state = json.loads(self.cli("project","resume","--receipt",receipt,pin,
+                                    self.w,"--json",root=self.src))
+        self.assertTrue(state["transfer_verified"] and state["all_copies_matched"])
+
     def test_isolated_case(self):
         self.create()
         self.src = self.w
