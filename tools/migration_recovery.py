@@ -85,6 +85,7 @@ def main(args, r, app, recheck):
     parser.add_argument("--group")
     parser.add_argument("--tree")
     parser.add_argument("--registered", action="store_true")
+    parser.add_argument("--defer-excluded-tree", action="store_true")
     parser.add_argument("--apply")
     a = parser.parse_args(args)
     recheck()
@@ -131,6 +132,8 @@ def main(args, r, app, recheck):
             retry = ["project","open","--into","NEW_DIRECTORY","--json"]
             if a.registered:
                 retry.append("--registered")
+            if a.defer_excluded_tree:
+                retry.append("--defer-excluded-tree")
             for flag,value in (("--group",a.group),("--tree",a.tree),("--skill-root",a.skill_root)):
                 if value is not None:
                     retry.extend([flag,value])
@@ -152,6 +155,8 @@ def main(args, r, app, recheck):
     options = ["--json", "--into", str(target)]
     if a.registered:
         options.append("--registered")
+    if a.defer_excluded_tree:
+        options.append("--defer-excluded-tree")
     if a.brief:
         options.append("--brief")
     for option in ("group", "tree"):
@@ -159,6 +164,18 @@ def main(args, r, app, recheck):
         if value is not None:
             options += ["--" + option, value]
     intake = app.load("intake", r.ROOT)
+
+    def guarded_preview(argv):
+        if not argv or argv[0] != "start":
+            return argv
+        follow = list(argv[1:])
+        if "--into" in follow:
+            follow[follow.index("--into")+1] = str(original)
+        else:
+            follow += ["--into", str(original)]
+        if a.skill_root is not None:
+            follow += ["--skill-root", a.skill_root]
+        return ["project", "recover", *follow]
 
     def invoke(extra):
         guard()
@@ -169,6 +186,10 @@ def main(args, r, app, recheck):
         result.pop("append_argv", None)
         if result["next_action"] == "review_then_apply":
             result.pop("next_argv", None)
+        elif result.get("next_argv"):
+            result["next_argv"] = guarded_preview(result["next_argv"])
+        if result.get("tree_options"):
+            result["tree_options"] = [guarded_preview(argv) for argv in result["tree_options"]]
         inner = result.pop("plan_sha256", None)
         report.update(result)
         return code, inner

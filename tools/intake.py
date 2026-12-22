@@ -157,7 +157,7 @@ def catalog_and_pins(r,app,rows,tree=None,compare=None):
     return selection,_select(hashes,wanted,tree)
 
 
-def restrict(r,app,scan,group,existing,*,ranking=False,tree=None,registered_only=False):
+def restrict(r,app,scan,group,existing,*,ranking=False,tree=None,registered_only=False,defer_tree=False):
     """Confine an isolated export to its case, including on receipt recheck."""
     groups = app.load("register_sync",r.ROOT).groups_from_scan(r,scan)
     if scan["issues"] or not r.case_format["REQUIRED"].issubset(groups.get(group,())):
@@ -242,6 +242,8 @@ def restrict(r,app,scan,group,existing,*,ranking=False,tree=None,registered_only
             trees[key] = dict(sha256=r.sha(body),people=people,valid=people is not None)
             return key==tree
         return len(rel.parts)==1 or rel.parts[0] in {"sources","photos"} or rel.as_posix() in locators
+    if defer_tree:
+        deferred = outside_trees(r,app,scan,additional)
     outside = len(scan["files"])
     scan["files"] = {key for key in scan["files"] if include(key)}
     valid = [key for key,info in trees.items() if info["valid"]]
@@ -251,6 +253,8 @@ def restrict(r,app,scan,group,existing,*,ranking=False,tree=None,registered_only
     scope = dict(source_has_store=existing,registers_only=only_csv,tree_inventory=trees,
                  selected_material_scope="direct_standard_and_referenced" if existing else "case_folder",
                  outside_files=outside-len(scan["files"]),history_transferred=False)
+    if defer_tree:
+        scope["deferred_tree_scope"] = deferred
     if registered_only:
         scope.update(include_registered=True,additional_pins=additional,requested_tree=tree)
     return scope
@@ -298,12 +302,12 @@ def outside_trees(r,app,scan,included):
     move = app.load("onboard_move",r.ROOT)
     roots = {move.root_of(group) for group in app.load("register_sync",r.ROOT).groups_from_scan(r,scan)
              if group!="registers"}
+    counts = dict(outside_scope=0,registered_digests_checked=0)
     if not roots or Path(".") in roots:
-        return 0
+        return counts
     allowed = document_filter(r,app,app.load("local_index",r.ROOT),move)
-    total = 0
     for key in scan["files"]:
-        if not key.lower().endswith(".ged") or key in included or not allowed(key,tree=True):
+        if not key.lower().endswith(".ged") or not allowed(key,tree=True):
             continue
         if not any(parent in roots for parent in Path(key).parents):
             continue
@@ -311,8 +315,9 @@ def outside_trees(r,app,scan,included):
             r.events["text"](key,r.UNSAFE_CARD)
         except ValueError:
             continue
-        total += 1
-    return total
+        counts["outside_scope"] += 1
+        counts["registered_digests_checked"] += int(key in included)
+    return counts
 
 
 def brief(report,local):
@@ -420,7 +425,8 @@ def main(args,r,app,recheck,policy_sha256=None):
     onboard = app.load("onboard",r.ROOT)
     def invoke(extra):
         with redirect_stdout(io.StringIO()) as stream:
-            code = onboard.main(options+extra,r,app,recheck,isolate=bool(groups))
+            code = onboard.main(options+extra,r,app,recheck,isolate=bool(groups),
+                                defer_tree=a.defer_excluded_tree)
         return code or 0,json.loads(stream.getvalue())
     code,preview = invoke([])
     if not groups and preview.get("unique_flat_set") and preview["blockers"]==["review_register_sets"]:
@@ -437,9 +443,14 @@ def main(args,r,app,recheck,policy_sha256=None):
                                   for key in sorted(trees) if trees[key]["valid"]]
     if not existing and group=="registers" and not a.tree and not preview.get("selected_tree"):
         outside = outside_trees(r,app,scan,preview.get("isolation",{}).get("additional_pins",{}))
-        if outside:
-            preview["tree_selection_pending"] = True
-            report["tree_review"] = dict(outside_scope=outside,contents_checked=False,selected=False,
+        if outside["outside_scope"]:
+            if a.defer_excluded_tree and outside!=preview["isolation"]["deferred_tree_scope"]:
+                return finish("recheck_excluded_tree_scope")
+            preview.update(tree_selection_pending=True,strategy="review_only")
+            report["tree_review"] = dict(**outside,selected=False,working_tree_verified=False,
+                contents_checked=outside["registered_digests_checked"]==outside["outside_scope"],
+                external_pins_requested=a.registered,
+                defer_with_registered_options=["--group","registers","--registered","--defer-excluded-tree"],
                 next_action="review_excluded_tree" if a.defer_excluded_tree else "review_tree_before_transfer",
                 preview_options=["--group","registers","--registered","--tree","REVIEWED_RELATIVE_PATH"],
                 defer_options=["--group","registers",*(["--registered"] if a.registered else []),"--defer-excluded-tree"],

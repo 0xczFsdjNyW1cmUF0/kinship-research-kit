@@ -315,6 +315,8 @@ def lifecycle(action,args,r,app,recheck):
             options = argv[1:]
             if "--into" not in options:
                 options = ["--into","NEW_DIRECTORY",*options]
+            if a.skill_root is not None:
+                options += ["--skill-root",a.skill_root]
             return ["project","open",*options]
         if result["next_action"]=="review_then_apply":
             report.pop("next_argv",None)

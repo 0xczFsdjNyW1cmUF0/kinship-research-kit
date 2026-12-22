@@ -145,7 +145,8 @@ def check(r,app,receipt_path,digest,destination):
     scope = receipt.get("isolation",{})
     options = SimpleNamespace(register_set=receipt.get("selected_set"),group=receipt.get("selected_group"),
                               tree=scope.get("requested_tree",receipt.get("selected_tree")),
-                              registered=scope.get("include_registered") is True)
+                              registered=scope.get("include_registered") is True,
+                              defer_tree="deferred_tree_scope" in scope)
     reading = dict(biography="biography" in receipt,legacy_text="text_summary" not in receipt)
     try:
         fresh = onboard.inventory(r,app,options,isolate=receipt.get("isolated_case") is True,**reading)
@@ -160,6 +161,8 @@ def check(r,app,receipt_path,digest,destination):
         else:
             fresh = onboard.inventory(r,app,SimpleNamespace(group=None,tree=None),**reading)
     manual = set(receipt.get("pending_reasons",[]))
+    if options.defer_tree:
+        manual.add("review_excluded_tree")
     if receipt.get("selected_set"):
         manual.add("verify_register_provenance")
     source_changes,destination_changes = [],[]

@@ -138,6 +138,45 @@ class Intake(unittest.TestCase):
         rejected = self.start(*args,"--apply",selected["plan_sha256"],ok=False)
         self.assertEqual(rejected["next_action"],"review_tree_before_transfer")
         self.assertFalse(self.w.exists())
+        result = self.start(*args,"--defer-excluded-tree","--apply",selected["plan_sha256"],ok=False)
+        self.assertFalse(result["ready"])
+        self.assertFalse((self.w/"krk-draft.ged").exists())
+        receipt = self.w/".krk-migration.json"
+        status = json.loads(self.cli("onboard","--json","--check",receipt,result["receipt_sha256"],
+                                     self.w,root=self.src,ok=False))
+        self.assertIn("review_excluded_tree",status["manual_review"])
+        self.assertNotIn("source_inventory_changed",status["manual_review"])
+        self.assertGreater(status["progress"]["copied"],0)
+        self.assertEqual(status["progress"]["matched"],status["progress"]["copied"])
+        (nested/"second.ged").write_bytes(b"not yet reviewed")
+        status = json.loads(self.cli("onboard","--json","--check",receipt,result["receipt_sha256"],
+                                     self.w,root=self.src,ok=False))
+        self.assertIn("source_inventory_changed",status["manual_review"])
+
+    def test_registered_tree_is_not_an_implicit_choice(self):
+        project = self.home/"mixed"
+        project.mkdir()
+        self.src.rename(project/"registers")
+        self.src = project
+        nested = project/"another"
+        shutil.copytree(project/"registers",nested/"registers")
+        tree = nested/"pinned.ged"
+        raw = b"0 HEAD\n1 GEDC\n2 VERS 5.5.1\n1 CHAR UTF-8\n0 @I1@ INDI\n1 NAME One /Two/\n0 TRLR\n"
+        tree.write_bytes(raw)
+        (project/"registers/artifact-register.csv").write_text(
+            "artifact_id,source_title,archival_reference,record_date,person_ids,status,local_path,sha256\n"
+            f"A1,Doc,X,1900,P1;P2,ok,another/pinned.ged,{test_case.sha256(raw).hexdigest()}\n")
+        args = ["project","recover","--json","--into",self.w,"--group","registers"]
+        plan = json.loads(self.cli(*args,"--registered",root=project,ok=False))
+        self.assertEqual(plan["next_action"],"review_tree_before_transfer")
+        self.assertEqual(plan["tree_review"]["registered_digests_checked"],1)
+        self.assertFalse(plan["tree_review"]["working_tree_verified"])
+        self.assertEqual(plan["next_argv"][:2],["project","recover"])
+        self.assertIn(str(self.w),plan["next_argv"])
+        self.assertNotIn("append_argv",plan)
+        partial = json.loads(self.cli(*args,"--registered","--defer-excluded-tree",root=project))
+        self.assertEqual(partial["next_action"],"review_then_apply")
+        self.assertFalse(self.w.exists())
 
     def test_brief_keeps_operational_counts(self):
         (self.src/"private-name.txt").write_bytes(b"private-text")

@@ -477,6 +477,9 @@ def migrate(r,app,report,destination,review_sha256,rescan,*,review=None):
         if "isolation" in report:
             result["isolated_case"] = True
             result["isolation"] = report["isolation"]
+            if "deferred_tree_scope" in report["isolation"]:
+                result["pending"] = True
+                result["pending_reasons"].append("review_excluded_tree")
             if any(k!=report["selected_tree"] for k in report["isolation"]["tree_inventory"]):
                 result["pending"] = True
                 result["pending_reasons"].append("review_unassigned_trees")

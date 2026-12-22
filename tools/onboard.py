@@ -99,7 +99,8 @@ def inventory(r, app, a, *, isolate=False, tree_diagnostics=None, biography=True
         raise ValueError("partial Kit workspace, verify backup before recovery")
     if isolate:
         isolation = app.load("intake", root).restrict(r,app,scan,a.group,existing,tree=a.tree,
-                                                      registered_only=getattr(a,"registered",False))
+                                                      registered_only=getattr(a,"registered",False),
+                                                      defer_tree=getattr(a,"defer_tree",False))
         existing = False
     index = app.load("local_index", root)
     media = app.load("dispatch", root).MEDIA
@@ -489,7 +490,7 @@ def finish_start(r,app,result,destination,catalog,recheck):
     return report
 
 
-def main(args, r, app, recheck, *, isolate=False):
+def main(args, r, app, recheck, *, isolate=False, defer_tree=False):
     parser = argparse.ArgumentParser(prog="onboard", allow_abbrev=False)
     parser.add_argument("--json", action="store_true", required=True)
     parser.add_argument("--group")
@@ -516,6 +517,7 @@ def main(args, r, app, recheck, *, isolate=False):
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--limit", type=int, default=20)
     a = parser.parse_args(args)
+    a.defer_tree = defer_tree
     if a.registered:
         if a.group!="registers" or a.register_set or a.collect:
             parser.error("--registered requires the incoming root --group registers")
@@ -577,7 +579,8 @@ def main(args, r, app, recheck, *, isolate=False):
                 self_test(app)
                 recheck()
                 review = app.load("onboard_graph",r.ROOT).prepare(
-                    r,app,data,supplement=bool(data["selected_tree"] or data["invalid_tree_paths"] or data.get("isolation",{}).get("tree_inventory")))
+                    r,app,data,supplement=bool(defer_tree or data["selected_tree"] or
+                                              data["invalid_tree_paths"] or data.get("isolation",{}).get("tree_inventory")))
                 if data["selected_tree"] or "draft.ged" in review[1]:
                     a.catalog = str(destination.with_name(destination.name+".catalog.json"))
             elif bool(a.catalog)!=bool(data["selected_tree"]):
