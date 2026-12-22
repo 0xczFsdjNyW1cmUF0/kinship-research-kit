@@ -6,7 +6,7 @@
 
 Use Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research). The skill guides the investigation and already provides CSV registers, SQLite views and evidence checks. Kit connects them to your local files, GEDCOM citations and search history. Your agent can bring back the relevant page, flag a doubtful reading and leave previously reviewed pages out of the next assignment.
 
-**For agents with an open case.** Use [one investigation](GUIDE.en.md) for a relationship audit, GEDCOM family or file and search history check. Run `toolkit.py --workspace "$CASE" investigate < question.json`. Add `--registered` for an authorized file inventory. The private JSON report is ready to use.
+**Agent shortcut for an open case.** `toolkit.py --workspace "$CASE" investigate < question.json` accepts up to 100 family, relationship or inventory questions in one call. [Input and output](GUIDE.en.md) · `investigate --schema`
 
 Two ways to save time and context on 100 known IDs, with the same 947 matches.
 

@@ -334,7 +334,7 @@ def main(args,r,app,*,investigation=False):
     p.add_argument("--visit",action="store_true")
     p.add_argument("--registered",action="store_true")
     if investigation:
-        require(args in ([],["--registered"]))
+        require(not any(a.split("=",1)[0] in ("--file","--visit") for a in args))
     if args==["--schema"]:
         print(r.search_json(dict(schema=1,example=EXAMPLE,repeat={"registered":True,"claims":["C1"]},
               investigations=["relations","inventory","family"],

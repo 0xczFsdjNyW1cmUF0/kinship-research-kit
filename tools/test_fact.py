@@ -47,11 +47,52 @@ class Fact(unittest.TestCase):
         self.assertEqual(report["unknown_group"],["A2"])
         self.assertNotIn("example.invalid",json.dumps(report))
 
+    def test_branch_change_during_final_catalog_check(self):
+        from pathlib import Path
+        import runpy
+        from types import SimpleNamespace
+        from hashlib import sha256
+        verify = runpy.run_path(str(Path(__file__).with_name("investigate.py")))["verify_final_inputs"]
+        digest = test_identity.digest(self.tree)
+        r = SimpleNamespace(ROOT=self.work,sha=lambda b:sha256(b).hexdigest(),
+                            read=lambda path,exact:(self.work/path).read_bytes())
+        intake = SimpleNamespace(scope=lambda *args:dict(trees={"tree.ged"}))
+        app = SimpleNamespace(load=lambda *args:intake)
+        verify.__globals__["check_catalog"] = lambda *args:self.tree.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            verify(None,[],r,app,{"tree.ged":(digest,{})})
+
+    def test_branch_index(self):
+        from pathlib import Path
+        import runpy
+        from types import SimpleNamespace
+        root = Path(__file__).parent
+        module = runpy.run_path(str(root/"investigate.py"))
+        r = SimpleNamespace(events=runpy.run_path(str(root/"search_events.py")),
+                            UNSAFE_CARD=__import__("re").compile("://"))
+        fields = [(0,"F","FAM","",1),(1,None,"CHIL","@I@",2),(0,"I","INDI","",3),
+                  (1,None,"BIRT","",4),(2,None,"SOUR","@S@",5),(3,None,"PAGE","25",6),
+                  (0,"S","SOUR","",7),(1,None,"TITL","Book",8),(0,"G","FAM","",9),
+                  (1,None,"WIFE","@I@",10),(1,None,"CHIL","@J@",11),
+                  (0,"J","INDI","",12),(1,None,"FAMC","@G@",13)]
+        reports = module["family_batch"](fields,{"F","G"},r)
+        self.assertEqual(module["cross_family"](reports),
+                         dict(shared=["I"],sources=[],uncovered=["J"]))
+        self.assertFalse(reports["G"]["members"][0]["reciprocal"])
+        self.assertTrue(reports["G"]["members"][1]["reciprocal"])
+        self.assertIs(reports["F"]["members"][0]["events"],reports["G"]["members"][0]["events"])
+        fields.extend([(1,None,"DEAT","",14),(2,None,"SOUR","@S@",15)])
+        reports = module["family_batch"](fields,{"F","G"},r)
+        self.assertEqual(module["cross_family"](reports)["sources"],["S"])
+        self.assertEqual(reports["F"]["missing"],[])
+        self.assertEqual(reports["G"]["missing"],[14])
+
     def test_investigate(self):
         def run(q,*flags,rc=0):
             return json.loads(self.cli("investigate",*flags,data=json.dumps(q),rc=rc,profile=True))
         rel = run({"scope":"relations"})
         visit = ("lookup","--session","--visit","--registered")
+        self.assertEqual(rel,run({"scope":"relations"},"--catalog",*self.args))
         for extra in ((),("--catalog",*self.args)):
             out = self.cli(*visit,*extra,data=json.dumps({"scope":"relations"}))
             self.assertEqual(rel,json.loads(out))
@@ -74,6 +115,15 @@ class Fact(unittest.TestCase):
         self.tree.write_bytes(body)
         q = dict(tree="tree.ged",tree_sha256=test_identity.digest(self.tree),family="F1")
         result = run(q)
+        group = run([q,q])
+        self.assertEqual(group["order"],[0,0])
+        self.assertEqual(group["results"],[result])
+        self.assertEqual(group["cross"],dict(shared=[],sources=[],uncovered=[]))
+        run([q,dict(q,tree_sha256="0"*64)],rc=1)
+        run([q,dict(q,family="unknown")],rc=1)
+        second = self.work/"other.ged"
+        second.write_bytes(body)
+        self.assertNotIn("cross",run([q,dict(q,tree="other.ged")]))
         self.assertTrue(all(x["reciprocal"] for x in result["members"]))
         self.assertEqual(len(result["missing"]),1)
         self.assertEqual(result["members"][0]["events"][0]["sources"],

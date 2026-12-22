@@ -426,7 +426,10 @@ def runtime_problem(version,windows):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__,epilog=(
+        "Prepared case: --workspace CASE investigate < questions.json for family, relationship "
+        "or inventory audits. Use investigate --schema for the compact contract. "
+        "For a new case start with doctor --self-test and project open --json."))
     location=parser.add_mutually_exclusive_group()
     location.add_argument("--workspace", type=checked_path)
     location.add_argument("--profile", type=checked_path)
@@ -439,7 +442,11 @@ def main():
             print(json.dumps(dict(schema=1,stdin="one object or list of up to 100",
                 examples=[{"scope":"relations"},{"scope":"inventory"},
                           {"tree":"tree.ged","tree_sha256":"SHA256","family":"F1"}],
-                inventory_requires="--registered",output="private JSON",authorized=False)))
+                inventory_requires="--registered",output="private JSON",
+                batch="results unique, order maps input to zero-based result indices",
+                family="members, reciprocal links, BIRT/DEAT, direct citations, missing, reused",
+                cross="one tree per list: shared people, sources across people, uncovered people",
+                holds="exit 2 requires review",authorized=False)))
             return
         a.command = "lookup_session"
     if a.command == "lookup":

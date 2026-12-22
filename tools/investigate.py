@@ -136,27 +136,33 @@ def pointer(value):
 
 
 def family(fields,fid,r):
-    members = []
-    found = False
+    return family_batch(fields,{fid},r)[fid]
+
+
+def family_batch(fields,requested,r):
+    """Two passes per verified tree, with no reuse across trees or visits."""
+    families = {}
+    wanted = set()
+    active = None
     for depth,xid,tag,value,line in fields:
         if depth==0:
-            active = tag=="FAM" and xid==fid
-            found |= active
+            active = xid if tag=="FAM" and xid in requested else None
+            if active:
+                families[active] = []
         elif depth==1 and active and tag in ("HUSB","WIFE","CHIL"):
             key = pointer(value)
             require(key and safe(r,key))
-            members.append(dict(id=key,role=tag,reciprocal=False,events=[]))
-    require(found)
-    wanted = {m["id"] for m in members}
-    links,events,titles = defaultdict(set),defaultdict(list),{}
-    used = Counter()
-    omissions,partial = [],[]
+            families[active].append((key,tag))
+            wanted.add(key)
+    require(families.keys()==requested)
+    links,events,titles = defaultdict(set),defaultdict(list),defaultdict(list)
+    omissions,partial,missing = defaultdict(set),defaultdict(set),defaultdict(set)
     event = source = None
     def put(row,key,value):
         require(key not in row)
         row[key] = safe(r,value)
         if value and not row[key]:
-            omissions.append(line)
+            omissions[owner].add(line)
     for depth,xid,tag,value,line in fields:
         if depth<=2:
             source = None
@@ -165,7 +171,7 @@ def family(fields,fid,r):
         if depth==0:
             owner,kind = xid,tag
         elif depth==1 and kind=="SOUR" and tag=="TITL":
-            titles.setdefault(owner,[]).append((line,value))
+            titles[owner].append((line,value))
         elif kind=="INDI" and owner in wanted:
             if depth==1 and tag in ("FAMC","FAMS"):
                 links[owner].add((tag,pointer(value)))
@@ -177,35 +183,61 @@ def family(fields,fid,r):
             elif depth==2 and event and tag=="SOUR":
                 key = pointer(value)
                 if not key or not safe(r,key):
-                    omissions.append(line)
+                    omissions[owner].add(line)
                     continue
                 source = dict(id=key)
                 event["sources"].append(source)
-                used[source["id"]]+=1
             elif depth==3 and source and tag=="PAGE":
                 put(source,"page",value)
-    missing = []
-    for person in members:
-        key = person["id"]
-        person["reciprocal"] = ("FAMC" if person["role"]=="CHIL" else "FAMS",fid) in links[key]
-        person["events"] = events[key]
-    for items in events.values():
+    labels = {}
+    for key,items in events.items():
         for event in items:
             event.setdefault("date","")
             event.setdefault("place","")
             for ref in event["sources"]:
-                names = titles.get(ref["id"],[])
-                ref["title"] = safe(r,names[0][1]) if len(names)==1 else ""
-                if names and not ref["title"]:
-                    omissions.extend(n for n,_ in names)
+                sid = ref["id"]
+                if sid not in labels:
+                    names = titles[sid]
+                    labels[sid] = safe(r,names[0][1]) if len(names)==1 else ""
+                ref["title"] = labels[sid]
+                if not ref["title"]:
+                    omissions[key].update(n for n,_ in titles[sid])
                 ref.setdefault("page","")
                 if not ref["page"] or not ref["title"]:
-                    partial.append(event["line"])
+                    partial[key].add(event["line"])
             if not any(s["title"].strip() and s["page"].strip() for s in event["sources"]):
-                missing.append(event["line"])
-    return dict(members=members,reused=sorted(k for k,n in used.items() if n>1),
-                missing=missing,original_read=False,partial=sorted(set(partial)),omitted_lines=sorted(set(omissions)),
-                next="Review missing reciprocal links and incomplete citations against original records.")
+                missing[key].add(event["line"])
+    reports = {}
+    for fid,rows in families.items():
+        members = [dict(id=k,role=role,events=events[k],
+                        reciprocal=("FAMC" if role=="CHIL" else "FAMS",fid) in links[k])
+                   for k,role in rows]
+        people = {k for k,_ in rows}
+        used = Counter(s["id"] for k in people for e in events[k] for s in e["sources"])
+        def lines(index):
+            return sorted({n for k in people for n in index[k]})
+        reports[fid] = dict(members=members,reused=sorted(k for k,n in used.items() if n>1),
+            missing=lines(missing),original_read=False,partial=lines(partial),omitted_lines=lines(omissions),
+            next="Review missing reciprocal links and incomplete citations against original records.")
+    return reports
+
+
+def cross_family(reports):
+    """Repeated citations by one person never count as two people's sources."""
+    people,owners = {},defaultdict(set)
+    for report in reports.values():
+        for member in report["members"]:
+            key = member["id"]
+            if key in people:
+                continue
+            people[key] = member["events"]
+            for event in member["events"]:
+                for ref in event["sources"]:
+                    owners[ref["id"]].add(key)
+    counts = Counter(k for report in reports.values() for k in {m["id"] for m in report["members"]})
+    return dict(shared=sorted(k for k,n in counts.items() if n>1),
+                sources=sorted(k for k,v in owners.items() if len(v)>1),
+                uncovered=sorted(k for k,v in people.items() if not v))
 
 
 def check_catalog(options,specs,r,app):
@@ -220,8 +252,11 @@ def check_catalog(options,specs,r,app):
     api.check_scope(cat,r,index)
     api.check_policy_origins(cat,r)
     key = app.load("dispatch",r.ROOT).selected_file(cat["tree"],{".ged"},index,tree=True)
-    require(key in app.load("intake",r.ROOT).scope(r,app)["trees"])
-    require(r.sha(r.read(key,exact=True))==cat["sha256"])
+    # Family audits check this exact tree against live scope and bytes at
+    # both boundaries. Other audits still need an independent tree check.
+    if not any(name=="family" for name,_ in specs):
+        require(key in app.load("intake",r.ROOT).scope(r,app)["trees"])
+        require(r.sha(r.read(key,exact=True))==cat["sha256"])
     for name,q in specs:
         if name=="family":
             require(key==q["tree"] and cat["sha256"]==q["tree_sha256"])
@@ -264,6 +299,10 @@ def investigate(raw,options,r,app,db,retired,header,guard):
             intake = app.load("intake",r.ROOT)
             allowed = intake.scope(r,app)["trees"]
             validator = app.load("validate_gedcom",r.ROOT)
+            groups = defaultdict(set)
+            for name,q in specs:
+                if name=="family":
+                    groups[q["tree"]].add(q["family"])
         fact = app.load("fact",r.ROOT)
         scans = fact.scan_snapshot(db,r)
         holds = sum(row["status"] in ("pending","unclear","stale") for row in scans[0])
@@ -280,26 +319,35 @@ def investigate(raw,options,r,app,db,retired,header,guard):
                 if key not in trees:
                     data = r.read(key,exact=True)
                     require(r.sha(data)==q["tree_sha256"])
-                    trees[key] = (q["tree_sha256"],validator.validated_fields(data,numbered=True))
-                digest,fields = trees[key]
+                    fields = validator.validated_fields(data,numbered=True)
+                    trees[key] = (q["tree_sha256"],family_batch(fields,groups[key],r))
+                    del data,fields
+                digest,reports = trees[key]
                 require(digest==q["tree_sha256"])
-                report = family(fields,q["family"],r)
+                report = reports[q["family"]]
                 report["tree_sha256"] = digest
             report.update(**header,scenario=name,covered_checks=COVERED[name],authorized=False,coverage_complete=False,
                           human_review_pending=holds,invalid_scan_cards=len(scans[1]),possible_readings=possible)
             results.append(report)
         guard()
-        if trees:
-            require(set(trees)<=intake.scope(r,app)["trees"])
-            for key,(digest,_) in trees.items():
-                require(r.sha(r.read(key,exact=True))==digest)
         if "inventory" in scopes:
             require(local.inventory_snapshot(r,app,pins)==catalog)
         r.verify_documents(db,retired,True)
         result = (dict(**header,results=results,order=order,authorized=False,coverage_complete=False)
                   if isinstance(obj,list) else results[0])
-        check_catalog(options,specs,r,app)
+        if isinstance(obj,list) and len(trees)==1:
+            result["cross"] = cross_family(next(iter(trees.values()))[1])
         require(fact.scan_snapshot(db,r)==scans)
         if holds or scans[1]:
             result.update(status_code=2,next_step="human_scan_review")
+        verify_final_inputs(options,specs,r,app,trees)
         return result
+
+
+def verify_final_inputs(options,specs,r,app,trees):
+    check_catalog(options,specs,r,app)
+    if trees:
+        intake = app.load("intake",r.ROOT)
+        require(set(trees)<=intake.scope(r,app)["trees"])
+        for key,(digest,_) in trees.items():
+            require(r.sha(r.read(key,exact=True))==digest)
