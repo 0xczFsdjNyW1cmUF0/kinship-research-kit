@@ -34,6 +34,20 @@ Each column shows skill alone → skill plus Kit. Counts include agent tool call
 
 In a separate pilot, the agents' default interpreter selected Python 3.9 for Kit, which failed during verification. Agents completed the tasks with custom scripts. Total tokens rose from 917,205 to 952,502. Kit now reports an unsupported runtime before opening the workspace. Reuse the absolute interpreter path verified by doctor. These measurements cover a single prepared case and task set.
 
+### Independent tool selection
+
+Three pairs of fresh agents worked offline on identical verified copies of a migrated case. Each read skill 1.81.0, used the same Python 3.13 path and received a structured question, a required answer format and no suggested command. The assigned toolset was visible and the reference answers hidden. Timing excluded preparation. Agents ran sequentially, with Kit first in the second pair. Figures show skill alone → skill with Kit available.
+
+| Audit | Calls | Seconds | Full agent tokens |
+|---|---:|---:|---:|
+| Relationships and supporting groups | 8 → 7 | 58.3 → 69.5 | 221,384 → 215,743 |
+| Family, reciprocal links and citations | 9 → 8 | 76.4 → 69.6 | 257,457 → 229,254 |
+| File hashes, duplicate declarations and search links | 7 → 8 | 61.1 → 96.3 | 199,571 → 246,972 |
+
+All six agents matched the structured reference fields. Recommendations were checked for presence only. Two Kit agents used its CLI. The family agent used the catalog and an internal module directly. That route bypasses CLI safeguards and is unsupported. Across the three pairs, total agent tokens rose from 678,412 to 691,969. Excluding cached input they rose from 92,568 to 95,635. Time rose from 195.8 to 235.4 seconds. For the two pairs using the Kit CLI, elapsed time rose by 38.9% and total tokens by 9.9%. This trial found no overall savings.
+
+An earlier trial during development exposed two failed attempts to send an audit to the visit command. Across those three pairs Kit took 38 calls and 1,154,894 tokens versus 21 calls and 576,998 tokens with the skill alone. The visit command now routes these questions to the same audits. The trials used different agents and cannot isolate a causal effect.
+
 ### Mixed requests on a prepared case
 
 Measure the same migrated case using two separate processes (`fact --json`, `store person --brief --json`) and one `lookup --session --catalog CAT SHA` with `detail:true` on both the event and the exact person ID. Take the median of three pairs, reversing order in the second pair. Compare parsed JSON for both answers. Include the session header in the count. The pair took 10.30 s separately and 5.43 s together (1,827 and 1,853 tokens). Selecting `logs:true` instead of person details kept the same seven CSV rows and gaps in 902 tokens including the event and header. It omits person context and card history.

@@ -44,6 +44,8 @@ Two ways to save time and context on 100 known IDs, with the same 947 matches.
 
 **Four checks in one call.** On a migrated case, `lookup --session --visit --registered` checked a person’s log, a GEDCOM citation and ten claims, then rechecked the files by ID. Across three pairs of fresh agents using skill 1.81.0, total tool calls fell from 33 to 22 and time from 295.8 to 211.1 seconds. **39.3% fewer total tokens** (942,838 → 572,103), or **10.6% fewer** excluding cached input. All seven answer checks matched. Agents knew the required tools and used the same Python 3.13 path. Reference answers were hidden. These results exclude migration and indexing. [Trial details and failed pilot](examples/research-benchmark.md).
 
+**When agents chose their own commands**, three more complex audits took 195.8 seconds and 678,412 tokens with the skill alone, versus 235.4 seconds and 691,969 tokens with Kit available. All structured answers matched. Two of three agents used the Kit CLI. [Method and limits](examples/research-benchmark.md).
+
 We compared skill 1.81.0 on its own with the same questions using Kit on a private copy. These are **response tokens** and elapsed command times on one Intel Mac. They exclude model reasoning, setup and indexing.
 
 | Question | Skill alone | With Kit | What matched |
@@ -68,9 +70,9 @@ On an Intel Mac, we measured two known terms in one pass and five successive que
 
 | Files | Full files | Lines | Kit | Scan | Kit batch | 5 scans | Kit session |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 265 | 482 | 1301 | 521 |
-| 10000 | 5071 | 717 | 889 | 839 | 1283 | 4329 | 1606 |
-| 50000 | 5071 | 717 | 889 | 7912 | 5164 | 18506 | 5676 |
+| 1000 | 4951 | 711 | 877 | 257 | 478 | 1316 | 556 |
+| 10000 | 5071 | 717 | 889 | 887 | 1198 | 4300 | 1475 |
+| 50000 | 5071 | 717 | 889 | 8612 | 4735 | 19184 | 5779 |
 
 <!-- KRK benchmark 0.1.0-rc.2 -->
 
