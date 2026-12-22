@@ -48,6 +48,21 @@ All six agents matched the structured reference fields. Recommendations were che
 
 An earlier trial during development exposed two failed attempts to send an audit to the visit command. Across those three pairs Kit took 38 calls and 1,154,894 tokens versus 21 calls and 576,998 tokens with the skill alone. The visit command now routes these questions to the same audits. The trials used different agents and cannot isolate a causal effect.
 
+### One branch across 24 families
+
+Each agent received 24 family records connected through shared individuals, followed by a cross-family check. The input was one list of structured questions. Agents had the same answer format, hidden reference answers and no command suggestions. Each worked in a separate prepared copy with the same skill and Python runtime as above. Totals cover the whole agent turn. Preparation and indexing were outside the timed interval.
+
+| Pair and workflow | Tool calls | Seconds | Full tokens | Excluding cached input |
+|---|---:|---:|---:|---:|
+| First, skill alone | 10 | 86.3 | 262,344 | 17,692 |
+| First, skill with Kit available | 10 | 98.4 | 300,377 | 32,789 |
+| Second, skill alone | 10 | 91.2 | 293,735 | 32,110 |
+| Second, skill with Kit available | 9 | 87.1 | 274,988 | 33,218 |
+
+All four agents matched all 24 family answers and the aggregate check. The first Kit agent tried an individual lookup for a family and completed the analysis in Python. We clarified the CLI diagnostic and guide. In the second pair Kit ran first and the agent selected `investigate` independently. Neither pair saved tokens after subtracting cached input. The changed order, agent choices and documentation limit comparisons between pairs. These offline tasks measure structured record checks, not research in external archives.
+
+Within one batch Kit checks each tree at entry and exit, shares the parsed events of people in multiple families and checks each reciprocal link in its own family. It never uses an earlier visit's tree as a substitute for the live file.
+
 ### Mixed requests on a prepared case
 
 Measure the same migrated case using two separate processes (`fact --json`, `store person --brief --json`) and one `lookup --session --catalog CAT SHA` with `detail:true` on both the event and the exact person ID. Take the median of three pairs, reversing order in the second pair. Compare parsed JSON for both answers. Include the session header in the count. The pair took 10.30 s separately and 5.43 s together (1,827 and 1,853 tokens). Selecting `logs:true` instead of person details kept the same seven CSV rows and gaps in 902 tokens including the event and header. It omits person context and card history.

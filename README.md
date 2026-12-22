@@ -70,13 +70,13 @@ On an Intel Mac, we measured two known terms in one pass and five successive que
 
 | Files | Full files | Lines | Kit | Scan | Kit batch | 5 scans | Kit session |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 257 | 478 | 1316 | 556 |
-| 10000 | 5071 | 717 | 889 | 887 | 1198 | 4300 | 1475 |
-| 50000 | 5071 | 717 | 889 | 8612 | 4735 | 19184 | 5779 |
+| 1000 | 4951 | 711 | 877 | 245 | 462 | 1221 | 516 |
+| 10000 | 5071 | 717 | 889 | 777 | 1162 | 4206 | 1400 |
+| 50000 | 5071 | 717 | 889 | 3597 | 4619 | 18688 | 5476 |
 
 <!-- KRK benchmark 0.1.0-rc.2 -->
 
-The Kit session was faster on all three sizes. One Kit batch beat a single scan only at 50,000 documents in this run. A line filter gives the smallest response. Kit adds revision and file checks. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
+The Kit session was faster on all three sizes. A single scan was faster than one batch at all three sizes. A line filter gives the smallest response. Kit adds revision and file checks. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
 
 </details>
 
