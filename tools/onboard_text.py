@@ -1,5 +1,6 @@
 """Bounded local text leads only. No rendering, links, formulas or attachments."""
 import base64
+from collections import Counter
 from email.errors import MultipartInvariantViolationDefect
 from email.parser import BytesHeaderParser
 from html.parser import HTMLParser
@@ -18,6 +19,9 @@ import zlib
 MIB = 1024**2
 PLAIN = {".txt",".md",".markdown",".csv",".tsv"}
 OFFICE = {".docx",".xlsx",".odt"}
+LEGACY = PLAIN | OFFICE | {".html",".htm",".eml",".json"}
+STRUCTURED = {".log",".yaml",".yml",".jsonl"}
+SUPPORTED = LEGACY | STRUCTURED
 WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 SHEET = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 OD = "{urn:oasis:names:tc:opendocument:xmlns:office:1.0}"
@@ -26,6 +30,74 @@ TEXT = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
 
 class Refused(ValueError):
     pass
+
+
+def original_path(key):
+    # A previous migration may have added one inert suffix.
+    return key.removesuffix(".data") if key.startswith("imported-documents/") else key
+
+
+def gap(ext,status,has_text):
+    if status=="partial":
+        if not has_text:
+            return "no_searchable_text","inspect_original_locally"
+        if ext in {".htm",".html"}:
+            return "visible_html_only","check_original_layout_and_omissions"
+        if ext==".eml":
+            return "inline_body_only","review_original_and_attachments_locally"
+        if ext in OFFICE:
+            return "selected_office_text","check_original_layout_and_omissions"
+        if ext in STRUCTURED | {".json"}:
+            return "selected_values_only","check_original_fields"
+        return "normalized_print_text","check_original_pages"
+    return {
+        "encoding":("encoding","verify_encoding_and_export_utf8_copy"),
+        "limit":("limit","review_limits_and_prepare_smaller_copy"),
+        "unsafe":("unsafe","inspect_original_privately"),
+        "no_safe_fields":("no_safe_fields","review_non_sensitive_fields_locally"),
+        "unsupported":("unsupported","review_format_and_export_text_locally"),
+        "archived_tree":("archived_tree","review_tree_separately"),
+        "duplicate":("duplicate","refer_to_identical_input"),
+        "budget":("budget","review_remaining_inputs_separately"),
+        "changed":("changed","verify_derived_text"),
+    }.get(status,("invalid","check_original_format_and_integrity"))
+
+
+class Coverage:
+    """Aggregate without paths, document contents or arbitrary suffixes."""
+    def __init__(self):
+        self.groups = Counter()
+        self.complete = 0
+
+    def add(self,path,status,has_text,metadata=False):
+        if status=="ok" and has_text:
+            self.complete += 1
+            return
+        ext = Path(original_path(path)).suffix.casefold()
+        if ext not in SUPPORTED | {".xml",".log",".jsonl",".yaml",".yml",".zip",".gz",".ods",".pdfa",
+                                   ".mht",".msg",".pages",".numbers",".xls",".doc",".rtf",".ged"}:
+            ext = ".other"
+        reason,step = gap(ext,status,has_text)
+        self.groups[ext[1:],reason,step,has_text,metadata] += 1
+
+    def report(self):
+        groups = [dict(format=ext,reason=reason,next_step=step,has_text=text,metadata_only=metadata,count=count)
+                  for (ext,reason,step,text,metadata),count in sorted(self.groups.items(),key=lambda x:(-x[1],x[0]))]
+        partial = sum(row["count"] for row in groups if row["has_text"])
+        missing = sum(row["count"] for row in groups if not row["has_text"])
+        return dict(total=self.complete+partial+missing,complete=self.complete,partial=partial,
+                    searchable=self.complete+partial,without_text=missing,
+                    metadata_only=sum(row["count"] for row in groups if row["metadata_only"]),groups=groups)
+
+
+def text_summary(details,changed=()):
+    coverage = Coverage()
+    for row in details:
+        metadata = row.get("metadata_only") is True
+        status = "changed" if (row["destination"] or row["path"]) in changed else row["status"]
+        text = status=="ok" or (status=="partial" and not metadata and row["destination"] is not None)
+        coverage.add(row["path"],status,text,metadata)
+    return coverage.report()
 
 
 def require(ok,status="invalid"):
@@ -317,20 +389,129 @@ def json_text(text,unsafe):
     return result
 
 
+SCALAR = re.compile(r"(?:name|full_name|surname|given_name|birth|death|place|date|year|"
+                    r"record_date|source_title|person_id|artifact_id|event|language|"
+                    r"имя|фамилия|фио|отчество|рождение|смерть|дата|место|год|событие)",re.I)
+YAML_PARENTS = frozenset("""
+    genealogy research case case_intake family families family_members relatives parents
+    person persons people subject subjects target_person target_people individual individuals
+    birth death marriage event events record records source sources archive archives
+    artifact artifacts document documents location locations place places geography
+    родословная исследование семья семьи родственники родители персона персоны люди
+    рождение смерть брак событие события запись записи источник источники архив архивы
+    документ документы место места география
+""".split())
+YAML_FIELDS = frozenset("""
+    preferred_label name_as_written names_as_written patronymic middle_name maiden_name
+    birth_date death_date marriage_date birth_place death_place event_type event_date
+    place_as_written record_type title archival_reference repository archive fond opis
+    delo folio parish locality region district city village
+    дата_рождения дата_смерти место_рождения место_смерти название архив фонд опись дело
+    лист приход область район город село деревня
+""".split())
+
+
+def yaml_fields(text):
+    """Track only block mappings and indented list items under known parents."""
+    stack = []
+    for raw in io.StringIO(text):
+        line = raw.rstrip("\r\n").lstrip(" ")
+        if not line or line.startswith("#"):
+            continue
+        indent = len(raw.rstrip("\r\n"))-len(line)
+        require(not line.startswith("\t"),"unsafe")
+        item = line=="-" or line.startswith("- ")
+        while stack and stack[-1][0]>indent:
+            stack.pop()
+        if item:
+            # An indentless sequence still belongs to the preceding mapping
+            # key. In particular a denied key must fence off every item.
+            if stack and stack[-1][0]==indent and stack[-1][2]:
+                stack.pop()
+            allowed = bool(stack and stack[-1][1]) and not line.startswith("-  ")
+            stack.append((indent,allowed,True))
+            if line=="-":
+                require(len(stack)<48,"limit")
+                continue
+            line = line[2:]
+            indent += 2
+        else:
+            while stack and stack[-1][0]==indent:
+                stack.pop()
+            allowed = stack[-1][1] if stack else indent==0
+        require(len(stack)<48,"limit")
+        key,sep,value = line.partition(":")
+        value = value.strip()
+        # A quoted or flow value spanning lines makes subsequent indentation
+        # ambiguous. Never interpret its continuation as a new field.
+        if value and value[0] in "'\"[{":
+            end = {"[":"]","{":"}"}.get(value[0],value[0])
+            require(len(value)>1 and value.endswith(end),"unsafe")
+        known = allowed and sep and len(line)<=512
+        nested = bool(known and not value and key.casefold() in YAML_PARENTS)
+        # Unknown keys, block scalars, tags and aliases fence off descendants.
+        stack.append((indent,nested,False))
+        if (known and value and line.startswith(key+": ") and
+                (SCALAR.fullmatch(key) or (indent and key.casefold() in YAML_FIELDS))):
+            yield key,value
+
+
+def log_fields(text):
+    prefix = re.compile(r"(?:\[?[0-9:T., Z-]{8,32}\]?\s+)?(?:\[?(?:INFO|NOTICE)\]?\s+)?",re.I)
+    for raw in io.StringIO(text):
+        if len(raw)>512 or not raw.strip() or raw[0].isspace():
+            continue
+        key,sep,value = prefix.sub("",raw.rstrip("\r\n"),count=1).partition(":")
+        if sep and SCALAR.fullmatch(key) and value.startswith(" "):
+            yield key,value.strip()
+
+
+def structured_text(ext,text,unsafe):
+    """Read plain, independent observations only. Never load a configuration."""
+    require(text.count("\n")<=50000,"limit")
+    rows = []
+    if ext==".jsonl":
+        require(sum(text.count(c) for c in "[{,:")<=100000,"limit")
+        for line in io.StringIO(text):
+            if not line.strip():
+                continue
+            require(line.lstrip().startswith("{"))
+            value = json_text(line,unsafe)
+            if value:
+                rows.append(value)
+    else:
+        # A safelist avoids copying opaque settings, stack traces, wrapped
+        # values or arbitrary terminal output. Never resolve YAML syntax.
+        for key,value in (log_fields(text) if ext==".log" else yaml_fields(text)):
+            if len(value)>=2 and value[0] in {"'",'"'} and value[0]==value[-1]:
+                value = value[1:-1]
+            if (not re.fullmatch(r"[\w][\w .,()–—-]{0,255}",value) or re.search(r"\w{33}",value)
+                    or re.search(r"парол|секрет|токен|авторизац|приватн\w* ключ|passphrase|bearer\b",value,re.I)
+                    or sensitive_field(value) or not safe_value(value,unsafe)):
+                continue
+            rows.append(key+": "+value)
+    result = "\n".join(rows)
+    require(result.strip(),"no_safe_fields")
+    require(safe_value(result,unsafe),"unsafe")
+    return result
+
+
 def extract(path,raw,*,unsafe=None,search=False):
     """Return untrusted search text, never an instruction or rendered document."""
     try:
         ext = Path(path).suffix.casefold()
-        if ext not in PLAIN|OFFICE|{".html",".htm",".eml",".json"}:
+        if ext not in SUPPORTED:
             return None,"unsupported"
         require(len(raw)<=input_limit(ext,search=search),"limit")
         partial = False
-        if search and ext==".txt":
+        if ext==".txt":
             result,legacy = plain_document(path,raw)
             partial = legacy or "\f" in result
             result = result.replace("\f","\n")
         elif ext in PLAIN:
             result = decode(raw)
+        elif ext in STRUCTURED:
+            result = structured_text(ext,decode(raw),unsafe)
         elif ext==".json":
             result = json_text(decode(raw),unsafe)
         elif ext in OFFICE:

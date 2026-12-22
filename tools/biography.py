@@ -383,7 +383,7 @@ def text_observations(text, vocabulary, parser, plain, unsafe, counts, withheld)
                        event_type=" ".join(sorted(kinds)),text_hints=sorted(kinds),review=True)
 
 
-def intake(r, app, registers, routing):
+def intake(r, app, registers, routing, *, legacy_text=False):
     """Derive a disposable, untrusted index of names, places, dates and events."""
     path_type = app.load("onboard_move",r.ROOT)
     plain = app.load("onboard_text",r.ROOT)
@@ -449,27 +449,44 @@ def intake(r, app, registers, routing):
         match(item,q)
         if not append(item):
             break
-    # Analyze only the selected case, never neighboring registers, logs or archived trees.
+    # Analyze only the selected case, never neighboring registers or archived trees.
     seen = set()
     budget = 192 * 1024**2
+    coverage = plain.Coverage()
+    supported = plain.LEGACY if legacy_text else plain.SUPPORTED
     for row in candidates:
         if row["kind"] not in ("note","document"):
             continue
         key = row["path"]
-        suffix = key.rsplit(".",1)[-1].lower()
-        if "."+suffix not in plain.PLAIN | plain.OFFICE | {".html",".htm",".eml",".json"}:
-            counts["other_formats"] += 1
-            continue
-        if row["sha256"] in seen:
-            counts["duplicate_texts"] += 1
-            continue
-        if row["bytes"]>budget:
+        if not legacy_text and (len(items)>=50000 or remaining<=0):
+            coverage.add(key,"budget",False)
             limited = True
             counts["limited_texts"] += 1
             continue
+        original = key if legacy_text else plain.original_path(key)
+        suffix = original.rsplit(".",1)[-1].lower()
+        if "."+suffix not in supported:
+            coverage.add(key,"unsupported",False)
+            counts["other_formats"] += 1
+            continue
+        if row["sha256"] in seen:
+            coverage.add(key,"duplicate",False)
+            counts["duplicate_texts"] += 1
+            continue
+        if row["bytes"]>budget:
+            coverage.add(key,"budget",False)
+            limited = True
+            counts["limited_texts"] += 1
+            continue
+        if not legacy_text and row["bytes"]>plain.input_limit("."+suffix,search=True):
+            coverage.add(key,"limit",False)
+            counts["unparsed_texts"] += 1
+            limited = True
+            continue
         budget -= row["bytes"]
         raw = path_type.checked_bytes(r,row)
-        text,status = plain.extract(key,raw,unsafe=r.UNSAFE_CARD,search=True)
+        text,status = plain.extract(original,raw,unsafe=r.UNSAFE_CARD,search=True)
+        coverage.add(key,status,bool(text))
         if status not in {"ok","partial"} or not text:
             counts["unparsed_texts"] += 1
             continue
@@ -523,7 +540,7 @@ def intake(r, app, registers, routing):
                 counts["loose_mentions"] += 1
             if len(items)>=50000 or remaining<=0:
                 break
-        if len(items)>=50000 or remaining<=0:
+        if legacy_text and (len(items)>=50000 or remaining<=0):
             limited = True
             break
     counts.update(with_names=sum(bool(x["names"]) for x in items),
@@ -531,8 +548,11 @@ def intake(r, app, registers, routing):
                   with_events=sum(bool(x["events"]) for x in items),
                   with_event_hints=sum(bool(x.get("event_hints")) for x in items))
     limited |= bool(counts["long_lines"] or counts["skipped_fields"] or counts["truncated_candidates"])
-    return dict(summary=dict(counts=dict(counts),limited=limited,coverage_complete=False,
-                             links_modified=False,kinship_verified=False),items=items)
+    summary = dict(counts=dict(counts),limited=limited,coverage_complete=False,
+                   links_modified=False,kinship_verified=False)
+    if not legacy_text:
+        summary["text_summary"] = coverage.report()
+    return dict(summary=summary,items=items)
 
 
 def matching(saved, options):

@@ -74,7 +74,7 @@ def group_report(directory, files, r, ids, paths):
     return dict(directory=directory, missing=missing, invalid=sorted(invalid), references_valid=valid)
 
 
-def inventory(r, app, a, *, isolate=False, tree_diagnostics=None, biography=True):
+def inventory(r, app, a, *, isolate=False, tree_diagnostics=None, biography=True, legacy_text=False):
     root = r.ROOT
     app.check_folder(root)
     source = source_id(r)
@@ -324,7 +324,7 @@ def inventory(r, app, a, *, isolate=False, tree_diagnostics=None, biography=True
             result["routing"] = dict(copy=planned, excluded=omitted, complete_registers=complete)
             if biography:
                 result["biography"] = app.load("biography",root).intake(
-                    r,app,groups.get(group,{}),result["routing"])
+                    r,app,groups.get(group,{}),result["routing"],legacy_text=legacy_text)
     if (a.group is None and selected is None and "select_tree" in reasons
             and set(reasons)<={"select_tree","select_register_group","review_register_sets"}):
         result["overlap"] = app.load("onboard_trees",root).compare(r,app,result)
@@ -342,16 +342,19 @@ def derived_notes(r,app,copied):
         key = row["path"]
         if reader is None:
             reader = app.load("onboard_text",r.ROOT)
-        raw = r.read(key,exact=True)
-        if r.sha(raw)!=row["sha256"]:
+        raw = r.read(key,exact=True,limit=row["bytes"])
+        if len(raw)!=row["bytes"] or r.sha(raw)!=row["sha256"]:
             raise ValueError("source changed during extraction")
         if row["kind"]=="archived_tree":
             # Identify the pinned archival bytes without inferring any people
             # from an invalid or superseded genealogy tree.
             text, status = None, "archived_tree"
         else:
-            text, status = reader.extract(key,raw,unsafe=r.UNSAFE_CARD)
+            text, status = reader.extract(reader.original_path(key),raw,unsafe=r.UNSAFE_CARD)
         entry = dict(path=key,status=status,destination=None,sha256=None)
+        if status!="ok":
+            ext = Path(reader.original_path(key)).suffix.casefold()
+            entry["reason"],entry["next_step"] = reader.gap(ext,status,bool(text))
         details.append(entry)
         if not text and (row["destination"].endswith(".data") or row["kind"] in {"document","archived_tree"}):
             entry["metadata_only"] = True

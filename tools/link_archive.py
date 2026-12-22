@@ -248,6 +248,8 @@ def evidence(r, app, page, records, sources, origins, cache):
             if relevant is None:
                 stats["unreadable_text"] += 1
             else:
+                if not isinstance(relevant,list) or not all(isinstance(t,str) and t in vocabulary for t in relevant):
+                    raise ValueError("invalid archive text cache")
                 tokens = set(relevant)
         basename = Path(key).name
         for item, terms, title, names in targets:

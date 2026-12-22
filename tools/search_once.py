@@ -22,6 +22,11 @@ def require(ok, code="invalid_search_receipt"):
         raise ValueError(code)
 
 
+def event_scope(event):
+    return {k:event[k] for k in ("filters","fonds","inventory","locator","period","variants",
+            "range","reviewed","coverage","resource_version","repeat_reason") if k in event}
+
+
 def row_for(r, card, meta):
     require(isinstance(meta,dict) and set(meta)=={"research_goal","language_locale","artifact_ids","blocker"})
     require(card.get("schema")==2 and card["base"]==0 and len(card["searches"])==1
@@ -38,8 +43,7 @@ def row_for(r, card, meta):
         r.events["identifier"](item,r.UNSAFE_CARD)
     require(event["result"]!="found" or artifacts, "artifact_required")
     people = event["people"] if event["link"]=="confirmed" else []
-    scope = {k:event[k] for k in ("filters","fonds","inventory","locator","period","variants",
-             "range","reviewed","coverage","resource_version","repeat_reason") if k in event}
+    scope = event_scope(event)
     return dict(meta,search_id=event["id"],timestamp=event["timestamp"],
                 target_person_ids=";".join(people),query=event["query"],
                 source_or_domain=event["resource"],filters=json.dumps(scope,ensure_ascii=False,sort_keys=True,separators=(",",":")),
@@ -159,3 +163,131 @@ def main(args,r,app,recheck,request=None):
             result = dict(schema=1,revision=a.revision,added=added,matched=matched,
                           sha256=r.sha(data),next_step="review_and_reconcile")
         print(json.dumps(dict(result,live_csv_changed=False)))
+
+
+def manual_match(r, row, people, version, event, next_step):
+    # A shared ID or a reference to the whole CSV alone does not identify a row.
+    if not (event.get("timestamp") and event["timestamp"]==row["timestamp"]
+            and event["id"]==row["search_id"] and event["resource"]==row.get("source_or_domain")
+            and event["query"]==row.get("query") and event["result"]==row["result_status"]
+            and sorted(event["people"])==people
+            and dict(key=r.events["LOG_PATH"],version=version) in event["evidence"]):
+        return False
+    if row.get("next_step") and row["next_step"]!=next_step:
+        return False
+    scope = event_scope(event)
+    if row.get("filters"):
+        if row["filters"]!=event.get("filters"):
+            try:
+                filters = json.loads(row["filters"],object_pairs_hook=r.unique_object)
+            except (ValueError,RecursionError):
+                return False
+            if filters!=scope:
+                return False
+    for field in ("locator","period","resource_version","fonds","inventory","range","reviewed","coverage"):
+        if row.get(field) and row[field]!=event.get(field):
+            return False
+    return True
+
+
+def log_batch(db, r, a):
+    """Plan against the full live log, including columns not used by the projection."""
+    require(r.extended_format(db),"cards-v2 required")
+    require(r.revision(db)==a.revision,"revision_conflict")
+    r.check_author(a.author)
+    files = r.case_format["stored"](db)
+    project(db,r,files)  # Reject stale receipts and collisions with native events.
+    path = r.events["LOG_PATH"]
+    version,digest = r.head(db,path)
+    require(r.sha(files[LOG])==digest and r.sha(r.read(path,exact=True))==digest,"log_changed")
+    skipped = set(a.skip_line)
+    require(len(skipped)==len(a.skip_line),"duplicate_skip_line")
+    events = {}
+    manual = set()
+    for key,vid,card,current in r.review["cards"](db,history=True):
+        if r.events["log_projection"](card):
+            continue
+        for event in card.get("searches",[]):
+            eid = event["id"]
+            events.setdefault(eid,[]).append((key,card["next"],current and r.review["active"](card),event))
+            if current:
+                manual.add((event["resource"],event["query"],tuple(sorted(event["people"]))))
+    pending,details = [],[]
+    totals = dict(existing=0,unassigned=0,conflicts=0,skipped=0)
+    for line,row in r.boundary["register_records"]("log",files[LOG]):
+        card = r.events["log_card"](row,line,version,r.UNSAFE_CARD)
+        identifier = row["search_id"].strip()
+        key = "@"+card["id"]
+        head = r.head(db,key)
+        state,reason = "pending",None
+        people = card["people"]
+        totals["unassigned"] += not people
+        if head:
+            prior = json.loads(db.execute("select body from versions where id=?",(head[0],)).fetchone()[0])
+            reason = r.events["log_state"](prior,row)
+            state = "existing" if reason=="verified_log_row" else "conflicts"
+        elif identifier in events:
+            matches = events[identifier]
+            owner,next_step,active,event = matches[0]
+            key = owner
+            if len(matches)==1 and active and r.head(db,"@"+PREFIX+r.sha(owner[1:].encode())):
+                state,reason = "existing","verified_search_receipt"
+            elif len(matches)==1 and active and manual_match(r,row,people,version,event,next_step):
+                state,reason = "existing","verified_manual_event"
+            else:
+                state,reason = "conflicts","event_id_without_verified_row"
+        elif card["id"] in events:
+            state,reason = "conflicts","historical_event_id_collision"
+        elif (row.get("source_or_domain"),row.get("query"),tuple(people)) in manual:
+            state,reason = "conflicts","possible_manual_event"
+        if line in skipped:
+            skipped.remove(line)
+            state = "skipped"
+        if state=="pending":
+            r.validate_payload(card,True)
+            pending.append(card)
+        else:
+            totals[state] += 1
+        details.append(dict(line=line,key=key,state=state,reason=reason,unassigned=not people,
+                            row_sha256=r.events["log_digest"](row)))
+    require(not skipped,"unknown_skip_line")
+    if pending:
+        history = r.events["History"]()
+        for card in pending:
+            history.validate(db,card,a.revision+1,r.UNSAFE_CARD,r.boundary)
+    plan = dict(schema=1,revision=a.revision,log_version=version,log_sha256=digest,rows=len(details),
+                pending=len(pending),details=details,author=a.author,**totals)
+    return plan,pending
+
+
+def migrate_log(a,r,recheck,workspace,compatibility,policy_sha256):
+    applying = a.apply is not None
+    with closing(r.connect(r.DB,applying)) as db:
+        db.execute("begin")
+        with redirect_stdout(io.StringIO()):
+            _,retired = r.verify_snapshot(db,True)
+        plan,cards = log_batch(db,r,a)
+        binding = ["search-log-v1",workspace,compatibility,policy_sha256,plan,cards]
+        pin = r.sha(json.dumps(binding,sort_keys=True).encode())
+        plan.update(plan_sha256=pin,applied=False,added=0,live_csv_changed=False,
+                    coverage_complete=False,links_confirmed=False)
+        if a.brief:
+            plan["details"] = [row for row in plan["details"] if row["state"] in ("conflicts","skipped")]
+            plan["details_omitted"] = len(plan["details"])!=plan["rows"]
+        recheck()
+        if plan["conflicts"]:
+            return plan,"review_conflicting_log_rows",2
+        if not applying:
+            return plan,"review_log_plan" if cards else "no_pending_log_rows",0
+        require(a.apply==pin,"log_plan_changed")
+        if cards:
+            db.rollback()
+            def validate():
+                r.verify_documents(db,retired)
+                require(r.sha(r.read(r.events["LOG_PATH"],exact=True))==plan["log_sha256"],"log_changed")
+                recheck()
+            with redirect_stdout(io.StringIO()) as output:
+                r.write_cards(db,a.author,cards,a.revision,validate,migrate_log=True)
+            plan.update(base=a.revision,revision=json.loads(output.getvalue())["revision"])
+        plan.update(applied=True,added=len(cards))
+        return plan,"review_unconfirmed_searches",0

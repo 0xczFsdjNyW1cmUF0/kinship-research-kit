@@ -119,3 +119,140 @@ class SearchOnce(unittest.TestCase):
             self.cli("store","record","--author","writer",data=json.dumps(card),rc=1)
         self.assertEqual(self.report()["revision"],result["revision"])
         self.cli("case","export",self.home/"still-exportable")
+
+    def test_log_migration_review_replay_and_candidates(self):
+        from hashlib import sha256
+        with self.path.open("w",encoding="utf-8-sig",newline="") as stream:
+            out = csv.writer(stream)
+            out.writerow("search_id timestamp target_person_ids research_goal result_status artifact_ids source_or_domain query extra".split())
+            for key,person in [("S1","P1"),("S2","")]:
+                out.writerow([key,"0",person,"demo","negative","",self.event["resource"],
+                              self.event["query"],"private metadata"])
+        self.cli(*self.manifest(self.report()))
+        raw = self.path.read_bytes()
+        base = self.report()["revision"]
+        args = ["research","migrate-log","--json","--author","writer","--revision",str(base)]
+        plan = json.loads(self.cli(*args))
+        self.assertEqual((plan["rows"],plan["pending"],plan["unassigned"]),(2,2,1))
+        self.assertEqual(plan["log_sha256"],sha256(raw).hexdigest())
+        self.assertNotIn("private metadata",json.dumps(plan))
+        apply = [*args,"--apply",plan["plan_sha256"]]
+        self.cli(*apply,"--skip-line","2",rc=1)
+        self.path.write_bytes(raw.replace(b"private metadata",b"edited metadata"))
+        self.cli(*apply,rc=1)
+        self.path.write_bytes(raw)
+        self.assertEqual(self.report()["revision"],base)
+        result = json.loads(self.cli(*apply,profile=True))
+        self.assertEqual((result["revision"],result["added"]),(base+2,2))
+        self.assertEqual(self.path.read_bytes(),raw)
+        self.cli(*apply,rc=1)
+        args[-1] = str(base+2)
+        again = json.loads(self.cli(*args))
+        self.assertEqual((again["existing"],again["pending"]),(2,0))
+        self.assertEqual(json.loads(self.cli(*args,"--apply",again["plan_sha256"]))["revision"],base+2)
+        plan = {field:self.event[field] for field in "people query resource period locator variants range".split()}
+        plan.update(fonds="1",inventory="1",filters="birth",resource_version="1")
+        data = json.dumps(plan)
+        report = json.loads(self.cli("store","check-search","--json",data=data,rc=11))
+        self.assertEqual(report["ranges"]["reviewed"],[])
+        prepare = json.loads(self.cli("research","prepare","--json","--plan-stdin","--claim","C1",data=data,rc=2))
+        for check in (report,prepare["repeat_check"]):
+            self.assertEqual(check["decision"],"candidate")
+            self.assertFalse(check["coverage_complete"])
+            for field in ("register_candidates","unassigned_candidates"):
+                self.assertEqual(len(check[field]),1)
+                self.assertTrue(check[field][0]["historical_card"]["key"].startswith("@krk-log-v2-"))
+        self.cli("store","verify","--live")
+        target = self.home/"exchange"
+        self.cli("case","export",target)
+        self.assertEqual((target/"search-log.csv").read_bytes(),raw)
+
+    def test_log_migration_conflict_requires_reviewed_selection(self):
+        self.event["id"] = "S1"
+        self.cli("store","record","--author","writer",data=json.dumps(self.card))
+        self.path.write_bytes(self.path.read_bytes()+b"S2,0,,Demo,negative,\n")
+        self.cli(*self.manifest(self.report()))
+        base = self.report()["revision"]
+        args = ["research","migrate-log","--json","--author","writer","--revision",str(base)]
+        blocked = json.loads(self.cli(*args,rc=2))
+        self.assertEqual(blocked["conflicts"],1)
+        self.assertEqual(blocked["details"][0]["reason"],"event_id_without_verified_row")
+        self.cli(*args,"--apply",blocked["plan_sha256"],rc=2)
+        self.assertEqual(self.report()["revision"],base)
+        args.extend(["--skip-line","2"])
+        plan = json.loads(self.cli(*args))
+        self.assertEqual((plan["pending"],plan["skipped"]),(1,1))
+        result = json.loads(self.cli(*args,"--apply",plan["plan_sha256"]))
+        self.assertEqual(result["revision"],base+1)
+
+    def test_log_nested_workspace_refused_before_plan_or_apply(self):
+        args = ["research","migrate-log","--json","--author","writer","--revision",str(self.rev)]
+        plan = json.loads(self.cli(*args))
+        marker = self.work/"nested"/".research-store"
+        marker.mkdir(parents=True)
+        for extra in ([],["--apply",plan["plan_sha256"]]):
+            self.cli(*args,*extra,rc=1)
+            self.assertIn("nested workspace",self.stderr)
+        marker.rmdir()
+        self.assertEqual(self.report()["revision"],self.rev)
+        (self.home/".toolkit-v1").write_bytes(b"enclosing workspace")
+        self.cli(*args,rc=1)
+        self.assertIn("nested workspace",self.stderr)
+
+    def test_log_old_prefix_and_occupied_id_are_not_projections(self):
+        from hashlib import sha256
+        with self.path.open("w",encoding="utf-8",newline="") as stream:
+            out = csv.writer(stream)
+            out.writerow("search_id timestamp target_person_ids research_goal result_status artifact_ids source_or_domain query".split())
+            out.writerow(["S1","0","P1","Demo","negative","",self.event["resource"],self.event["query"]])
+        self.cli(*self.manifest(self.report()))
+        with self.path.open(encoding="utf-8",newline="") as stream:
+            row = next(csv.DictReader(stream))
+        legacy = dict(self.card,id="krk-log-v2-note",resources=[],searches=[])
+        self.cli("store","record","--author","writer",data=json.dumps(legacy))
+        old = {k:legacy[k] for k in ("base","kind","branch","status","next","source")}
+        old["id"] = "krk-log-v2-"+sha256(b"S1").hexdigest()
+        old["summary"] = "Historical CSV row "+sha256(json.dumps(row,sort_keys=True).encode()).hexdigest()
+        self.cli("store","record","--author","writer",data=json.dumps(old))
+        self.cli("store","verify","--live")
+        base = self.report()["revision"]
+        args = ["research","migrate-log","--json","--author","writer","--revision",str(base)]
+        plan = json.loads(self.cli(*args,rc=2))
+        self.assertEqual((plan["existing"],plan["conflicts"]),(0,1))
+        self.assertEqual(plan["details"][0]["reason"],"occupied_card_id")
+        search = {key:self.event[key] for key in "people resource query period locator range variants".split()}
+        result = json.loads(self.cli("store","check-search","--json",data=json.dumps(search),rc=11))
+        item, = result["register_candidates"]
+        self.assertNotIn("historical_card",item)
+        self.assertEqual(item["historical_card_conflict"],"occupied_card_id")
+
+    def test_log_changed_csv_preserves_original_projection(self):
+        def preview(*extra,rc=0):
+            return json.loads(self.cli("research","migrate-log","--json","--author","writer",
+                                        "--revision",str(self.report()["revision"]),*extra,rc=rc))
+        plan = preview()
+        self.assertEqual(preview("--apply",plan["plan_sha256"])["added"],1)
+        self.path.write_bytes(self.path.read_bytes().replace(b"Demo",b"Revised")+b"S2,0,,Demo,negative,\n")
+        self.cli(*self.manifest(self.report()))
+        self.cli("store","verify","--live")
+        conflict = preview(rc=2)
+        self.assertEqual(conflict["details"][0]["reason"],"changed_log_row")
+        self.assertEqual(conflict["pending"],1)
+        selected = preview("--skip-line","2")
+        self.assertEqual(preview("--skip-line","2","--apply",selected["plan_sha256"])["added"],1)
+        self.cli("store","verify","--live")
+        self.assertEqual(preview("--skip-line","2")["existing"],1)
+
+    def test_log_manual_event_scope_needs_strict_match(self):
+        with self.path.open("w",encoding="utf-8",newline="") as stream:
+            out = csv.writer(stream)
+            out.writerow("search_id timestamp target_person_ids research_goal result_status artifact_ids source_or_domain query filters".split())
+            out.writerow([self.event["id"],self.event["timestamp"],"P1","demo",self.event["result"],"",
+                          self.event["resource"],self.event["query"],"different filter"])
+        self.cli(*self.manifest(self.report()))
+        args = ["research","migrate-log","--json","--author","writer","--revision"]
+        version = json.loads(self.cli(*args,str(self.report()["revision"])))["log_version"]
+        self.event.update(evidence=[dict(key="registers/search-log.csv",version=version)])
+        self.cli("store","record","--author","writer",data=json.dumps(self.card))
+        plan = json.loads(self.cli(*args,str(self.report()["revision"]),rc=2))
+        self.assertEqual(plan["details"][0]["reason"],"event_id_without_verified_row")

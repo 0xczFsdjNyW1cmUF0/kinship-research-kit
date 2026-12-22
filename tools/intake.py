@@ -342,6 +342,7 @@ def brief(report,local):
     state = report.get("migration",{})
     if state:
         result.update(link_summary=state.get("link_summary"),metadata_only=state.get("metadata_only"),
+                      text_summary=state.get("text_summary"),
                       progress=state.get("progress"),migration_status=state.get("status"),
                       receipt_sha256=state.get("receipt_sha256"),
                       store_verified=state.get("store",{}).get("verified",False),

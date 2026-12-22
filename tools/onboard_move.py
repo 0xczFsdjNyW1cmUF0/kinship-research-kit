@@ -467,6 +467,7 @@ def migrate(r,app,report,destination,review_sha256,rescan,*,review=None):
         if "biography" in report:
             result["biography"] = report["biography"]["summary"]
         result.update(link_summary=link_counts,local_references=mapped,
+                      text_summary=app.load("onboard_text",r.ROOT).text_summary(details),
                       metadata_only=sum(bool(x.get("metadata_only")) for x in details))
         if any(x["kind"]=="archived_tree" for x in copied):
             result["archived_tree_metadata"] = True

@@ -335,7 +335,9 @@ def doctor(args):
         report["search_brief"] = dict(schema=1,reply_bytes=4096,terms=32,excerpts_only=True,
                                       locators_option="--locators",session_field="locators")
         report["recovery_review"] = dict(argv=["project","relink","--recover","--json"],
-                                         brief="--brief",session="--session",selectors=["lines","artifacts","case","frame"])
+                                         brief="--brief",session="--session",selectors=["lines","artifacts","case","frame","visual"],
+                                         cache_options=["--save-cache","--reuse-cache"],visual_scan="--visual-scan")
+        report["log_migration"] = ["research","migrate-log","--revision","REV","--author","LOCAL","--json"]
         report["lookup"] = dict(terms="batch",follow="jsonl",typed=["claim","person","file","event"])
         report["search_coverage_brief"] = True
         report["dispatch"] = 1

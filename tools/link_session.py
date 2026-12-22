@@ -1,9 +1,13 @@
-"""Read bounded pages of one verified recovery report. No persistent result cache."""
+"""Read bounded pages of one verified recovery report. Persist only explicitly pinned, versioned derivations."""
 from collections import Counter, defaultdict
 from contextlib import closing
 import json
 import os
 import sys
+import hashlib
+import platform
+from pathlib import Path
+import shutil
 
 
 def brief(report):
@@ -44,7 +48,17 @@ def brief(report):
         visual=dict(requested=bool(visual),complete=visual.get("complete"),
                     counts=dict(Counter(pair["relation"] for pair in visual.get("pairs",())))),
         links_modified=False,details_omitted=True,human_review_required=True,original_verified=False)
+    for key in ("derived_cache","visual_scan"):
+        if key in data:
+            summary["recovery"][key] = data[key]
     return summary
+
+
+def cache_path(r,app,path,*,new=False):
+    target = app.load("materials",r.ROOT).external(path,r,app,new=new)
+    if app.load("skill_changes",r.ROOT).protected_output(target,app):
+        raise ValueError("keep recovery caches outside skill installations")
+    return target
 
 
 class Cache:
@@ -55,19 +69,74 @@ class Cache:
         self.visual_sha256 = None
         self.hits = Counter()
         self.misses = Counter()
+        self.previous = {}
+        self.scope = None
+
+    @staticmethod
+    def context(r,app):
+        # A restore or engine change must never inherit an earlier projection.
+        modules = sorted(p for p in app.TOOLS.glob("*.py") if not p.name.startswith("test_"))
+        versions = [(p.name,r.sha(p.read_bytes())) for p in [app.CODE/"toolkit.py",*modules]]
+        return dict(schema=1,workspace=r.workspace_id(),kit=app.KIT_VERSION,
+                    engine=r.sha(json.dumps(versions).encode()),python=sys.version,os=platform.platform())
+
+    def start(self,r,app,source):
+        self.scope = self.context(r,app)
+        self.unique = r.unique_object
+        if not source:
+            return
+        path,pin = source
+        cache_path(r,app,path)
+        raw = r.reviewed_input(path,pin,"recovery cache",limit=16*1024**2)
+        try:
+            obj = json.loads(raw.decode("utf-8"),object_pairs_hook=r.unique_object)
+            entries = obj["entries"]
+            if (set(obj)!={"scope","entries"} or obj["scope"]!=self.scope or not isinstance(entries,dict) or len(entries)>16384 or
+                    any(len(k)!=64 or not isinstance(v,str) or not v.isascii() for k,v in entries.items())):
+                raise ValueError
+            self.previous = {k:v.encode("ascii") for k,v in entries.items()}
+        except (ValueError,TypeError,KeyError,RecursionError):
+            raise ValueError("invalid or outdated recovery cache; rebuild without --reuse-cache") from None
+
+    def finish(self,r,app,target):
+        if self.context(r,app)!=self.scope:
+            raise ValueError("recovery engine or workspace changed")
+        status = dict(reused=dict(self.hits),computed=dict(self.misses),retained=len(self.data),
+                      inputs_rechecked=True,workspace_modified=False)
+        if target:
+            dest = cache_path(r,app,target,new=True)
+            data = json.dumps(dict(scope=self.scope,entries={k:v.decode("ascii") for k,v in self.data.items()}),
+                              separators=(",",":"),sort_keys=True).encode()
+            if len(data)>16*1024**2 or shutil.disk_usage(dest.parent).free<3*1024**3+len(data):
+                raise ValueError("recovery cache exceeds storage budget")
+            app.write_new(dest,data)
+            if r.boundary["read_private"](dest,limit=len(data))!=data:
+                raise ValueError("recovery cache verification failed")
+            status["saved_sha256"] = r.sha(data)
+        return status
 
     def derive(self,kind,key,compute):
-        slot = kind,key
+        slot = hashlib.sha256(json.dumps([kind,key],sort_keys=True).encode()).hexdigest()
         if slot in self.data:
             self.hits[kind] += 1
             return json.loads(self.data[slot])
-        self.misses[kind] += 1
-        value = compute()
-        if len(self.data)<16384 and self.used<8*1024**2:
-            raw = json.dumps(value,ensure_ascii=True,separators=(",",":")).encode()
-            if self.used+len(raw)<=8*1024**2:
-                self.data[slot] = raw
-                self.used += len(raw)
+        raw = self.previous.pop(slot,None)
+        if raw is not None:
+            self.hits[kind] += 1
+            try:
+                value = json.loads(raw,object_pairs_hook=self.unique)
+                if json.dumps(value,ensure_ascii=True,separators=(",",":"),allow_nan=False).encode()!=raw:
+                    raise ValueError
+            except (TypeError,ValueError,RecursionError):
+                raise ValueError("invalid derived entry; rebuild without --reuse-cache") from None
+        else:
+            self.misses[kind] += 1
+            value = compute()
+            raw = json.dumps(value,ensure_ascii=True,separators=(",",":"),allow_nan=False).encode()
+        # Copy forward only entries actually used in this inventory.
+        if len(self.data)<16384 and self.used+len(raw)<=8*1024**2:
+            self.data[slot] = raw
+            self.used += len(raw)
         return value
 
 
@@ -126,6 +195,16 @@ class Session:
     def answer(self,query,report):
         data = report["recovery"]
         items = data["items"]
+        if set(query)=={"visual"} and ("visual_scan" in data or "visual_comparisons" in data):
+            start = query["visual"]
+            copies = data.get("byte_duplicates",[])
+            if type(start) is not int or not 0<=start<=len(copies):
+                raise ValueError("expected a byte-copy offset")
+            return dict(schema=1,revision=report["revision"],visual_scan=data.get("visual_scan"),
+                        visual_comparisons=data.get("visual_comparisons"),byte_duplicates=copies[start:start+32],
+                        next_copy_offset=start+32 if len(copies)>start+32 else None,
+                        human_review_required=True,coverage_complete=False,links_modified=False,
+                        network_authorized=False,kinship_verified=False)
         if set(query)=={"lines"} or set(query)=={"artifacts"}:
             field = "lines" if "lines" in query else "artifacts"
             which = "line" if field=="lines" else "artifact_id"
@@ -159,7 +238,7 @@ class Session:
     def run(self,inspect,workspace):
         r,app = self.r,self.app
         sync = app.load("register_sync",r.ROOT)
-        media = app.load("link_media",r.ROOT) if self.options.visual else None
+        media = app.load("link_media",r.ROOT) if self.options.visual or self.options.visual_scan else None
         with closing(r.connect(r.DB)) as source:
             def check():
                 self.recheck()

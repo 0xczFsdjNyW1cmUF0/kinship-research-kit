@@ -12,7 +12,7 @@ struct Plane {
     let integral: [Int]
     var whole: Region { Region(x: 0, y: 0, w: width, h: height) }
 
-    init(_ data: Data) {
+    init?(_ data: Data,maxDimension: Int = 800) {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetCount(source) == 1,
               let type = CGImageSourceGetType(source) as String?,
@@ -21,26 +21,26 @@ struct Plane {
               let w = props[kCGImagePropertyPixelWidth] as? Int,
               let h = props[kCGImagePropertyPixelHeight] as? Int,
               (32...65536).contains(w), (32...65536).contains(h), w * h <= 96000000
-        else { exit(2) }
+        else { return nil }
         let orientation = props[kCGImagePropertyOrientation] as? Int ?? 1
         nativeWidth = orientation >= 5 ? h : w
         nativeHeight = orientation >= 5 ? w : h
         let opts: [CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                     kCGImageSourceCreateThumbnailWithTransform: true,
-                                    kCGImageSourceThumbnailMaxPixelSize: 800]
+                                    kCGImageSourceThumbnailMaxPixelSize: maxDimension]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary),
               max(image.width,image.height) <= 800, min(image.width,image.height) >= 24,
               let context = CGContext(data: nil, width: image.width, height: image.height,
                     bitsPerComponent: 8, bytesPerRow: image.width, space: CGColorSpaceCreateDeviceGray(),
                     bitmapInfo: CGImageAlphaInfo.none.rawValue)
-        else { exit(2) }
+        else { return nil }
         width = image.width
         height = image.height
         let rect = CGRect(x: 0, y: 0, width: width, height: height)
         context.setFillColor(gray: 1.0, alpha: 1.0)
         context.fill(rect)
         context.draw(image, in: rect)
-        guard let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { exit(2) }
+        guard let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
         var values = [Int](repeating: 0, count: (width+1)*(height+1))
         for y in 0..<height {
             var sum = 0
@@ -176,6 +176,86 @@ func compare(_ a: Plane, _ b: Plane) -> [String:Any] {
     return report
 }
 
+
+// Shortlist across an approved inventory. Decode one frame at a time and
+// retain only small integral planes. Exact comparison still uses the originals.
+func shortlist(_ planes: [Plane?]) -> ([[Int]],Int,Int) {
+    var flat = 0, omitted = 0
+    var layouts = [[Int]](), crops = [[Int]]()
+    for (i,image) in planes.enumerated() {
+        guard let a = image else { continue }
+        let whole = Template(a,16)
+        let patch = Template(a,7)
+        if whole.weights.isEmpty || patch.weights.isEmpty { flat += 1; continue }
+        let ratio = Double(a.nativeWidth) / Double(a.nativeHeight)
+        var leads = [(Double,Int)]()
+        for (j,other) in planes.enumerated() where i != j {
+            guard let b = other else { continue }
+            let scale = Double(b.width) / Double(b.nativeWidth)
+            let relative = Double(a.nativeWidth) * Double(a.nativeHeight) /
+                           (Double(b.nativeWidth) * Double(b.nativeHeight))
+            let aspect = ratio * Double(b.nativeHeight)/Double(b.nativeWidth)
+            if i < j && abs(log(aspect)) <= 0.085 {
+                let score = whole.score(b,b.whole)
+                if score >= 0.95 { layouts.append([i,j,Int(score*10000)]) }
+            }
+            // Native pixel coordinates are useful for unscaled screenshots.
+            // Sample a few neighbouring scales as leads, not proof of identity.
+            if relative >= 0.86 || relative < 0.002 { continue }
+            var best = 0.0
+            for factor in [1.0,0.75,1.33] {
+                let w = Int((Double(a.nativeWidth)*scale*factor).rounded())
+                let h = Int((Double(a.nativeHeight)*scale*factor).rounded())
+                if min(w,h)<7 || w>b.width || h>b.height { continue }
+                let dx = max(1,w/14), dy = max(1,h/14)
+                for y in stride(from:0,to:b.height-h+dy,by:dy) {
+                    for x in stride(from:0,to:b.width-w+dx,by:dx) {
+                        let box = Region(x:min(x,b.width-w),y:min(y,b.height-h),w:w,h:h)
+                        best = max(best,patch.score(b,box))
+                    }
+                }
+            }
+            if best >= 0.81 { leads.append((best,j)) }
+        }
+        leads.sort { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 > $1.0 }
+        omitted += max(0,leads.count-4)
+        for (score,j) in leads.prefix(4) { crops.append([i,j,Int(score*10000)]) }
+    }
+    func order(_ a:[Int], _ b:[Int]) -> Bool {
+        if a[2] != b[2] { return a[2] > b[2] }
+        if a[0] != b[0] { return a[0] < b[0] }
+        return a[1] < b[1]
+    }
+    return (layouts.sorted(by:order) + crops.sorted(by:order),flat,omitted)
+}
+
+func framed(_ count: Int) -> Data {
+    var result = Data()
+    while result.count < count {
+        let bytes = FileHandle.standardInput.readData(ofLength: count-result.count)
+        guard !bytes.isEmpty else { exit(2) }
+        result.append(bytes)
+    }
+    return result
+}
+
+if CommandLine.arguments.last == "--discover" {
+    var planes = [Plane?]()
+    while true {
+        let count = framed(4).reduce(0) { $0*256 + Int($1) }
+        if count == 0 { break }
+        guard count <= 32*1024*1024 && planes.count < 768 else { exit(2) }
+        let plane = autoreleasepool { Plane(framed(count),maxDimension:192) }
+        planes.append(plane)
+    }
+    let missing = planes.indices.filter { planes[$0] == nil }
+    let (pairs,flat,omitted) = shortlist(planes)
+    let response: [String:Any] = ["skipped":missing,"pairs":pairs,"count":planes.count,
+                                  "low_signal":flat,"omitted":omitted]
+    FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject:response))
+    exit(0)
+}
+
 let input = FileHandle.standardInput.readDataToEndOfFile()
 var offset = 0
 func nextImage() -> Plane {
@@ -184,7 +264,8 @@ func nextImage() -> Plane {
     for _ in 0..<4 { n = n*256 + Int(input[offset]); offset += 1 }
     guard n > 0, offset+n <= input.count else { exit(2) }
     defer { offset += n }
-    return Plane(input.subdata(in: offset..<(offset+n)))
+    guard let value = Plane(input.subdata(in: offset..<(offset+n))) else { exit(2) }
+    return value
 }
 var results = [[String:Any]]()
 while offset < input.count {

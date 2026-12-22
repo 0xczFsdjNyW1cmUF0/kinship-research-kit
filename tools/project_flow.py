@@ -11,7 +11,7 @@ from pathlib import Path
 
 def main(command,args,r,app,recheck):
     parser = argparse.ArgumentParser(prog=command,allow_abbrev=False)
-    actions = ("open","close","link","relink","repair","compat","resume","recover","helpers") if command=="project" else ("prepare","record")
+    actions = ("open","close","link","relink","repair","compat","resume","recover","helpers") if command=="project" else ("prepare","record","migrate-log")
     parser.add_argument("action",choices=actions)
     parser.add_argument("args",nargs=argparse.REMAINDER)
     a = parser.parse_args(args)
@@ -45,6 +45,11 @@ def options(action,args,app):
         p.add_argument("--snapshot-dir",type=app.checked_path)
         p.add_argument("--snapshot",nargs=3,metavar=("SQLITE","SHA256","CASE"))
         p.add_argument("--catalog",nargs=3,metavar=("OLD","SHA256","NEW"))
+    elif action=="migrate-log":
+        p.add_argument("--revision",type=int,required=True)
+        p.add_argument("--author",required=True)
+        p.add_argument("--skip-line",type=int,action="append",default=[])
+        p.add_argument("--apply",metavar="PLAN_SHA256")
     elif action=="close":
         p.add_argument("--revision",type=int)
         p.add_argument("--export",type=app.checked_path)
@@ -97,6 +102,7 @@ def review_plan(r,claim,revision,brief):
         reg = r.review["registers"](db,r.boundary,r.REGISTERS)
         row, = [v for _,_,_,v in reg["claims"] if v["claim_id"].strip()==claim]
         ids,result = r.review["check"](db,plan,r.events,r.UNSAFE_CARD,reg)
+        r.events["bind_log_candidates"](db,reg,result)
         if not ids or not ids<=set(r.review["split_ids"](row,"subject_person_ids")):
             raise ValueError("review search subjects")
         coverage = None if result["restrictions"] else r.review["numeric_coverage"](db,plan)
@@ -116,6 +122,11 @@ def research(a,action,r,app,guard,report,finish,policy_sha256):
         guard()
         if r.workspace_id()!=workspace:
             raise ValueError("reviewed workspace changed")
+    if action=="migrate-log":
+        migration = app.load("search_once",r.ROOT)
+        result,step,code = migration.migrate_log(a,r,check,workspace,report["compatibility"],policy_sha256)
+        report.update(result)
+        return finish(step,code)
     local = app.load("local_first",r.ROOT)
     scoped = SimpleNamespace(load=app.load,recheck=check,check_folder=app.check_folder)
     page = getattr(a,"page",1)
@@ -212,6 +223,12 @@ def research(a,action,r,app,guard,report,finish,policy_sha256):
 
 def lifecycle(action,args,r,app,recheck):
     a = options(action,args,app)
+    def isolated_log():
+        _,existing,groups = app.load("register_sync",r.ROOT).discover(r,app)
+        if not existing or not r.case_format["REQUIRED"].issubset(groups.get("registers",())):
+            raise ValueError("complete active case required")
+    if action=="migrate-log":
+        isolated_log()
     compat = app.load("skill_changes",r.ROOT)
     info = compat.inspect(a.skill_root,r,app)
     report = dict(schema=1,ready=False,local_ready=False,network_authorized=False,
@@ -222,10 +239,12 @@ def lifecycle(action,args,r,app,recheck):
         print(r.search_json(report,sort_keys=True))
         return code
     def recheck_policy():
-        if action in ("record","prepare","close","open"):
+        if action in ("record","prepare","migrate-log","close","open"):
             app.load("agent_link",r.ROOT).recheck_instructions(r,app,policy["review_sha256"])
     def check():
         recheck()
+        if action=="migrate-log":
+            isolated_log()
         recheck_policy()
         if info!=compat.inspect(a.skill_root,r,app):
             raise ValueError("skill changed during operation")
@@ -233,6 +252,7 @@ def lifecycle(action,args,r,app,recheck):
             raise ValueError("baseline changed")
     if action=="resume":
         state = app.load("onboard_check",r.ROOT).check(r,app,*a.receipt)
+        report.update(text_summary=state["text_summary"],text_coverage=state["text_coverage"])
         report.update(status=state["status"],progress=state["progress"],manual_review=len(state["manual_review"]) if a.brief else state["manual_review"],
                       ready=state["ready"] and info["mode"] in ("compatible","standalone"),
                       local_ready=state["case_imported"] and state["store"]["verified"] and state["index"]["verified"],
@@ -297,9 +317,12 @@ def lifecycle(action,args,r,app,recheck):
             report["next_argv"] = guarded_preview(report["next_argv"])
         if report.get("tree_options"):
             report["tree_options"] = [guarded_preview(argv) for argv in report["tree_options"]]
+        if report.get("local_ready") and report.get("cards_v2") and report.get("revision") is not None:
+            report["destination_history_argv"] = ["research","migrate-log","--revision",str(report["revision"]),
+                                                  "--author","LOCAL","--json","--brief"]
         return finish(result["next_action"],code)
     check()
-    if action in ("prepare","record"):
+    if action in ("prepare","record","migrate-log"):
         return research(a,action,r,app,check,report,finish,policy["review_sha256"])
     sync = app.load("register_sync",r.ROOT)
     scan,existing,groups = sync.discover(r,app)
@@ -330,6 +353,13 @@ def lifecycle(action,args,r,app,recheck):
             r.verify_snapshot(db,True)
         if r.revision(db)!=rev:
             return finish("revision_changed",2)
+        if action=="open" and state["cards_v2"]:
+            files = r.case_format["stored"](db)
+            history = list(r.boundary["register_records"]("log",files["search-log.csv"]))
+            if history:
+                report["history_rows"] = len(history)
+                report["history_preview_argv"] = ["research","migrate-log","--json","--brief",
+                                                  "--revision",str(rev),"--author","LOCAL"]
     def stable():
         check()
         with closing(r.connect(r.DB)) as db:

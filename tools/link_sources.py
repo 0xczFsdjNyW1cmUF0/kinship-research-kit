@@ -206,7 +206,7 @@ def sources(r,app,catalog,statuses=None):
                               citations=citations(person,records,reader,r,stats)))
     if statuses is None:
         statuses = {}
-    supported = reader.PLAIN | reader.OFFICE | {".json",".htm",".html",".eml"}
+    supported = reader.SUPPORTED
     for key,digest in sorted(catalog["documents"].items()):
         original = key.removesuffix(".data") if key.startswith("imported-documents/") else key
         ext = Path(original).suffix.casefold()

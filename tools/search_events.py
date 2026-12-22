@@ -3,6 +3,7 @@ import csv
 import datetime
 import hashlib
 import io
+import json
 import re
 import unicodedata
 
@@ -84,6 +85,96 @@ def index_rows(data, check_quotes):
         raise Invalid("invalid_index") from None
 
 
+LOG_PATH = "registers/search-log.csv"
+LOG_PREFIX = "krk-log-v2-"
+
+
+def log_id(row):
+    return LOG_PREFIX + hashlib.sha256(row["search_id"].strip().encode()).hexdigest()
+
+
+def log_digest(row):
+    return hashlib.sha256(json.dumps(row,sort_keys=True).encode()).hexdigest()
+
+
+def log_card(row, line, version, unsafe):
+    """An immutable lead. The referenced CSV retains every original field and result."""
+    def safe(value, fallback):
+        try:
+            return text(value, unsafe)
+        except Invalid:
+            return fallback
+    key = log_id(row)
+    people = sorted({s.strip() for s in re.split("[;,]", row["target_person_ids"]) if s.strip()})
+    resource = row.get("source_or_domain","").strip()
+    resource_key = "krk-origin-" + hashlib.sha256((resource or key).encode()).hexdigest()
+    name = safe(resource, resource_key)
+    query = safe(row.get("query",""), "withheld-" + key)
+    date = row["timestamp"][:10]
+    try:
+        if datetime.date.fromisoformat(date).isoformat()!=date:
+            date = "unknown"
+    except ValueError:
+        date = "unknown"
+    status = row["result_status"].strip().casefold()
+    result = status if status in ("blocked","unread") else "historical"
+    event = dict(id=key, people=people, link="unconfirmed", resource=resource_key,
+                 query=query, variants=[], period="unknown", locator="unknown", range="unknown",
+                 reviewed=None, coverage="unknown", date=date, operator="unknown", shift="unknown",
+                 result=result, evidence=[dict(key=LOG_PATH,version=version)], repeat_reason=None)
+    return dict(schema=2,id=key,base=0,kind="check",branch="search-log",status="historical",
+                source=f"{LOG_PATH}#{version}:{line}",summary="Historical CSV row "+log_digest(row),
+                next="Review the original row before relying on any result or person link",
+                people=people, searches=[event], resources=[dict(key=resource_key,name=name,
+                    aliases=[],collection=resource_key,locator_format="unknown")])
+
+
+def log_projection(card):
+    """Recognize the generated shape, never a user card sharing a prefix or label."""
+    key = card.get("id","")
+    searches = card.get("searches")
+    return bool(card.get("schema")==2 and re.fullmatch(LOG_PREFIX+r"[a-f0-9]{64}",key)
+                and card.get("branch")=="search-log" and card.get("kind")=="check"
+                and card.get("status")=="historical" and card.get("base")==0
+                and re.fullmatch(r"Historical CSV row [a-f0-9]{64}",card.get("summary",""))
+                and re.fullmatch(re.escape(LOG_PATH)+r"#[0-9]{1,19}:[0-9]{1,19}",card.get("source",""))
+                and isinstance(searches,list) and len(searches)==1
+                and isinstance(searches[0],dict) and searches[0].get("id")==key
+                and searches[0].get("link")=="unconfirmed" and searches[0].get("coverage")=="unknown"
+                and searches[0].get("result") in ("historical","blocked","unread")
+                and searches[0].get("reviewed") is None)
+
+
+def log_state(card,row):
+    # Call only on a verified snapshot. History.validate has already reconstructed
+    # every projection from the log version in effect when the card was recorded.
+    if not log_projection(card) or card["id"]!=log_id(row):
+        return "occupied_card_id"
+    if card["summary"]!="Historical CSV row "+log_digest(row):
+        return "changed_log_row"
+    return "verified_log_row"
+
+
+def bind_log_candidates(db, reg, result):
+    """Expose the originating card only while its full row still matches."""
+    candidates = result["register_candidates"] + result["unassigned_candidates"]
+    lines = {item["line"]:item for item in candidates if item["key"]==LOG_PATH}
+    for _,_,line,row in reg.get("log",[]):
+        if line not in lines:
+            continue
+        key = "@"+log_id(row)
+        current = db.execute("select v.id,v.body from versions v join current c using(id) "
+                             "where v.path=?",(key,)).fetchone()
+        if current:
+            state = log_state(json.loads(current[1]),row)
+            if state=="verified_log_row":
+                lines[line]["historical_card"] = dict(key=key,version=current[0])
+            elif state=="changed_log_row":
+                lines[line]["historical_card_changed"] = True
+            else:
+                lines[line]["historical_card_conflict"] = state
+
+
 class History:
     def __init__(self):
         self.events = {}
@@ -107,6 +198,16 @@ class History:
         if "schema" not in card:
             require(owner not in self.extended, "card_downgrade")
             return
+        historical = log_projection(card)
+        if historical:
+            match = re.fullmatch(re.escape(LOG_PATH)+r"#([0-9]{1,19}):([0-9]{1,19})",card["source"])
+            require(match and not structure_only, "invalid_historical_source")
+            version,line = map(int,match.groups())
+            require(0 < version < before, "invalid_historical_source")
+            rows = self.snapshot(db,LOG_PATH,before,
+                lambda data:dict(boundary["register_records"]("log",data)))
+            require(version in self.snapshots and rows is self.snapshots[version] and line in rows
+                    and card==log_card(rows[line],line,version,unsafe), "invalid_historical_row")
         self.extended.add(owner)
         people = strings(card["people"], unsafe)
         if people and not structure_only:
@@ -153,7 +254,8 @@ class History:
             strings(event["variants"], unsafe)
             date = text(event["date"], unsafe)
             try:
-                require(datetime.date.fromisoformat(date).isoformat() == date, "invalid_date")
+                require((historical and date=="unknown") or
+                        datetime.date.fromisoformat(date).isoformat() == date, "invalid_date")
             except ValueError:
                 raise Invalid("invalid_date") from None
             if "timestamp" in event:
@@ -161,7 +263,8 @@ class History:
             if event["repeat_reason"] is not None:
                 text(event["repeat_reason"], unsafe)
             coverage, result = event["coverage"], event["result"]
-            require(result in ("found","not_found","partial","blocked","unread"), "invalid_result")
+            require(result in ("found","not_found","partial","blocked","unread")
+                    or historical and result=="historical", "invalid_result")
             require(coverage in ("complete","partial","unknown","none"), "invalid_coverage")
             if coverage in ("complete","partial"):
                 text(event["reviewed"], unsafe)

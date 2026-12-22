@@ -63,6 +63,8 @@ def validate(receipt,r,app):
                     and re.fullmatch("[0-9a-f]{64}",entry["sha256"]))
     if "derived" in receipt:
         require(originals==processed)
+    if "text_summary" in receipt:
+        require(receipt["text_summary"]==app.load("onboard_text",r.ROOT).text_summary(receipt["derived"]))
     if "receipt_sha256" in receipt:
         stored = {k:v for k,v in receipt.items() if k!="receipt_sha256"}
         require(receipt["receipt_sha256"]==r.sha(app.load("onboard",r.ROOT).encode(stored)))
@@ -144,9 +146,9 @@ def check(r,app,receipt_path,digest,destination):
     options = SimpleNamespace(register_set=receipt.get("selected_set"),group=receipt.get("selected_group"),
                               tree=scope.get("requested_tree",receipt.get("selected_tree")),
                               registered=scope.get("include_registered") is True)
+    reading = dict(biography="biography" in receipt,legacy_text="text_summary" not in receipt)
     try:
-        fresh = onboard.inventory(r,app,options,isolate=receipt.get("isolated_case") is True,
-                                  biography="biography" in receipt)
+        fresh = onboard.inventory(r,app,options,isolate=receipt.get("isolated_case") is True,**reading)
     except ValueError as exc:
         if str(exc) not in {"unknown register group or invalid tree","unknown register set"}:
             raise
@@ -154,9 +156,9 @@ def check(r,app,receipt_path,digest,destination):
         # selection for migration. Only use this inventory to explain the gap.
         if receipt.get("isolated_case") is True:
             options.tree = None
-            fresh = onboard.inventory(r,app,options,isolate=True,biography="biography" in receipt)
+            fresh = onboard.inventory(r,app,options,isolate=True,**reading)
         else:
-            fresh = onboard.inventory(r,app,SimpleNamespace(group=None,tree=None),biography="biography" in receipt)
+            fresh = onboard.inventory(r,app,SimpleNamespace(group=None,tree=None),**reading)
     manual = set(receipt.get("pending_reasons",[]))
     if receipt.get("selected_set"):
         manual.add("verify_register_provenance")
@@ -199,6 +201,7 @@ def check(r,app,receipt_path,digest,destination):
     if fresh["blockers"]:
         manual.add("source_not_ready")
     matched = 0
+    changed_inputs = set()
     for row in copied:
         key = row["path"]
         # Never read a newly excluded or private source through an old receipt.
@@ -210,6 +213,7 @@ def check(r,app,receipt_path,digest,destination):
         if source!="matched":
             source_changes.append(dict(path=key,state=source))
         if actual!="matched":
+            changed_inputs.add(key)
             destination_changes.append(dict(path=row["destination"],state=actual))
         archive = "matched"
         if "registered_copy" in row:
@@ -235,16 +239,21 @@ def check(r,app,receipt_path,digest,destination):
         except (ValueError,OSError):
             destination_changes.append(dict(path="AGENTS.md",state="changed" if "AGENTS.md" in scan["files"] else "missing"))
     derived = receipt.get("derived",[])
+    changed_text = set()
     text_coverage = "partial" if any(item["status"]!="ok" for item in derived) else (
         "complete" if derived else "not_assessed")
     for item in derived:
         key = item["destination"]
         if key is None:
+            if item["path"] in changed_inputs:
+                text_coverage = "partial"
+                changed_text.add(item["path"])
             continue
         try:
             require(target.sha(target.read(key,exact=True))==item["sha256"])
         except (ValueError,OSError):
             text_coverage = "partial"
+            changed_text.add(key)
             manual.add("verify_derived_text")
             destination_changes.append(dict(path=key,state="changed" if key in scan["files"] else "missing"))
         else:
@@ -297,6 +306,7 @@ def check(r,app,receipt_path,digest,destination):
                 next_action="complete" if ready else plan[0],plan=plan,
                 progress=dict(copied=len(copied),matched=matched,excluded=len(excluded)),
                 manual_review=sorted(manual),store=store,index=index,text_coverage=text_coverage,
+                text_summary=app.load("onboard_text",r.ROOT).text_summary(derived,changed_text),
                 source_changes=source_changes,destination_changes=destination_changes,
                 excluded=excluded,excluded_counts=receipt["excluded_counts"],ignored=fresh["ignored"],
                 unindexed=receipt.get("unindexed",[]),revision=store["revision"],

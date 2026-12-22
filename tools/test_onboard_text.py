@@ -102,6 +102,76 @@ class Text(unittest.TestCase):
 
 
 class Structured(unittest.TestCase):
+    def test_yaml_ancestor_scope(self):
+        sequence = b"case:\n  credentials:\n  - name: OMIT\n  - name: OMIT\n  people:\n  - name: One\n  - name: Two\n"
+        self.assertEqual(extract("a.yml",sequence),("name: One\nname: Two","partial"))
+        body = """case:
+  people:
+    - name: Иван
+      birth:
+        year: 1897
+        place: Казань
+      private:
+        person:
+          name: OMIT
+    - name: Мария
+  sources:
+    - archive: Городской архив
+      fond: 123
+      title: |
+        name: OMIT
+      credentials:
+        name: OMIT
+      title: Секрет OMIT
+  secret: >
+    records:
+      year: 2111
+  unknown:
+    - name: OMIT
+    - birth:
+        date: OMIT
+  person: &hidden
+    name: OMIT
+  event:
+    date: '1900'
+"""
+        expected = ("name: Иван\nyear: 1897\nplace: Казань\nname: Мария\n"
+                    "archive: Городской архив\nfond: 123\ndate: 1900")
+        for suffix in ("yaml","yml"):
+            self.assertEqual(extract("a."+suffix,body.encode()),(expected,"partial"))
+        self.assertEqual(extract("a.log",body.encode()),(None,"no_safe_fields"))
+        for fragment in ('secret: "open\nname: OMIT\nclose"', 'private: [\nname: OMIT\n]',
+                         'person:\n\tname: OMIT', 'private:\n  name: OMIT',
+                         'people:\n  - secret: |\n      name: OMIT'):
+            self.assertIsNone(extract("a.yaml",fragment.encode())[0])
+
+    def test_selective_records(self):
+        record = ('name: Иван\napi_key: OMIT\nsecret: |\n  name: OMIT\n'
+                  'place: !include OMIT\nplace: https://example.invalid/OMIT\n'
+                  'date: 1901\nname: "token OMIT"\n').encode()
+        for suffix in ("yaml","yml","log"):
+            self.assertEqual(extract("a."+suffix,record),("name: Иван\ndate: 1901","partial"))
+        for line in (b"secret: |\n  OMIT",b"name: *alias",b"[DEBUG] password: OMIT"):
+            self.assertEqual(extract("entry.log",line),(None,"no_safe_fields"))
+        data = b'{"name":"One","token":"OMIT"}\r\n{"name":"Authorization","value":"OMIT"}\n'
+        self.assertEqual(extract("data.jsonl",data),("One","partial"))
+        self.assertEqual(extract("data.jsonl",data+b"{"),(None,"invalid"))
+        self.assertEqual(extract("data.jsonl",b"\n"*50001),(None,"limit"))
+
+    def test_print_and_legacy_coverage(self):
+        self.assertEqual(extract("print.txt",b"Page 1\fPage 2"),("Page 1\nPage 2","partial"))
+        self.assertEqual(extract("print.txt",b"Page \xa7\fEnd"),("Page §\nEnd","partial"))
+        rows = [dict(path="note.md",destination=None,status="ok"),
+                dict(path="empty.txt",destination=None,status="partial"),
+                dict(path="old.log",destination="a",metadata_only=True,status="unsupported"),
+                dict(path="imported-documents/page.html.data",destination="b",status="partial")]
+        summary = api["text_summary"](rows)
+        self.assertEqual([summary[key] for key in ("total","complete","partial","without_text","metadata_only")],
+                         [4,1,1,2,1])
+        self.assertEqual({row["format"] for row in summary["groups"]},{"html","txt","log"})
+        self.assertNotIn("old.log",str(summary))
+        self.assertEqual(api["text_summary"](rows,{"b"})["searchable"],1)
+
     def test_split_credentials(self):
         guard = re.compile(r"authorization\s+\S+",re.I)
         raw = (b'[{"name":"Authorization","value":"SYNTHETIC_OMIT"},'

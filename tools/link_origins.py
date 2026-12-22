@@ -99,6 +99,29 @@ def collect(raw,original,ext,selected,r,plain,queries,digests,tokenize,hits,hist
                 omitted.add(aid)
 
 
+def checked_citations(value,ids,limit):
+    def number(n,maximum):
+        return type(n) is int and 0<=n<=maximum
+    def valid(item):
+        if not isinstance(item,dict) or set(item)!={"kind","line","shared_words","characters"}:
+            return False
+        kind,line = item["kind"],item["line"]
+        return ((kind=="json_card" and line is None or
+                 kind in ("citation","source_header") and number(line,limit+1) and line>0)
+                and number(item["shared_words"],4096) and number(item["characters"],4096))
+    if isinstance(value,(list,tuple)) and len(value)==4:
+        found,manifests,counts,clipped = value
+        if (all(isinstance(t,dict) and t.keys()<=ids and all(isinstance(v,list) and len(v)<=MAX_LINKS
+                for v in t.values()) for t in (found,manifests)) and
+                all(valid(i) for batch in found.values() for i in batch) and
+                all(i is None for batch in manifests.values() for i in batch) and
+                isinstance(counts,dict) and counts.keys()<={"hits","partial_decode","encoding","limited","invalid_json"}
+                and all(number(n,limit+1) for n in counts.values()) and isinstance(clipped,list)
+                and all(isinstance(v,str) and v in ids for v in clipped)):
+            return value
+    raise ValueError("invalid citation cache")
+
+
 def metadata(r,app,documents,queries,digests,tokenize,extra,cache):
     """Reuse only content derivations with the same exact lookup vocabulary."""
     reader = app.load("link_sources",r.ROOT)
@@ -107,6 +130,7 @@ def metadata(r,app,documents,queries,digests,tokenize,extra,cache):
     stats = Counter()
     omitted = set()
     budget = reader.MAX_INPUT
+    ids = {aid for lookup in (queries,digests) for collection in lookup.values() for aid,_ in collection}
     query_pin = r.sha(json.dumps([queries,digests],default=sorted,sort_keys=True).encode())
     for key,digest in sorted(documents.items(),key=lambda x:(x[0] not in extra,x[0])):
         original = key.removesuffix(".data") if key.startswith("imported-documents/") else key
@@ -125,7 +149,8 @@ def metadata(r,app,documents,queries,digests,tokenize,extra,cache):
             collect(raw,original,ext,key in extra,r,plain,queries,digests,tokenize,
                     links,manifests,counters,clipped)
             return links,manifests,counters,sorted(clipped)
-        found,manifests,counters,clipped = cache.derive("citations",(query_pin,digest,ext,key in extra),compute)
+        value = cache.derive("citations",(query_pin,digest,ext,key in extra),compute)
+        found,manifests,counters,clipped = checked_citations(value,ids,len(raw))
         stats.update(counters)
         omitted.update(clipped)
         for table,values in ((hits,found),(history,manifests)):

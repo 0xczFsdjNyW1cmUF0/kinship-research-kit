@@ -64,6 +64,45 @@ class Relink(unittest.TestCase):
         self.assertFalse(selected["coverage_complete"])
         self.assertEqual(selected["next_offset"],1)
 
+    def test_cache_review_and_invalidations(self):
+        self.start(("missing.txt",sha256(b"missing").hexdigest()))
+        note = self.w/"note.txt"
+        note.write_text("Book 25",encoding="utf-8")
+        new = self.home/"results.json"
+        args = ["--recover","--brief"]
+        first = self.relink(*args,"--save-cache",new)
+        pin = sha256(new.read_bytes()).hexdigest()
+        self.assertEqual(first["recovery"]["derived_cache"]["saved_sha256"],pin)
+        use = [*args,"--reuse-cache",new,pin]
+        second = self.relink(*use)
+        self.assertGreater(second["recovery"]["derived_cache"]["reused"]["citations"],0)
+        self.assertEqual(second["recovery"]["register_lines"],first["recovery"]["register_lines"])
+        note.write_text("Another reading",encoding="utf-8")
+        changed = self.relink(*use)
+        self.assertGreater(changed["recovery"]["derived_cache"]["computed"]["citations"],0)
+        self.cli("project","relink","--json",*args,"--save-cache",new,ok=False)
+        self.cli("project","relink","--json",*args,"--save-cache",self.w/"bad.json",ok=False)
+        value = json.loads(new.read_bytes())
+        value["entries"] = dict.fromkeys(value["entries"],"[]")
+        new.write_text(json.dumps(value),encoding="utf-8")
+        self.cli("project","relink","--json",*use,ok=False)
+        note.write_text("Book 25",encoding="utf-8")
+        self.cli("project","relink","--json",*use[:-1],sha256(new.read_bytes()).hexdigest(),ok=False)
+
+    def test_visual_cache_contract(self):
+        import runpy
+        media = runpy.run_path(str(test_case.CODE/"tools/link_media.py"))
+        scan = runpy.run_path(str(test_case.CODE/"tools/link_discovery.py"))
+        good = dict(pairs=[[0,1]],sizes={"0":100,"1":100},decoded=2,low_signal=0,omitted=0)
+        scan["validate"](good,2)
+        for edit in (dict(decoded=-1),dict(low_signal=3),dict(omitted=-1),
+                     dict(pairs=[[0,1],[1,8]]),dict(pairs=[[0,1],[0,1]])):
+            with self.assertRaises(ValueError):
+                scan["validate"]({**good,**edit},2)
+        pair = dict(first_size=[40,40],second_size=[60,60],relation="same_layout",full_score=1)
+        self.assertTrue(media["valid_comparison"](pair))
+        self.assertFalse(media["valid_comparison"](dict(pair,full_score=0)))
+
     def test_move_conflict_and_multiple_copies(self):
         digest = sha256(b"example").hexdigest()
         self.start(("originals/page.jpg",digest),("other.jpg",digest),("","bad"),("",digest))

@@ -2,6 +2,7 @@
 from collections import defaultdict
 from pathlib import Path
 import heapq
+import math
 import json
 import os
 import re
@@ -149,6 +150,40 @@ def comparison_version(r):
     return version
 
 
+def valid_comparison(item):
+    if not isinstance(item,dict):
+        return False
+    relation = item.get("relation")
+    fields = {"first_size","second_size","full_score","relation"}
+    if relation!="same_layout":
+        fields.add("region_score")
+    if relation=="fragment_or_screenshot":
+        fields.update(("contains_region","region"))
+        if item.get("contains_region") not in ("first","second"):
+            return False
+        box = item.get("region")
+        if (not isinstance(box,list) or len(box)!=4 or
+                not all(type(v) in (float,int) and 0<=v<=1 for v in box) or min(box[2:])<=0
+                or box[0]+box[2]>1.000001 or box[1]+box[3]>1.000001):
+            return False
+    if set(item)!=fields:
+        return False
+    for side in ("first_size","second_size"):
+        size = item[side]
+        if (not isinstance(size,list) or len(size)!=2 or
+                not all(type(v) is int and 32<=v<=65536 for v in size) or size[0]*size[1]>96000000):
+            return False
+    if not all(type(item[k]) in (int,float) and 0<=item[k]<=1 for k in fields if k.endswith("_score")):
+        return False
+    w,h = item["first_size"]
+    x,y = item["second_size"]
+    if item["full_score"]>=0.90 and abs(math.log((w*y)/(h*x)))<=0.08:
+        return relation=="same_layout"
+    if relation=="same_layout":
+        return False
+    return relation==("fragment_or_screenshot" if item["region_score"]>=0.84 else "no_strong_match")
+
+
 def visual(r,app,pairs,cache):
     """Match only explicitly reviewed bytes, never load paths in the decoder."""
     import subprocess
@@ -193,7 +228,11 @@ def visual(r,app,pairs,cache):
         if comparison_version(r)!=version:
             raise ValueError("comparison helper changed")
         cache.visual_sha256 = version
+        if not isinstance(values,list) or len(values)!=len(inputs):
+            raise ValueError("invalid comparison count")
         for item,report in zip(inputs,values):
+            if not valid_comparison(report):
+                raise ValueError("invalid comparison record")
             if report["relation"] not in ("same_layout","fragment_or_screenshot","no_strong_match"):
                 raise ValueError("invalid image similarity")
             for key in ("first_size","second_size","full_score","region_score","region","contains_region","relation"):

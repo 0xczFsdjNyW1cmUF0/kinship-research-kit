@@ -42,6 +42,17 @@ class MigrationCheck(unittest.TestCase):
         self.assertIn(dict(path="page.jpg",state="missing"),report["destination_changes"])
         self.assertFalse((self.w/"page.jpg").exists())
 
+    def test_changed_direct_note_reduces_text_coverage(self):
+        (self.src/"reading.md").write_text("Notes",encoding="utf-8")
+        receipt = self.migrate()
+        note, = [x for x in receipt["copied"] if x["path"]=="reading.md"]
+        before = self.verify()["text_summary"]
+        (self.w/note["destination"]).unlink()
+        changed = self.verify(False)
+        self.assertEqual(changed["text_coverage"],"partial")
+        self.assertEqual(changed["text_summary"]["searchable"],before["searchable"]-1)
+        self.assertIn("changed",{g["reason"] for g in changed["text_summary"]["groups"]})
+
     def test_partial_and_newer_store(self):
         (self.src/"other.xyz").write_bytes(b"unsupported")
         self.migrate()
@@ -118,8 +129,32 @@ class MigrationCheck(unittest.TestCase):
         self.assertNotIn(b"hidden",output.read_bytes())
         report = self.verify(not receipt["pending"])
         self.assertEqual(report["text_coverage"],"partial")
+        self.assertEqual(report["text_summary"],receipt["text_summary"])
+        self.assertEqual(report["text_summary"]["groups"][0]["reason"],"visible_html_only")
         self.assertEqual(report["destination_changes"],[])
         output.write_bytes(b"edited")
         report = self.verify(False)
         self.assertIn("verify_derived_text",report["manual_review"])
+        self.assertEqual(report["text_summary"]["searchable"],0)
         self.assertIn(dict(path=row["destination"],state="changed"),report["destination_changes"])
+
+    def test_receipt_before_text_summary(self):
+        def encoded(data):
+            return json.dumps(data,sort_keys=True,separators=(",",":")).encode()
+        inventory = self.home/"prior.json"
+        self.cli("onboard","--save",inventory,"--json",root=self.src)
+        old = json.loads(inventory.read_bytes())
+        old.pop("sha256")
+        old["biography"]["summary"].pop("text_summary")
+        receipt = self.migrate()
+        receipt.pop("receipt_sha256")
+        receipt.pop("text_summary")
+        receipt["biography"].pop("text_summary")
+        receipt["sha256"] = sha256(encoded(old)).hexdigest()
+        raw = encoded(receipt)
+        internal = self.w/".krk-migration.json"
+        internal.write_bytes(raw)
+        self.args = ("onboard","--check",internal,sha256(raw).hexdigest(),self.w,"--json")
+        report = self.verify()
+        self.assertTrue(report["ready"])
+        self.assertEqual(report["text_summary"]["total"],0)

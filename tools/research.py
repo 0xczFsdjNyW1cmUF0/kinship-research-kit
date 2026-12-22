@@ -719,7 +719,7 @@ def record(db,author,payload):
     write_cards(db, author, [payload])
 
 
-def write_cards(db, author, cards, expected=None, recheck=None, *, dispatch=False, decision=False, scan=False, search_once=False):
+def write_cards(db, author, cards, expected=None, recheck=None, *, dispatch=False, decision=False, scan=False, search_once=False, migrate_log=False):
     check_author(author)
     batch = expected is not None
     history = events["History"]()
@@ -737,6 +737,13 @@ def write_cards(db, author, cards, expected=None, recheck=None, *, dispatch=Fals
                 validate_payload(payload, extended)
                 key = "@" + payload["id"]
                 receipt = "@krk-search-receipt-"
+                if events["log_projection"](payload) != migrate_log:
+                    raise events["Invalid"]("reserved_namespace")
+                if payload["base"] and key.startswith("@"+events["LOG_PREFIX"]):
+                    previous = db.execute("select body from versions where path=? order by id desc limit 1",
+                                          (key,)).fetchone()
+                    if previous and events["log_projection"](json.loads(previous[0])):
+                        raise events["Invalid"]("immutable_log_projection")
                 if key.startswith(receipt) != (search_once and line==2):
                     raise events["Invalid"]("reserved_namespace")
                 if payload["base"] and head(db,receipt+sha(payload["id"].encode())):
@@ -752,7 +759,9 @@ def write_cards(db, author, cards, expected=None, recheck=None, *, dispatch=Fals
                 if (prior[0] if prior else 0) != payload["base"]:
                     raise events["Invalid"]("record conflict")
                 history.validate(db, payload, base+1, UNSAFE_CARD, boundary)
-                review["guard"](db, key, payload, events["Invalid"])
+                # Historical leads are exact CSV projections, never new search attempts.
+                if not migrate_log:
+                    review["guard"](db, key, payload, events["Invalid"])
                 data = json.dumps(payload,ensure_ascii=False,indent=1,sort_keys=True).encode()
             except ValueError as exc:
                 if not batch:
@@ -1032,6 +1041,7 @@ def projection(db,a):
         try:
             plan = json.load(sys.stdin,object_pairs_hook=unique_object)
             ids,result = review["check"](db,plan,events,UNSAFE_CARD,reg)
+            events["bind_log_candidates"](db,reg,result)
         except (ValueError,RecursionError):
             print(json.dumps(dict(schema=1,revision=rev,authorized=False,decision="invalid")))
             return 2

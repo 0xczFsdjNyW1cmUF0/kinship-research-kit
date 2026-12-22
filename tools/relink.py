@@ -220,7 +220,7 @@ def reference_kind(row):
     return "description" if value else "empty"
 
 
-def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,registered=False,tree=None,document_offset=None,compare=None,candidate_limit=3,recover=False,origins=(),prints=(),archives=(),visuals=(),session=None):
+def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,registered=False,tree=None,document_offset=None,compare=None,candidate_limit=3,recover=False,origins=(),prints=(),archives=(),visuals=(),session=None,cache=None,scan_offset=None,focus=None):
     _,existing,_ = app.load("register_sync",r.ROOT).discover(r,app)
     if not existing:
         raise ValueError("active workspace required")
@@ -405,7 +405,7 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
             if investigate:
                 if recover:
                     media = app.load("link_media",r.ROOT)
-                    cache = session.cache if session else app.load("link_session",r.ROOT).Cache()
+                    cache = cache or app.load("link_session",r.ROOT).Cache()
                     result["recovery"] = app.load("link_origins",r.ROOT).recover(
                         r,app,queue,hashes,selected,dict(origins),categories,holds,retired,offset,limit,artifact,held_files,held_digests,cache)
                     recovery = result["recovery"]
@@ -419,6 +419,12 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                     if archives or origins:
                         recovery["sources_checked"] = app.load("link_archive",r.ROOT).evidence(
                             r,app,recovery["items"],queue,archives,dict(origins),cache)
+                    if scan_offset is not None:
+                        discovery = app.load("link_discovery",r.ROOT)
+                        report,pairs,copies = discovery.select(r,app,media,{**hashes,**verified},cache,scan_offset,focus)
+                        recovery["visual_scan"] = report
+                        recovery["byte_duplicates"] = copies
+                        visuals = pairs
                     if visuals:
                         recovery["visual_comparisons"] = media.visual(r,app,visuals,cache)
                     recovery["ocr"] = ocr_report
@@ -487,6 +493,11 @@ def main(args,r,app,recheck):
     parser.add_argument("--brief",action="store_true")
     parser.add_argument("--investigate",action="store_true")
     parser.add_argument("--recover",action="store_true")
+    parser.add_argument("--visual-scan",action="store_true",help="find visual candidates in the active case")
+    parser.add_argument("--visual-offset",type=int)
+    parser.add_argument("--visual-focus",metavar="SHA256")
+    parser.add_argument("--save-cache",metavar="NEW")
+    parser.add_argument("--reuse-cache",nargs=2,metavar=("CACHE","SHA256"))
     parser.add_argument("--session",action="store_true",help="review a verified recovery page over JSONL")
     parser.add_argument("--reuse-origins",nargs=2,metavar=("REPORT","SHA256"))
     parser.add_argument("--print-image",action="append",default=[],nargs=2,metavar=("PATH","SHA256"))
@@ -503,6 +514,16 @@ def main(args,r,app,recheck):
     parser.add_argument("--limit",type=int,default=20)
     parser.add_argument("--offset",type=int,default=0)
     a = parser.parse_args(args)
+    if a.visual_scan and (not a.recover or a.visual):
+        parser.error("use --visual-scan with --recover and without --visual")
+    if a.visual_focus is not None and (not a.visual_scan or not re.fullmatch("[a-f0-9]{64}",a.visual_focus)):
+        parser.error("use --visual-focus SHA256 with --visual-scan")
+    if a.visual_offset is not None and (not a.visual_scan or a.visual_offset<0):
+        parser.error("use --visual-offset with --visual-scan")
+    if (a.save_cache is not None or a.reuse_cache) and (not a.recover or a.session):
+        parser.error("use persistent caches only with standalone --recover")
+    if a.save_cache is not None:
+        app.load("link_session",r.ROOT).cache_path(r,app,a.save_cache,new=True)
     if a.session and (not a.recover or a.brief):
         parser.error("use --session with --recover, without --brief")
     if a.recover:
@@ -549,16 +570,23 @@ def main(args,r,app,recheck):
         parser.error("document pages require detailed investigation")
     pages = app.load("link_session",r.ROOT) if a.recover else None
     session = pages.Session(r,app,a,recheck) if a.session else None
+    cache = session.cache if session else (pages.Cache() if pages else None)
+    if a.save_cache or a.reuse_cache:
+        cache.start(r,app,a.reuse_cache)
     def examine():
         return inspect(r,app,a.offset,0 if a.brief and not a.recover else a.limit,a.investigate,
                        a.artifact,a.candidate_offset,a.registered,a.tree,a.document_offset,a.compare,
-                       a.candidate_limit or 3,a.recover,a.origin,a.print_image,a.archive,a.visual,session)
+                       a.candidate_limit or 3,a.recover,a.origin,a.print_image,a.archive,a.visual,session,cache,(a.visual_offset or 0) if a.visual_scan else None,a.visual_focus)
     if session:
         return session.run(examine,workspace)
     result = examine()
     recheck()
     if a.recover and not workspace==result["recovery"]["workspace"]==r.workspace_id():
         raise ValueError("workspace changed during recovery")
+    if a.save_cache or a.reuse_cache:
+        result["recovery"]["derived_cache"] = cache.finish(r,app,a.save_cache)
+        if a.save_cache:
+            result.update(read_only=False,ocr_cache_only=False)
     if a.recover and a.brief:
         result = pages.brief(result)
     print(r.search_json(result,sort_keys=True))
