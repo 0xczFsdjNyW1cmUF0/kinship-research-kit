@@ -362,7 +362,10 @@ def check(r,app,receipt_path,digest,destination):
             "unresolved_local_links"}
     transfer_verified = bool(copied and matched==len(copied) and not source_changes
                              and not destination_changes and manual <= gaps
-                             and all(row["reason"] in {"unsupported","invalid_tree","review_unknown_format","no_research_signal","duplicate_backup"} for row in excluded))
+                             and all(row["reason"] in {"unsupported","invalid_tree","review_unknown_format"}
+                                     or not move.needs_review(row,history) for row in excluded))
+    if not transfer_verified and not manual:
+        manual.add("verify_transfer")
     ready = not manual
     plan = [] if ready else ["preserve_both_folders_and_back_up_destination",
                              "review_exclusions_and_reconcile_newer_versions",

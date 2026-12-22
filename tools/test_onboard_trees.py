@@ -135,6 +135,8 @@ class HistoricalBranches(unittest.TestCase):
         kept = onboard_trees.separate_branches(more,versions["old"],validate_gedcom)
         self.assertNotIn(b"hypothesis",kept)
         self.assertNotIn(b"disproven",kept)
+        with self.assertRaisesRegex(ValueError,"relationship status"):
+            onboard_trees.consolidate(None,None,[("old",more)],validate_gedcom,{})
         for other,pairs,stamps in [(after,[dict(match,conflicts=["different_uid"])],{}),
                                    (after,[match,match],{}),(after,[match],dict(old=200,new=100)),
                                    (after.replace(b"1 DATE",b"1 NOTE"),[match],{})]:

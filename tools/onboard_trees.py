@@ -23,6 +23,11 @@ def compare(r,app,data):
 
 
 def consolidate(app,r,raw,validator,comparison):
+    # Also guard unrelated trees and the surviving newer version after pruning.
+    for _,body in raw:
+        for _,_,tag,value in validator.validated_fields(body):
+            if tag=="STAT" and value.strip().casefold()!="proven":
+                raise ValueError("unresolved relationship status")
     union = app.load("onboard_union",r.ROOT)
     before,report = union.combine(raw,validator)
     original = report["mapping"]
