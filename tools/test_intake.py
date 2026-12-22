@@ -239,6 +239,7 @@ class Intake(unittest.TestCase):
         (folder/"page2.jpg").write_bytes(b"other")
         (folder/"skip.jpg").write_bytes(b"private")
         (nested/"broken.json").write_bytes(b"malformed")
+        (nested/"broken.docx").write_bytes(b"unreadable document")
         digest = sha256(b"synthetic").hexdigest()
         raw = ("artifact_id,source_title,archival_reference,record_date,person_ids,status,source_url_or_path,sha256\n"
                f"A1,Synthetic,Book,1900,P1,ok,../scans/page.jpg (copy),{digest}\n"
@@ -251,6 +252,11 @@ class Intake(unittest.TestCase):
         result = self.start("--group","case","--brief",*plan["append_argv"],ok=False)
         self.assertEqual(result["unresolved_links"],2)
         self.assertEqual(result["metadata_only"],1)
+        receipt = json.loads((self.w/".krk-migration.json").read_bytes())
+        self.assertIn(("case/broken.json","no_research_signal"),
+                      [(row["path"],row["reason"]) for row in receipt["excluded"]])
+        self.assertTrue(any(row["path"]=="case/broken.docx" and row.get("metadata_only")
+                            for row in receipt["derived"]))
         self.assertEqual(result["unindexed"],0)
         self.assertEqual((self.w/"registers/artifact-register.csv").read_bytes(),raw)
         self.assertFalse((self.w/"scans/skip.jpg").exists())
