@@ -68,7 +68,7 @@ For first use via `project open --into` or `start`, inspect `preview.selection`.
 
 With a selected tree, Kit writes `krk-enriched.ged` separately only when new notes qualify. A unique name and an exact event date must agree. Each note is unverified and points to a source SHA-256 and line or one-based JSON record number. The original GEDCOM stays unchanged. In `krk-review.sqlite`, `historical_people` stays separate from `review_queue`. Line numbers refer to the original. A repaired copy named `krk-repaired-*.ged.data` stays outside the working tree. Inspect `tree_comparisons` in the receipt. Export timestamps and file modification times help order versions but cannot establish kinship.
 
-With a selected GEDCOM, earlier exports and uncertain versions stay in history without creating new tasks. With multiple trees and no selection, disputed matches and unclear family version order can produce only a comparison (`comparison_only`). A missing relationship alone cannot establish that it was disproved.
+With a selected GEDCOM, earlier exports and uncertain versions stay in history without prompting a review of prior hypotheses. When export order is unknown, `resume` can still flag excluded or damaged files for a technical check. With multiple trees and no selection, disputed matches and unclear family version order can produce only a comparison (`comparison_only`). A missing relationship alone cannot establish that it was disproved.
 
 ## Checks before migration
 
