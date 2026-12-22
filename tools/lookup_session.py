@@ -64,7 +64,7 @@ def projection(item,fields,documents,history,limit):
     return result
 
 
-def batch(obj,options,r,app,db,retired,header):
+def batch(obj,options,r,app,db,retired,header,*,fingerprints=None):
     allowed = {"registered","claims","fields","documents_offset","history_offset","limit"}
     combined = "review" in obj
     if combined:
@@ -136,7 +136,7 @@ def batch(obj,options,r,app,db,retired,header):
                                       "counts","next_step","next_offset","verified_fact")}
         if hold:
             result.update(status_code=2,next_step="human_scan_review")
-    local.verified_claims(params,r,app,db,retired,project=project,finish=finish)
+    local.verified_claims(params,r,app,db,retired,project=project,finish=finish,fingerprints=fingerprints)
     r.verify_documents(db,retired,True)
     return result
 
@@ -221,19 +221,128 @@ def request(line,options,r,app,db,retired,header):
         return r.search_json(result)
 
 
+def direct_citation(fields,entry,xref,event):
+    """Accept just one direct source pointer with its own page and source title."""
+    source = None
+    pages = []
+    titles = {}
+    active = linked = False
+    families = set()
+    record = kind = None
+    for depth,xid,tag,value,line in fields:
+        if depth==0:
+            record,kind = xid,tag
+        if depth==1 and kind=="INDI" and record==xref and tag=="FAMS":
+            families.add(value)
+        if depth==1 and kind=="SOUR" and tag=="TITL":
+            titles.setdefault(record,[]).append([line,depth,tag,value])
+        if depth<=1:
+            active = (depth==1 and line==entry["line"] and tag==event and record==entry["owner"]
+                      and (kind=="INDI" and record==xref and entry["role"]=="INDI"
+                           or kind=="FAM" and entry["role"]=="FAMS"))
+        if depth<=2:
+            linked = False
+        if active and depth==2 and tag=="SOUR":
+            if source is not None or not value.startswith("@") or not value.endswith("@"):
+                return None
+            source = value[1:-1]
+            linked = True
+        if linked and depth==3 and tag=="PAGE":
+            pages.append([line,depth,tag,value])
+    if entry["role"]=="FAMS" and "@"+entry["owner"]+"@" not in families:
+        return None
+    names = titles.get(source,[])
+    if (source and entry["gedcom_source_ids"]==[source] and len(names)==len(pages)==1
+            and all(row in entry["fields"] and row[3].strip() for row in (names[0],pages[0]))):
+        return names[0][3],pages[0][3]
+
+
+def visit(raw,options,r,app,db,retired,header,guard):
+    require(len(raw)<=65536)
+    q = json.loads(raw.decode("utf-8"),object_pairs_hook=r.unique_object)
+    event_keys = {"tree","tree_sha256","xref","event"}
+    require(isinstance(q,dict) and not q.keys()-event_keys-{"person","claims","check_search"})
+    params = dict(registered=True,claims=q.get("claims",{"offset":0,"limit":10}),limit=100)
+    if "person" in q:
+        params["person"] = token(q["person"])
+    if event_keys.intersection(q):
+        require(options.catalog and event_keys<=q.keys())
+        params["event"] = [token(q["xref"]),token(q["event"])]
+        catalog = json.loads(r.reviewed_input(*options.catalog,"catalog"),object_pairs_hook=r.unique_object)
+        require(catalog["tree"]==q["tree"] and catalog["sha256"]==q["tree_sha256"])
+        del catalog
+    else:
+        require(not options.catalog and "claims" in q)
+    check = None
+    if "check_search" in q:
+        check = json.loads(request(json.dumps({"check_search":q["check_search"]}),options,r,app,db,retired,header))
+        require(check.get("decision")!="invalid")
+    combined = "person" in params or "event" in params
+    root = r.ROOT.lstat()
+    with r._sqlite_guard["directory_lock"](r.ROOT/"evidence-v1",root):
+        require(os.path.samestat(root,r.ROOT.lstat()))
+        fingerprints = []
+        def collect(spec):
+            return batch({"review":spec} if combined else spec,options,r,app,db,retired,header,
+                         fingerprints=fingerprints)
+        first = collect(params)
+        guard()
+        rows = first["claims"]
+        # Re-resolve the exact IDs and every event dependency before returning any result.
+        again = collect(dict(params,claims=[row["id"] for row in rows]))
+        require(len(fingerprints)==2 and fingerprints[0]==fingerprints[1])
+        require(again=={k:v for k,v in first.items() if k not in ("total_claims","next_claim_offset","order")}
+                       | {"order":list(range(len(rows)))})
+        gaps = {gap for row in first["claims"] for gap in row["gaps"]}
+        gaps.add("coverage_not_established")
+        if check is not None:
+            first["check_search"] = check
+            if check.get("status_code"):
+                first.setdefault("status_code",check["status_code"])
+                gaps.add("review_search_plan")
+        if "citation" in first:
+            citation = first["citation"]
+            gaps.update(citation["gaps"])
+            tree = r.read(q["tree"],exact=True)
+            require(r.sha(tree)==q["tree_sha256"]==citation["tree_sha256"])
+            pair = None
+            if len(citation["events"])==1 and not citation["next_offset"]:
+                fields = app.load("validate_gedcom",r.ROOT).validated_fields(tree,numbered=True)
+                pair = direct_citation(fields,citation["events"][0],q["xref"],q["event"])
+            first["title"],first["page"] = pair or (None,None)
+            if not pair:
+                gaps.add("review_citation")
+        for row in rows:
+            if row["next_documents_offset"] is not None:
+                gaps.add("more_documents")
+            row["repeat_verified"] = bool(row["verified"] and row["next_documents_offset"] is None
+                and set(row["verified"])==set(row["support"]+row["against"]))
+        first.update(commands=1,rechecked=True,repeat_verified=all(row["repeat_verified"] for row in rows),
+                     gaps=sorted(gaps),verification_scope="listed primary files only")
+        if "citation" in first:
+            r.reviewed_input(*options.catalog,"catalog")
+            require(r.sha(r.read(q["tree"],exact=True))==q["tree_sha256"])
+        return first
+
+
 def main(args,r,app):
     p = argparse.ArgumentParser(prog="lookup --session",allow_abbrev=False)
     p.add_argument("--catalog",nargs=2,metavar=("CATALOG","SHA256"))
     p.add_argument("--file",nargs=2,metavar=("FILE","SHA256"))
+    p.add_argument("--visit",action="store_true")
+    p.add_argument("--registered",action="store_true")
     if args==["--schema"]:
         print(r.search_json(dict(schema=1,example=EXAMPLE,repeat={"registered":True,"claims":["C1"]},
+              visit=dict(flags=["--visit","--registered"],stdin="one JSON object, then EOF",
+                         optional=["person","claims","check_search"],event_group=["tree","tree_sha256","xref","event"]),
               fields=FIELDS,default_fields=["links"],max_claims=100,page_size="limit 1..100",
               offsets=["documents_offset","history_offset","event_offset"],catalog_required_for="event",
               order="zero-based indices into unique claims",verified="primary SHA-256 only",
               stop="status_code 2 requires human review",authorized=False)))
         return
     options = p.parse_args(args)
-    require(not options.file or options.catalog)
+    require(options.visit==options.registered)
+    require(not options.file or (options.catalog and not options.visit))
     compat = app.load("skill_changes",r.ROOT)
     policy = app.load("agent_link",r.ROOT)
     skill = compat.inspect(None,r,app)
@@ -255,6 +364,20 @@ def main(args,r,app):
             require(not db.execute("pragma foreign_key_check").fetchall())
             header = dict(schema=1,revision=r.revision(db),scope="verified memory snapshot")
             guard()
+            if options.visit:
+                try:
+                    raw = sys.stdin.buffer.read(65537)
+                    guard()
+                    with redirect_stdout(io.StringIO()) as noise:
+                        result = visit(raw,options,r,app,db,retired,header,guard)
+                    require(not noise.getvalue())
+                    reply = r.search_json(result)
+                    reply.encode("utf-8")
+                except (AttributeError,IndexError,RecursionError,OverflowError) as exc:
+                    raise ValueError("invalid visit") from exc
+                guard()
+                print(reply,flush=True)
+                return result.get("status_code",0)
             print(r.search_json(dict(**header,ready=True,network_authorized=False)),flush=True)
             while True:
                 raw = sys.stdin.buffer.readline(65537)

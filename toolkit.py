@@ -338,7 +338,7 @@ def doctor(args):
                                          brief="--brief",session="--session",selectors=["lines","artifacts","case","frame","visual"],
                                          cache_options=["--save-cache","--reuse-cache"],visual_scan="--visual-scan")
         report["log_migration"] = ["research","migrate-log","--revision","REV","--author","LOCAL","--json"]
-        report["lookup"] = dict(terms="batch",follow="jsonl",session="lookup --session",typed=["claim","person","file","event"])
+        report["lookup"] = dict(terms="batch",follow="jsonl",session="lookup --session",visit="lookup --session --visit --registered",typed=["claim","person","file","event"])
         report["search_coverage_brief"] = True
         report["dispatch"] = 1
         report["catalog"] = 1

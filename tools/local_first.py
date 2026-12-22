@@ -266,7 +266,7 @@ def run(a,r,app,*,pin_selection=None):
             return verified_claims(a,r,app,db,retired,pin_selection)
 
 
-def verified_claims(a,r,app,db,retired,pin_selection=None,*,project=None,finish=None):
+def verified_claims(a,r,app,db,retired,pin_selection=None,*,project=None,finish=None,fingerprints=None):
     """Caller owns the evidence lock, snapshot and live document verification."""
     current = {key:digest for key,digest in db.execute(
         "select v.path,v.digest from versions v join current c using(id) where v.kind='markdown'")
@@ -309,6 +309,8 @@ def verified_claims(a,r,app,db,retired,pin_selection=None,*,project=None,finish=
             finish(results)
         if inventory_snapshot(r,app,pins)!=catalog:
             raise ValueError("inventory changed during batch")
+        if fingerprints is not None:
+            fingerprints.append(r.sha(json.dumps(catalog,sort_keys=True).encode()))
         app.recheck()
         return results
     result = report(a,r,app,db,hashes,index=index)

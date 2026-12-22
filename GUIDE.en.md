@@ -2,6 +2,20 @@
 
 [Overview and results](README.md) · [Agent setup](AGENT-SETUP.md) · [Русский](GUIDE.md)
 
+## One local visit
+
+After project checks, use one call for a log review, citation and file recheck. Supply a reviewed catalog and a JSON question on stdin. Allow registered files only within the approved scope. Keep stdout private.
+
+```sh
+python3 -IB -X utf8 toolkit.py --workspace "$CASE" lookup --session --visit --registered --catalog "$CAT" "$SHA" < question.json
+```
+
+`{"person":"P1","tree":"tree.ged","tree_sha256":"…","xref":"I1","event":"BIRT","claims":{"offset":0,"limit":10}}`
+
+Replace the digest with the exact tree SHA-256. For claims alone omit the four tree fields and catalog. Use an array of up to 100 claim IDs or a CSV range. With an event the range defaults to the first ten rows. Person, event and claims are independent. Add a complete `check_search` plan to check prior coverage. Stop on errors, human review (2), repeat (10) or possible overlap and restrictions (11). Use `research prepare` before research.
+
+One private JSON report includes log IDs, unassigned count, an unambiguous direct title/page if available, support, opposition and primary SHA-256 matches. `repeat_verified` covers listed primary files only. Inspect `gaps`, component counts and person and citation warnings. Follow document offsets through the mixed session. A matching file cannot prove identity or complete coverage.
+
 ## A mixed review in one session
 
 After project checks, run `lookup --session --schema` for the request template. Start `lookup --session --catalog CAT SHA`, wait for `ready=true`, then send one JSON line at a time. Only use `registered:true` when authorized to check registered files outside the ordinary inventory.

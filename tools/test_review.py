@@ -45,6 +45,10 @@ class Review(unittest.TestCase):
         out = self.cli("lookup","--session",data=json.dumps(dict(check_search=plan))+chr(10))
         _,actual = map(json.loads,out.splitlines())
         self.assertEqual(actual,dict(expected,status_code=10))
+        visit = json.loads(self.cli("lookup","--session","--visit","--registered",rc=10,
+                           data=json.dumps(dict(claims=["C1"],person="P1",check_search=plan))))
+        self.assertEqual(visit["check_search"],actual)
+        self.assertEqual(visit["status_code"],10)
 
     def test_numeric_gaps_and_brief(self):
         plan = dict(people=["P1"],resource="demo",locator="Volume 1",period="1900",

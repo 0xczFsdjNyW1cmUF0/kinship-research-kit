@@ -20,6 +20,61 @@ class Fact(unittest.TestCase):
         if not rc:
             return json.loads(raw)
 
+    def test_visit_citation_scope(self):
+        import runpy
+        from pathlib import Path
+        direct = runpy.run_path(str(Path(__file__).with_name("lookup_session.py")))["direct_citation"]
+        def cite(fields,entry):
+            return direct([(0,"I1","INDI","",0)]+fields,entry,"I1","BIRT")
+        fields = [(1,None,"BIRT","",1),(2,None,"SOUR","@S@",2),(3,None,"PAGE","25",3),
+                  (0,"S","SOUR","",4),(1,None,"TITL","Book",5)]
+        event = dict(owner="I1",role="INDI",line=1,gedcom_source_ids=["S"],fields=[[3,3,"PAGE","25"],[5,1,"TITL","Book"]])
+        self.assertEqual(cite(fields,event),("Book","25"))
+        self.assertIsNone(cite(fields,dict(event,owner="I2")))
+        family = dict(event,owner="F1",role="FAMS")
+        for pointer,expected in (("@F2@",None),("@F1@",("Book","25"))):
+            tree = [(0,"I1","INDI","",0),(1,None,"FAMS",pointer,7),(0,"F1","FAM","",8)]
+            self.assertEqual(direct(tree+fields,family,"I1","BIRT"),expected)
+        self.assertIsNone(cite([(1,None,"DEAT","",1)]+fields[1:],event))
+        self.assertIsNone(cite(fields,dict(event,fields=event["fields"][:1])))
+        self.assertIsNone(cite(fields,dict(event,fields=event["fields"][1:])))
+        self.assertIsNone(cite(fields[:2]+[(2,None,"SOUR","@S@",6)]+fields[2:],event))
+        self.assertIsNone(cite(fields[:2]+[(2,None,"NOTE","",6)]+fields[2:],event))
+
+    def test_visit_inventory_drift(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        import runpy
+        import contextlib
+        visit = runpy.run_path(str(Path(__file__).with_name("lookup_session.py")))["visit"]
+        def collect(*args,fingerprints):
+            fingerprints.append(len(fingerprints))
+            return dict(claims=[dict(id="C1")],order=[0])
+        visit.__globals__["batch"] = collect
+        r = SimpleNamespace(ROOT=self.work,unique_object=dict,
+                            _sqlite_guard={"directory_lock":lambda *args:contextlib.nullcontext()})
+        with self.assertRaises(ValueError):
+            visit(b'{"claims":["C1"]}',SimpleNamespace(catalog=None),r,None,None,None,{},lambda:None)
+
+    def test_visit(self):
+        q = dict(tree="tree.ged",tree_sha256=test_identity.digest(self.tree),person="P1",
+                 xref="I1",event="BIRT",claims=["C1"])
+        args = ("lookup","--session","--visit","--registered","--catalog",*self.args)
+        out = json.loads(self.cli(*args,data=json.dumps(q),profile=True))
+        self.assertEqual((out["title"],out["page"]),("Book 1","Book 1 page 25"))
+        self.assertTrue(out["rechecked"])
+        self.assertFalse(out["coverage_complete"])
+        self.assertFalse(out["authorized"])
+        self.assertEqual(out["claims"][0]["id"],"C1")
+        for change in (dict(tree="../tree.ged"),dict(tree_sha256="0"*64),dict(command="edit")):
+            failed = json.loads(self.cli(*args,data=json.dumps(dict(q,**change)),rc=1))
+            self.assertNotIn("claims",failed)
+        simple = ("lookup","--session","--visit")
+        self.cli(*simple,data=json.dumps(dict(claims=["C1"])),rc=1)
+        result = json.loads(self.cli(*simple,"--registered",data=json.dumps(dict(claims=["C1"]))))
+        self.assertNotIn("citation",result)
+        self.assertEqual(result["claims"],out["claims"])
+
     def test_session_pages(self):
         import runpy
         from pathlib import Path
