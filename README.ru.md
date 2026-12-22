@@ -82,6 +82,7 @@
 |---|---|---|
 | Проверить два написания сразу | `lookup Иванов Иваков --locators` | `"locators_only":true` |
 | Уточнять запрос по ходу поиска | `lookup --follow`, затем `{"term":"Иванов"}` | `"scope":"verified memory snapshot"` |
+| Проверить персону и её журнал в одном сеансе | `lookup --session`, затем `{"person":"P1"}` и `{"person":"P1","logs":true}` отдельными строками | `"scope":"verified memory snapshot"` |
 | Сверить файлы утверждения | `lookup --claim C1 --registered` | `"primary_verified":1` |
 | Открыть ссылку на событие | `fact CAT HASH I1 BIRT --json` | `"verified_fact":false` |
 | Узнать, что уже просмотрено | `store check-search --brief --json < plan.json` | `"gaps":[[21,25]]` |

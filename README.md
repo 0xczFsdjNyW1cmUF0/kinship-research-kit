@@ -82,6 +82,7 @@ Ask your agent to follow [setup](AGENT-SETUP.md), run `project open --json` and 
 |---|---|---|
 | Check two spellings together | `lookup Ivanov Ivakov --locators` | `"locators_only":true` |
 | Let one answer guide the next | `lookup --follow` and send `{"term":"Ivanov"}` | `"scope":"verified memory snapshot"` |
+| Ask about a person and their log in one session | `lookup --session`, then `{"person":"P1"}` and `{"person":"P1","logs":true}` on separate lines | `"scope":"verified memory snapshot"` |
 | Check one claim’s files | `lookup --claim C1 --registered` | `"primary_verified":1` |
 | Open an event citation | `fact CAT HASH I1 BIRT --json` | `"verified_fact":false` |
 | Check for earlier work | `store check-search --brief --json < plan.json` | `"gaps":[[21,25]]` |

@@ -39,6 +39,32 @@ class Duplicates(unittest.TestCase):
         if not rc:
             return json.loads(out)
 
+    def test_session_duplicate_pin(self):
+        args = ("lookup","--session","--catalog",self.catalog,self.pin,"--file",self.download,self.digest)
+        line = json.dumps(dict(file=True))+chr(10)
+        import subprocess
+        import sys
+        import test_case
+        expected = self.query("--brief")
+        cmd = [sys.executable,"-IB","-X","utf8",test_case.CODE/"toolkit.py","--workspace",self.work,*args]
+        with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as proc:
+            try:
+                ready = json.loads(proc.stdout.readline())
+                proc.stdin.write(line.encode())
+                proc.stdin.flush()
+                result = json.loads(proc.stdout.readline())
+                self.assertEqual(result.pop("revision"),ready["revision"])
+                self.assertIsNone(result.pop("next_offset"))
+                self.assertEqual(result,expected)
+                self.download.write_bytes(self.raw+b"x")
+                out,err = proc.communicate(line.encode())
+                self.assertEqual(proc.returncode,1)
+                self.assertFalse(json.loads(out)["ready"])
+                self.assertNotIn(b"Traceback",err)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
     def test_branches_and_pages(self):
         report = self.query()
         summary = json.loads(self.cli("lookup","--catalog",self.catalog,self.pin,

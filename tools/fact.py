@@ -212,7 +212,7 @@ def run(a,r,app):
             return locked(a,r,app,db)
 
 
-def locked(a,r,app,db):
+def locked(a,r,app,db,*,snapshot_retired=None):
     gate,index = app.load("dispatch",r.ROOT),app.load("local_index",r.ROOT)
     api = app.load("identity",r.ROOT)
     catalog = app.load("catalog",r.ROOT)
@@ -237,8 +237,12 @@ def locked(a,r,app,db):
     if r.sha(tree)!=tree_digest:
         raise ValueError("changed tree")
     direct = direct_files(tree,r,app)
-    with redirect_stdout(io.StringIO()):
-        _,retired = r.verify_snapshot(db,True)
+    if snapshot_retired is None:
+        with redirect_stdout(io.StringIO()):
+            _,retired = r.verify_snapshot(db,True)
+    else:
+        retired = snapshot_retired
+        r.verify_documents(db,retired,True)
     revision = r.revision(db)
     people = []
     for row in rows:

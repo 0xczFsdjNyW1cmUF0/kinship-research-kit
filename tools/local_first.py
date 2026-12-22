@@ -263,56 +263,61 @@ def run(a,r,app,*,pin_selection=None):
             db.execute("begin")
             with redirect_stdout(io.StringIO()):
                 _,retired = r.verify_snapshot(db,True)
-            current = {key:digest for key,digest in db.execute(
-                "select v.path,v.digest from versions v join current c using(id) where v.kind='markdown'")
-                if key not in retired and key not in r.REGISTERS}
-            registered = getattr(a,"registered",False)
-            snapshot = None
-            pins = None
-            if registered:
-                evidence = app.load("evidence",r.ROOT)
-                snapshot = evidence.Snapshot(db,r.revision(db),r.case_format,r.boundary)
-                ids = set()
-                for claim_id in getattr(a,"claims",None) or [a.claim]:
-                    claim = snapshot.claim(claim_id,brief=True)
-                    if claim["state"]!="present":
-                        raise ValueError("unknown claim")
-                    ids.update(claim["support"]+claim["against"])
-                pins = [(item["line"],item["fields"]) for aid in sorted(ids)
-                        for item in (snapshot.rows["artifacts"][aid],)]
-                if pin_selection is not None:
-                    pin_selection.extend(pins)
-            catalog = inventory_snapshot(r,app,pins)
-            inventory = catalog["documents"]
-            hashes = {}
-            for key,digest in inventory.items():
-                if key in current and current[key]!=digest:
-                    raise ValueError("inventory and verified store disagree")
-                if key not in retired and key not in r.REGISTERS:
-                    hashes[key] = digest
-            pinned = ({k:h for k,h in catalog["registered"].items() if k not in retired}
-                      if registered else None)
-            index = claim_index(r,app,db,hashes,snapshot=snapshot,pinned=pinned)
-            if getattr(a,"claims",None):
-                results = []
-                for key in a.claims:
-                    item = report(argparse.Namespace(claim=key,limit=a.limit,offset=0,registered=registered),
-                                  r,app,db,hashes,index=index)
-                    item.update(redacted=catalog["redacted"],foreign_cases=catalog["foreign_cases"])
-                    results.append(brief(item))
-                if inventory_snapshot(r,app,pins)!=catalog:
-                    raise ValueError("inventory changed during batch")
-                app.recheck()
-                return results
-            result = report(a,r,app,db,hashes,index=index)
-            if registered and inventory_snapshot(r,app,pins)!=catalog:
-                raise ValueError("registered inventory changed")
-            if getattr(a,"bind_inventory",False):
-                result["inventory_sha256"] = r.sha(json.dumps(catalog,sort_keys=True).encode())
-            result["redacted"] = catalog["redacted"]
-            result["foreign_cases"] = catalog["foreign_cases"]
-            app.recheck()
-            return result
+            return verified_claims(a,r,app,db,retired,pin_selection)
+
+
+def verified_claims(a,r,app,db,retired,pin_selection=None):
+    """Caller owns the evidence lock, snapshot and live document verification."""
+    current = {key:digest for key,digest in db.execute(
+        "select v.path,v.digest from versions v join current c using(id) where v.kind='markdown'")
+        if key not in retired and key not in r.REGISTERS}
+    registered = getattr(a,"registered",False)
+    snapshot = None
+    pins = None
+    if registered:
+        evidence = app.load("evidence",r.ROOT)
+        snapshot = evidence.Snapshot(db,r.revision(db),r.case_format,r.boundary)
+        ids = set()
+        for claim_id in getattr(a,"claims",None) or [a.claim]:
+            claim = snapshot.claim(claim_id,brief=True)
+            if claim["state"]!="present":
+                raise ValueError("unknown claim")
+            ids.update(claim["support"]+claim["against"])
+        pins = [(item["line"],item["fields"]) for aid in sorted(ids)
+                for item in (snapshot.rows["artifacts"][aid],)]
+        if pin_selection is not None:
+            pin_selection.extend(pins)
+    catalog = inventory_snapshot(r,app,pins)
+    inventory = catalog["documents"]
+    hashes = {}
+    for key,digest in inventory.items():
+        if key in current and current[key]!=digest:
+            raise ValueError("inventory and verified store disagree")
+        if key not in retired and key not in r.REGISTERS:
+            hashes[key] = digest
+    pinned = ({k:h for k,h in catalog["registered"].items() if k not in retired}
+              if registered else None)
+    index = claim_index(r,app,db,hashes,snapshot=snapshot,pinned=pinned)
+    if getattr(a,"claims",None):
+        results = []
+        for key in a.claims:
+            item = report(argparse.Namespace(claim=key,limit=a.limit,offset=0,registered=registered),
+                          r,app,db,hashes,index=index)
+            item.update(redacted=catalog["redacted"],foreign_cases=catalog["foreign_cases"])
+            results.append(brief(item))
+        if inventory_snapshot(r,app,pins)!=catalog:
+            raise ValueError("inventory changed during batch")
+        app.recheck()
+        return results
+    result = report(a,r,app,db,hashes,index=index)
+    if registered and inventory_snapshot(r,app,pins)!=catalog:
+        raise ValueError("registered inventory changed")
+    if getattr(a,"bind_inventory",False):
+        result["inventory_sha256"] = r.sha(json.dumps(catalog,sort_keys=True).encode())
+    result["redacted"] = catalog["redacted"]
+    result["foreign_cases"] = catalog["foreign_cases"]
+    app.recheck()
+    return result
 
 
 def brief(result):

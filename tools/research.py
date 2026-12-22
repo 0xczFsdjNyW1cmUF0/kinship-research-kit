@@ -1021,6 +1021,11 @@ def projection(db,a):
     db.execute("begin")
     with contextlib.redirect_stdout(io.StringIO()):
         verify_snapshot(db,False)
+    return project_verified(db,a)
+
+
+def project_verified(db,a,*,search_plan=None):
+    """Read from an already verified transaction without changing its lifetime."""
     rev = revision(db)
     code = 0
     evidence_mode = a.cmd in ("claim","impact")
@@ -1039,7 +1044,7 @@ def projection(db,a):
         reg = review["registers"](db,boundary,REGISTERS)
     if a.cmd == "check-search":
         try:
-            plan = json.load(sys.stdin,object_pairs_hook=unique_object)
+            plan = search_plan if search_plan is not None else json.load(sys.stdin,object_pairs_hook=unique_object)
             ids,result = review["check"](db,plan,events,UNSAFE_CARD,reg)
             events["bind_log_candidates"](db,reg,result,review,plan["resource"])
         except (ValueError,RecursionError):

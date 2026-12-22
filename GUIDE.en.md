@@ -189,6 +189,21 @@ Check `doctor.lookup` first. Use the same verified installation and workspace th
 | `lookup --catalog CAT SHA --event I1 BIRT --event I1 DEAT` | Counts, conflicts and next steps per event. Use `fact CAT SHA I1 BIRT --json` for the citations. |
 | `lookup --catalog CAT SHA --file FILE FILE_SHA` | Duplicate counts checked against local bytes. Review paths with `duplicates CAT SHA FILE FILE_SHA --json`. |
 
+For a mixed visit, check `doctor.lookup.session` and start `lookup --session` after opening the project. Append `--catalog CAT SHA` for events and add `--file FILE FILE_SHA` to check a particular download. Supply reviewed absolute paths and digests at startup only. Wait for one JSON line with `ready=true`. Send one request per line, up to 65,536 bytes including the newline. Read one answer before proceeding. Close stdin to finish.
+
+```jsonl
+{"person":"P1"}
+{"person":"P1","logs":true}
+{"event":["I1","BIRT"],"detail":true}
+{"claim":"C1","registered":true}
+{"term":"Ivanov","locators":true}
+{"file":true}
+```
+
+Person IDs must match exactly. Use `detail:true` for the usual person brief or for event and claim details. The logs view includes only linked CSV entries and gaps. It omits card history. Use the complete proposed search object under `check_search` for the brief repeat check. Treat a nonzero `status_code` like the corresponding single command exit code. Stop for human reading when requested. A file check gives counts only. Follow event and claim pages with `detail:true` and `offset` from `next_offset`. Text search and line reads use the same JSON as `lookup --follow`.
+
+The session shares a verified in-memory revision. Stored person and repeat answers remain historical. Live evidence checks run for the requests that need them. On an error, a missing answer or a changed revision, discard the pending question and reopen the project. Always use `research prepare` for an actual research decision. The session cannot issue a write receipt or grant access.
+
 For line locations only, run `lookup Ivanov Ivakov --locators` or send `{"term":"Ivanov","also":["Ivakov"],"locators":true}` to `lookup --follow`. The long form is `store search Ivanov --also Ivakov --brief --json --locators`. A `locators_only=true` reply omits text. Use `read` to open selected lines and follow incomplete pages as you would for excerpts.
 
 `local-first --claim C1 --registered --json` checks explicit path and SHA-256 pairs inside the selected case, including files outside the ordinary catalog. Kit ignores paths embedded in free text. Inspect `primary_verified`, `primary_changed`, `primary_unavailable` and `complete_sets`. A byte match still requires a review of conflicting references, shared digests and human reading holds. Keep `--registered` on all pages of `research prepare` and on `research record` when you choose this mode. If materials change, review them again and get a new receipt.

@@ -432,6 +432,40 @@ class Drift(unittest.TestCase):
             self.assertNotIn(chr(127),raw)
             self.assertEqual(json.loads(raw)["rows"][0]["text"],value)
 
+    def test_session_change_invalidates_mixed_requests(self):
+        for change in ("profile","policy","revision","archive"):
+            with self.subTest(change=change):
+                cmd = [sys.executable,"-IB","-X","utf8",CODE/"toolkit.py",
+                       "--profile",self.profile,"lookup","--session"]
+                with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE) as proc:
+                    try:
+                        self.assertTrue(json.loads(proc.stdout.readline())["ready"])
+                        if change=="revision":
+                            (self.work/"new.md").write_bytes(b"changed")
+                            self.cli(*self.manifest(self.report()))
+                        elif change=="archive":
+                            archive = self.work/".research-archive"/"markdown-initial.zip"
+                            raw = bytearray(archive.read_bytes())
+                            raw[10] ^= 1
+                            archive.write_bytes(raw)
+                        elif change=="profile":
+                            original = self.profile.read_bytes()
+                            self.profile.write_text("{}")
+                        else:
+                            (self.work/"AGENTS.md").write_bytes(b"updated policy")
+                        out,err = proc.communicate(b'{"person":"P1"}\n')
+                        self.assertNotIn(b"Traceback",err)
+                        self.assertEqual(proc.returncode,1)
+                        self.assertFalse(json.loads(out)["ready"])
+                        if change=="profile":
+                            self.profile.write_bytes(original)
+                        if change=="policy":
+                            (self.work/"AGENTS.md").unlink()
+                    finally:
+                        if proc.poll() is None:
+                            proc.kill()
+
     def test_verified_search_session(self):
         key="file.md"
         (self.work/key).write_bytes("Пётр\nПётр\nМария\n".encode())

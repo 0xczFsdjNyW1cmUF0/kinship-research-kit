@@ -38,6 +38,14 @@ class Review(unittest.TestCase):
         plan = {k:self.event[k] for k in ("people","resource","locator","query","variants","period","range")}
         return self.get("check-search",data=json.dumps(dict(plan,**kw)),rc=code)
 
+    def test_session_check_search(self):
+        self.write(self.card)
+        plan = {k:self.event[k] for k in ("people","resource","locator","query","variants","period","range")}
+        expected = self.get("check-search","--brief",data=json.dumps(plan),rc=10)
+        out = self.cli("lookup","--session",data=json.dumps(dict(check_search=plan))+chr(10))
+        _,actual = map(json.loads,out.splitlines())
+        self.assertEqual(actual,dict(expected,status_code=10))
+
     def test_numeric_gaps_and_brief(self):
         plan = dict(people=["P1"],resource="demo",locator="Volume 1",period="1900",
                     query="Пётр Иванов",variants=["Ivan"],range="1-50",resource_version="scan1",

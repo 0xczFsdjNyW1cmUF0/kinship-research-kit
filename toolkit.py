@@ -338,7 +338,7 @@ def doctor(args):
                                          brief="--brief",session="--session",selectors=["lines","artifacts","case","frame","visual"],
                                          cache_options=["--save-cache","--reuse-cache"],visual_scan="--visual-scan")
         report["log_migration"] = ["research","migrate-log","--revision","REV","--author","LOCAL","--json"]
-        report["lookup"] = dict(terms="batch",follow="jsonl",typed=["claim","person","file","event"])
+        report["lookup"] = dict(terms="batch",follow="jsonl",session="lookup --session",typed=["claim","person","file","event"])
         report["search_coverage_brief"] = True
         report["dispatch"] = 1
         report["catalog"] = 1
@@ -427,7 +427,10 @@ def main():
     parser.add_argument("args", nargs=argparse.REMAINDER)
     a = parser.parse_args()
     if a.command == "lookup":
-        a.command,a.args = lookup(a.args)
+        if a.args[:1]==["--session"]:
+            a.command,a.args = "lookup_session",a.args[1:]
+        else:
+            a.command,a.args = lookup(a.args)
     if a.command in ("doctor","versions"):
         if a.workspace or a.profile:
             parser.error(a.command+" does not use a workspace")
@@ -508,7 +511,7 @@ def main():
         return
     check_folder(root)
     archive_pin = None
-    if a.command == "store" and a.args[:1] in (["search"], ["search-session"]):
+    if a.command=="lookup_session" or (a.command == "store" and a.args[:1] in (["search"], ["search-session"])):
         baseline, archive_pin = verified_archive(r)
     else:
         baseline = manifest(r)
@@ -574,6 +577,10 @@ def main():
         elif manifest(r) != baseline:
             raise ValueError("baseline changed")
     app = SimpleNamespace(load=load,version=KIT_VERSION,RESEARCH_SKILL=RESEARCH_SKILL,recheck=recheck,checked_path=checked_path,check_folder=check_folder,write_new=write_new)
+    if a.command=="lookup_session":
+        app.KIT_VERSION = KIT_VERSION
+        app.MARK = MARK
+        return load("lookup_session",root).main(a.args,r,app)
     if a.command in ("skill-db","search-once"):
         return load(a.command.replace("-","_"),root).main(a.args,r,app,recheck)
     extensions = {"local-first":"local_first","scan-review":"scan_review","branch":"branch_plan","mcp":"local_mcp"}
@@ -601,7 +608,7 @@ if __name__ == "__main__":
             stream.reconfigure(encoding="utf-8")
     if boundary:
         boundary["protect_output"]()
-    private_summary = (("lookup" in sys.argv and any(arg.partition("=")[0] in ("--claim","--person","--file","--event") for arg in sys.argv))
+    private_summary = (("lookup" in sys.argv and any(arg.partition("=")[0] in ("--claim","--person","--file","--event","--session") for arg in sys.argv))
                        or ("--session" in sys.argv and "relink" in sys.argv)
                        or "--counts" in sys.argv
                        or ("--brief" in sys.argv and any(cmd in sys.argv for cmd in

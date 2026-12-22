@@ -20,6 +20,40 @@ class Fact(unittest.TestCase):
         if not rc:
             return json.loads(raw)
 
+    def test_mixed_session(self):
+        requests = [{"person":"P1","detail":True},{"event":["I1","BIRT"],"detail":True},{"claim":"C1","registered":True},
+                    {"term":"Demo"},{"person":"P1","logs":True}]
+        raw = self.cli("lookup","--session","--catalog",*self.args,
+                       data="".join(json.dumps(q)+"\n" for q in requests))
+        ready,person,event,claim,search,logs = map(json.loads,raw.splitlines())
+        self.assertTrue(ready["ready"])
+        self.assertEqual(person,json.loads(self.cli("store","person","P1","--json","--brief")))
+        self.assertEqual(event,self.fact())
+        expected = json.loads(self.cli("local-first","--claim","C1","--registered","--json","--brief"))
+        self.assertEqual(claim,expected)
+        self.assertEqual(search["revision"],ready["revision"])
+        self.assertEqual(logs["logs"],person["logs"])
+        self.assertTrue(logs["details_omitted"])
+
+    def test_session_private_person(self):
+        requests = [{"person":"P1"},{"person":"One","logs":True},{"person":"unknown","detail":True}]
+        out = self.cli("lookup","--session",data="".join(json.dumps(q)+chr(10) for q in requests))
+        _,counts,ambiguous,unknown = map(json.loads,out.splitlines())
+        self.assertEqual(counts,json.loads(self.cli("lookup","--person","P1")))
+        self.assertNotIn("One",out)
+        for missing in (ambiguous,unknown):
+            self.assertEqual(missing["status_code"],2)
+            self.assertFalse(missing["exact_id"])
+
+    def test_session_rejects_bad_requests(self):
+        for line in ('{"person":"P1","person":"P2"}','{"claim":"C1","apply":true}',
+                     '{"event":["I1","BIRT"]}', '{"person":"P1","term":null,"logs":true}'):
+            out = self.cli("lookup","--session",data=line+"\n",rc=1)
+            ready,failed = map(json.loads,out.splitlines())
+            self.assertTrue(ready["ready"])
+            self.assertFalse(failed["ready"])
+            self.assertNotIn("P1",out)
+
     def test_brief_batch(self):
         self.decide(self.identity("queue")["head"])
         full = [self.fact(event=event) for event in ("BIRT","DEAT")]

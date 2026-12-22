@@ -124,3 +124,10 @@ class LocalFirst(unittest.TestCase):
         result = self.lookup("--with-document")
         self.assertEqual(result["next_step"],"human_scan_review")
         self.assertEqual(result["scan_holds"][0]["status"],"pending")
+        lines = "".join(json.dumps(dict(claim=result["claim_id"],detail=d))+chr(10) for d in (True,False))
+        out = self.cli("lookup","--session",data=lines)
+        ready,full,brief = map(json.loads,out.splitlines())
+        self.assertTrue(ready["ready"])
+        for answer in (full,brief):
+            self.assertEqual(answer["next_step"],"human_scan_review")
+            self.assertEqual(answer["status_code"],2)
