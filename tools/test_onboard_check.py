@@ -21,6 +21,23 @@ class MigrationCheck(unittest.TestCase):
     def verify(self,ok=True,profile=False):
         return json.loads(self.cli(*self.args,root=self.src,ok=ok,profile=profile))
 
+    def test_migration_stamp(self):
+        import onboard_check
+        from types import SimpleNamespace
+        def scan(root,state):
+            state["files"].update(path.name for path in root.iterdir() if path.is_file())
+        source = SimpleNamespace(ROOT=self.src,boundary={"workspace":scan})
+        stamp = lambda: onboard_check.migration_stamp(source)
+        initial = stamp()
+        path = self.src/"late.txt"
+        path.write_bytes(b"first")
+        added = stamp()
+        self.assertNotEqual(initial,added)
+        replacement = self.src/"replacement.txt"
+        replacement.write_bytes(b"other")
+        replacement.replace(path)
+        self.assertNotEqual(added,stamp())
+
     def test_verified_and_changed(self):
         image = self.src/"page.jpg"
         image.write_bytes(b"synthetic")

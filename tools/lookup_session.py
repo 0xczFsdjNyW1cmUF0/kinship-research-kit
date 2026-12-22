@@ -337,7 +337,7 @@ def main(args,r,app,*,investigation=False):
         require(not any(a.split("=",1)[0] in ("--file","--visit") for a in args))
     if args==["--schema"]:
         print(r.search_json(dict(schema=1,example=EXAMPLE,repeat={"registered":True,"claims":["C1"]},
-              investigations=["relations","inventory","family"],
+              investigations=["relations","inventory","family","history"],
               visit=dict(flags=["--visit","--registered"],stdin="one JSON object or list of audits, then EOF",
                          optional=["person","claims","check_search"],event_group=["tree","tree_sha256","xref","event"]),
               fields=FIELDS,default_fields=["links"],max_claims=100,page_size="limit 1..100",

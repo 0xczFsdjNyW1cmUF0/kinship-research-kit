@@ -18,6 +18,7 @@ LAUNCHERS = frozenset(base + suffix for base in ("ledger", "krk")
 TOKEN = b"krk-agent-link"
 # Historical managed bodies shipped by this codebase. Never trust a self-hash alone.
 PRIOR_BODIES = {
+    "011e1b11731628b66cfa890e1a6318ef2d4eeed78e49037f30e4c9f94898e768",
     "0b8be14827c1dcd352549e6fee7fd387a149a032f2451f0dc42e6e21257aee6b",
     "c8e4fb6c445fb99c81c62c9d743ece69e86c8a3d4a1a1dd94043229af733b2f4",
     "cf86637d052300edb8d87b7215e201f7f811a1d5c3ef4df0bc0b428f9e0219df",
@@ -59,7 +60,7 @@ Stop integration on compatibility alerts. Report critical changes to the owner.
 Keep research data private. For a public incompatibility report follow the
 trusted Kit AGENT-SETUP.md procedure only with the user's publishing authority.
 Use local-first --with-document --json to find a claim with a local copy.
-For relationships, GEDCOM families or inventory, pass one JSON object or a
+For prior searches ({"scope":"history"}), relationships, GEDCOM families or inventory, pass one JSON object or a
 list of up to 100 to investigate on stdin. Use investigate --schema for the
 contract. Only add --registered with permission. Use the private CLI report
 directly. Never import Kit modules. Check order, omissions and review holds.

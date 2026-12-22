@@ -1,4 +1,5 @@
 """Reconcile one reviewed migration receipt without reopening it for writes."""
+from collections import Counter
 from contextlib import closing, redirect_stdout
 import io
 import json
@@ -121,6 +122,40 @@ def file_state(target,key,row):
         return "unavailable" if os.path.lexists(target.ROOT/key) else "missing"
 
 
+def exclusion_summary(rows):
+    """Routing hints only. Never open excluded files or infer safe disposal."""
+    counts = Counter()
+    for row in rows:
+        kind = row["reason"]
+        if kind == "unsupported":
+            path = Path(row["path"])
+            ext = path.suffix.casefold()
+            if re.fullmatch(r"\.bak(?:-\d+)?",ext):
+                kind = "backup"
+            elif ext in {".py",".h",".pyd",".js",".lib",".sh",".dll",".typed",".swift"}:
+                kind = "software"
+            elif ext in {".onnx",".bin",".hdr"}:
+                kind = "binary_or_model"
+            elif ext in {".sha256",".pem"} or path.name.upper().endswith("SHA256SUMS"):
+                kind = "checksum_or_certificate"
+            else:
+                kind = "unknown"
+        counts[kind] += 1
+    return dict(counts)
+
+
+def migration_stamp(r):
+    """Detect additions, replacements and late edits around the byte checks."""
+    scan = dict(files=set(),issues={},directories={})
+    r.boundary["workspace"](r.ROOT,scan)
+    def stamp(st):
+        return (st.st_dev,st.st_ino,st.st_mode,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+    # SQLite readers can update shared-memory locks. Compare the database and WAL.
+    locks = {".research-store/research.sqlite-shm",".local-index/catalog.sqlite-shm"}
+    files = {key:stamp((r.ROOT/key).lstat()) for key in scan["files"]-locks-scan["issues"].keys()}
+    return files,scan["issues"],{path:stamp(st) for path,st in scan["directories"].items()}
+
+
 def check(r,app,receipt_path,digest,destination):
     onboard = app.load("onboard",r.ROOT)
     external = app.load("materials",r.ROOT).external
@@ -142,6 +177,7 @@ def check(r,app,receipt_path,digest,destination):
         raise ValueError("invalid migration receipt") from None
     require(onboard.source_id(r)==receipt["source_id"],"wrong migration source")
     require(target.workspace_id()==receipt["destination_id"],"wrong migration destination")
+    initial = migration_stamp(r),migration_stamp(target)
     scope = receipt.get("isolation",{})
     options = SimpleNamespace(register_set=receipt.get("selected_set"),group=receipt.get("selected_group"),
                               tree=scope.get("requested_tree",receipt.get("selected_tree")),
@@ -296,9 +332,19 @@ def check(r,app,receipt_path,digest,destination):
         manual.add("review_source_changes")
     if destination_changes:
         manual.add("preserve_destination_changes")
+    require(initial == (migration_stamp(r),migration_stamp(target)),
+            "migration files changed during verification")
     require(target.workspace_id()==receipt["destination_id"] and onboard.source_id(r)==receipt["source_id"]
             and r.reviewed_input(path,digest,"migration receipt",limit=onboard.MAX_CATALOG)==raw,
             "migration inputs changed during verification")
+    # A verified transfer is narrower than a completed migration. Allow only
+    # documented coverage gaps, never integrity errors or unknown warnings.
+    gaps = {"review_exclusions","review_invalid_trees","review_extracted_candidates",
+            "review_metadata_only","review_unassigned_registers","review_unassigned_trees",
+            "unresolved_local_links"}
+    transfer_verified = bool(copied and matched==len(copied) and not source_changes
+                             and not destination_changes and manual <= gaps
+                             and all(row["reason"] in {"unsupported","invalid_tree"} for row in excluded))
     ready = not manual
     plan = [] if ready else ["preserve_both_folders_and_back_up_destination",
                              "review_exclusions_and_reconcile_newer_versions",
@@ -308,6 +354,7 @@ def check(r,app,receipt_path,digest,destination):
                 status="verified" if ready else "partial",ready=ready,
                 next_action="complete" if ready else plan[0],plan=plan,
                 progress=dict(copied=len(copied),matched=matched,excluded=len(excluded)),
+                transfer_verified=transfer_verified,exclusion_summary=exclusion_summary(excluded),
                 manual_review=sorted(manual),store=store,index=index,text_coverage=text_coverage,
                 text_summary=app.load("onboard_text",r.ROOT).text_summary(derived,changed_text),
                 source_changes=source_changes,destination_changes=destination_changes,

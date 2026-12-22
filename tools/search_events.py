@@ -155,13 +155,30 @@ def log_projection(card):
                 and searches[0].get("reviewed") is None)
 
 
-def log_state(card,row):
+LOG_COLUMNS = ("search_id timestamp target_person_ids research_goal query language_locale "
+               "source_or_domain filters result_status artifact_ids blocker captcha_attempts next_step").split()
+
+
+def log_state(card,row,db,headers):
     # Call only on a verified snapshot. History.validate has already reconstructed
     # every projection from the log version in effect when the card was recorded.
     if not log_projection(card) or card["id"]!=log_id(row):
         return "occupied_card_id"
     if card["summary"]!="Historical CSV row "+log_digest(row):
-        return "changed_log_row"
+        # Only accept the exact blank suffix produced by the standard exporter.
+        version = int(card["source"].split("#")[1].split(":")[0])
+        if version not in headers:
+            original = db.execute("select body from versions where id=? and path=?",
+                                  (version,LOG_PATH)).fetchone()
+            if not original:
+                return "changed_log_row"
+            headers[version] = next(csv.reader(io.StringIO(original[0].decode("utf-8-sig"),
+                                                          newline=""),strict=True),[])
+        before = headers[version]
+        added = [name for name in LOG_COLUMNS if name not in before]
+        if (not added or list(row)!=before+added or any(row[name]!="" for name in added)
+                or card["summary"]!="Historical CSV row "+log_digest({name:row[name] for name in before})):
+            return "changed_log_row"
     return "verified_log_row"
 
 
@@ -171,6 +188,7 @@ def bind_log_candidates(db, reg, result, review, resource):
     lines = {item["line"]:item for item in candidates if item["key"]==LOG_PATH}
     result["historical_warnings"] = []
     names = None
+    headers = {}
     for _,_,line,row in reg.get("log",[]):
         # Resource warnings do not depend on a lexical query or a person link.
         warning = log_warning(row,line)
@@ -186,7 +204,7 @@ def bind_log_candidates(db, reg, result, review, resource):
         current = db.execute("select v.id,v.body from versions v join current c using(id) "
                              "where v.path=?",(key,)).fetchone()
         if current:
-            state = log_state(json.loads(current[1]),row)
+            state = log_state(json.loads(current[1]),row,db,headers)
             if state=="verified_log_row":
                 lines[line]["historical_card"] = dict(key=key,version=current[0])
             elif state=="changed_log_row":

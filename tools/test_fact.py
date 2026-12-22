@@ -87,9 +87,32 @@ class Fact(unittest.TestCase):
         self.assertEqual(reports["F"]["missing"],[])
         self.assertEqual(reports["G"]["missing"],[14])
 
+    def test_history_conditions(self):
+        from pathlib import Path
+        import runpy
+        root = Path(__file__).parent
+        history = runpy.run_path(str(root/"investigate.py"))["history"]
+        ids = runpy.run_path(str(root/"evidence.py"))["ids"]
+        def row(reason=None,**extra):
+            scope = dict(period="1900",locator="1",variants=[],reviewed=None,
+                         coverage="unknown",repeat_reason=reason,range="1-5")
+            return dict(dict(query="name",source_or_domain="archive",target_person_ids="P1",
+                             artifact_ids="A1",result_status="unread",
+                             filters=json.dumps(scope,sort_keys=True,separators=(",",":"))),**extra)
+        rows = dict(S1=row(),S2=row("new review"),S3=row(range="20-40"),
+                    S4=row(target_person_ids=""),S5=row(period="1920",artifact_ids="A2"))
+        report = history(dict(log=rows,artifacts={"A1":{}}),ids)
+        self.assertEqual(report["repeat_candidates"],[["S1","S2"]])
+        self.assertEqual(report["statuses"],{"unread":5})
+        self.assertEqual(report["unassigned"],["S4"])
+        self.assertEqual(report["missing_refs"],{"S5":["A2"]})
+
     def test_investigate(self):
         def run(q,*flags,rc=0):
             return json.loads(self.cli("investigate",*flags,data=json.dumps(q),rc=rc,profile=True))
+        summary = run({"scope":"history"})
+        self.assertFalse(summary["coverage_complete"] or summary["authorized"])
+        self.assertEqual(summary["events"],sum(summary["statuses"].values()))
         rel = run({"scope":"relations"})
         visit = ("lookup","--session","--visit","--registered")
         self.assertEqual(rel,run({"scope":"relations"},"--catalog",*self.args))

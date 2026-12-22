@@ -16,7 +16,10 @@ After doctor and project open, use the verified Python and skill. No imports fro
 |---|---|
 | `{"tree":"tree.ged","tree_sha256":"…","family":"F1"}` | Members, reciprocal links, births, deaths, citations and gaps |
 | `{"scope":"relations"}` | Claims, opposition, shared support and declared groups |
+| `{"scope":"history"}` | Prior searches by person and status, blockers, artifact IDs and possible repeats under the same recorded conditions |
 | `{"scope":"inventory"}` | File checks, duplicates and log links. Requires authorized `--registered` |
+
+History covers the active search log. Resource counts use distinct nonempty field values. Unassigned rows are context. Review original queries, gaps and changed conditions before repeating. Use `inventory` to check files.
 
 For a list, map each input to `results[order[i]]`. One tree gives `cross.shared` (people in multiple families), `cross.sources` (sources shared by different people) and `cross.uncovered` (no birth or death event). Check omissions. Stop on errors or human review (2). Keep mandatory skill checks. Reuse only identical requests in this visit with unchanged, reverified inputs, revision and rules. Repeat file checks on return. Group counts guide review only.
 
@@ -58,6 +61,8 @@ After [environment checks](AGENT-SETUP.md), append these commands to `python3 -I
 3. In the destination run `project relink --json`. Names are hints. Add `--snapshot FILE SHA256 CASE` to open a verified SQLite snapshot read-only. Review CSV reconciliation before applying changes.
 4. Use `research prepare --json --claim C1` with the selected ID. Read each `--page N`. Require human review of uncertain scans. Pipe the search-once event into `research record --json --claim C1 --author writer --review HASH`. For multiple pages repeat `--seen PAGE_HASH` for each. Reconcile exported events with the skill log.
 5. Preview `project close --json`, then add `--revision N` for a backup and index refresh. Back up external materials separately. Add `--export NEW` for an export. Check closed and outstanding gaps. local_ready means local work is possible. It does not certify evidence.
+
+`project resume` reports `transfer_verified` for the selected copies only. Check `exclusion_summary` and the private receipt. Categories are filename hints. Keep both folders while `ready` is false. Excluded files and research coverage remain unverified.
 
 ## Checks before migration
 

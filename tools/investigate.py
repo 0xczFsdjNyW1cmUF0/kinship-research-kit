@@ -8,6 +8,7 @@ import re
 # These checks are scoped to one request with unchanged inputs. Methodological
 # review, permissions and source reading remain with the operator and skill.
 COVERED = {
+    "history": ("search_log","artifact_references","same_recorded_conditions"),
     "relations": ("claim_links","opposition","declared_groups","shared_support"),
     "family": ("tree_digest","reciprocal_links","birth_death_citations"),
     "inventory": ("primary_hashes","duplicate_digests","log_links","claim_backlinks"),
@@ -25,7 +26,7 @@ def route(q,registered):
         require(all(isinstance(x,str) and x.strip() for x in q.values()))
         require(re.fullmatch("[0-9a-f]{64}",q["tree_sha256"]))
         return "family"
-    require(set(q)=={"scope"} and q["scope"] in ("relations","inventory"))
+    require(set(q)=={"scope"} and q["scope"] in ("relations","inventory","history"))
     require(q["scope"]!="inventory" or registered)
     return q["scope"]
 
@@ -72,6 +73,59 @@ def relations(tables,ids,r):
                 automatic_proof=False,independence_verified=False,
                 unknown_group=sorted(ambiguous),redacted_status=redacted,
                 next="Review opposition and fewer than two declared groups first. Check common origins.")
+
+
+def conditions_key(row):
+    # Only decode the canonical event_scope representation produced by Kit.
+    raw = row.get("filters","")
+    required = {"period","locator","range","variants","reviewed","coverage","repeat_reason"}
+    try:
+        scope = json.loads(raw)
+        if (isinstance(scope,dict) and required <= scope.keys()
+                and scope.keys() <= required | {"filters","fonds","inventory","resource_version"}
+                and json.dumps(scope,ensure_ascii=False,sort_keys=True,separators=(",",":"))==raw):
+            for field in ("repeat_reason","reviewed","coverage"):
+                del scope[field]
+            raw = json.dumps(scope,sort_keys=True)
+    except (ValueError,RecursionError):
+        pass
+    return (raw, *(row.get(field,"") for field in (
+        "research_goal","query","language_locale","locator","period","resource_version",
+        "fonds","inventory","range","variants")))
+
+
+def history(tables,ids):
+    """Group recorded conditions without treating identical requests as proof of coverage."""
+    statuses, people, sources, same = defaultdict(list), defaultdict(list), set(), defaultdict(list)
+    unassigned, linked, missing, blockers = [], {}, {}, []
+    for key,row in tables["log"].items():
+        status = row.get("result_status","").strip().casefold()
+        statuses[status if status in {"found","partial","blocked","unread","negative","not_found"} else "other"].append(key)
+        targets = sorted(ids(row,"target_person_ids"))
+        if not targets:
+            unassigned.append(key)
+        for person in targets:
+            people[person].append(key)
+        if row.get("blocker","").strip():
+            blockers.append(key)
+        refs = ids(row,"artifact_ids")
+        if refs:
+            linked[key] = refs
+            absent = [aid for aid in refs if aid not in tables["artifacts"]]
+            if absent:
+                missing[key] = absent
+        source = row.get("source_or_domain","").strip()
+        if source:
+            sources.add(source)
+        if targets and source and row.get("query","").strip():
+            same[tuple(targets),source,conditions_key(row)].append(key)
+    return dict(events=len(tables["log"]),resources=len(sources),
+                statuses={k:len(v) for k,v in statuses.items()},by_status=dict(statuses),
+                people=dict(people),unassigned=unassigned,with_blocker=blockers,
+                artifact_refs=linked,missing_refs=missing,
+                repeat_candidates=[group for group in same.values() if len(group)>1],
+                next="Review original rows, blockers, local files and changed scope before research prepare. "
+                     "Unassigned events are context only. No page coverage inferred.")
 
 
 def inventory(tables,ids,catalog,lookup):
@@ -311,6 +365,8 @@ def investigate(raw,options,r,app,db,retired,header,guard):
         for name,q in specs:
             if name=="relations":
                 report = relations(tables,api.ids,r)
+            elif name=="history":
+                report = history(tables,api.ids)
             elif name=="inventory":
                 report = inventory(tables,api.ids,catalog,lookup)
             else:

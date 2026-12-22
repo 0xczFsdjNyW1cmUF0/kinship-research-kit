@@ -226,6 +226,31 @@ class SearchOnce(unittest.TestCase):
         self.assertNotIn("historical_card",item)
         self.assertEqual(item["historical_card_conflict"],"occupied_card_id")
 
+    def test_blank_export_columns(self):
+        def preview(*extra,rc=0):
+            return json.loads(self.cli("research","migrate-log","--json","--author","writer",
+                                        "--revision",str(self.report()["revision"]),*extra,rc=rc))
+        plan = preview()
+        self.assertEqual(preview("--apply",plan["plan_sha256"])["added"],1)
+        with self.path.open(encoding="utf-8-sig",newline="") as stream:
+            reader = csv.DictReader(stream)
+            rows = list(reader)
+            columns = list(reader.fieldnames)
+        import search_events
+        extra = [key for key in search_events.LOG_COLUMNS if key not in columns]
+        self.assertTrue(extra)
+        for value in ("","changed"):
+            rows[0][extra[-1]] = value
+            with self.path.open("w",encoding="utf-8",newline="") as stream:
+                writer = csv.DictWriter(stream,fieldnames=columns+extra)
+                writer.writeheader()
+                writer.writerows(rows)
+            self.cli(*self.manifest(self.report()))
+            if value:
+                self.assertEqual(preview(rc=2)["conflicts"],1)
+            else:
+                self.assertEqual(preview()["existing"],1)
+
     def test_log_changed_csv_preserves_original_projection(self):
         def preview(*extra,rc=0):
             return json.loads(self.cli("research","migrate-log","--json","--author","writer",

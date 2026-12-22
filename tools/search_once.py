@@ -13,8 +13,6 @@ import tempfile
 
 LOG = "search-log.csv"
 PREFIX = "krk-search-receipt-"
-FIELDS = ("search_id timestamp target_person_ids research_goal query language_locale "
-          "source_or_domain filters result_status artifact_ids blocker captcha_attempts next_step").split()
 
 
 def require(ok, code="invalid_search_receipt"):
@@ -92,7 +90,7 @@ def project(db,r,files,*,new=None,prior=None):
     if not pending:
         return data,0,matched
     headers = r.case_format["headers"](data)
-    columns = headers+[k for k in FIELDS if k not in headers]
+    columns = headers+[k for k in r.events["LOG_COLUMNS"] if k not in headers]
     stream = io.StringIO(newline="")
     writer = csv.DictWriter(stream,fieldnames=columns)
     if columns!=headers:
@@ -218,6 +216,7 @@ def log_batch(db, r, a):
                 manual.add((event["resource"],event["query"],tuple(sorted(event["people"]))))
     pending,details = [],[]
     totals = dict(existing=0,unassigned=0,conflicts=0,skipped=0)
+    headers = {}
     for line,row in r.boundary["register_records"]("log",files[LOG]):
         card = r.events["log_card"](row,line,version,r.UNSAFE_CARD)
         identifier = row["search_id"].strip()
@@ -228,7 +227,7 @@ def log_batch(db, r, a):
         totals["unassigned"] += not people
         if head:
             prior = json.loads(db.execute("select body from versions where id=?",(head[0],)).fetchone()[0])
-            reason = r.events["log_state"](prior,row)
+            reason = r.events["log_state"](prior,row,db,headers)
             state = "existing" if reason=="verified_log_row" else "conflicts"
         elif identifier in events:
             matches = events[identifier]
