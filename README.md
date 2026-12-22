@@ -38,6 +38,8 @@ Two ways to save time and context on 100 known IDs, with the same 947 matches.
 
 ## Results on real data
 
+**Budget for the first visit.** In a blind trial with skill 1.80.0, an agent using Kit took 14 min 31 s and 62,833 tokens excluding cached input. The agent using the skill alone took 4 min 07 s and 38,227 tokens. The Kit run also migrated and checked the case. The savings below apply to specific lookups once the case is ready.
+
 We compared skill 1.81.0 on its own with the same questions using Kit on a private copy. These are **response tokens** and elapsed command times on one Intel Mac. They exclude model reasoning, setup and indexing.
 
 | Question | Skill alone | With Kit | What matched |

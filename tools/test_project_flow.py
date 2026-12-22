@@ -153,6 +153,16 @@ class Flow(unittest.TestCase):
         result = self.project("open",ok=False)
         self.assertTrue(result["local_ready"])
         self.assertFalse(result["ready"])
+        self.assertEqual(result["links"]["registered_changed"],1)
+        self.assertEqual(result["links"]["conflict"],1)
+        self.assertEqual(result["next_action"],"review_changed_material_pins")
+        self.assertIn("repair_preview_argv",result)
+
+    def test_invalid_digest_without_local_pin(self):
+        test_relink.Relink.start(self,("","invalid"))
+        result = self.project("open",ok=False)
+        self.assertFalse(result["ready"])
+        self.assertEqual(result["links"]["invalid_digest"],1)
         self.assertEqual(result["next_action"],"review_link_conflicts")
 
     def test_open_close(self):

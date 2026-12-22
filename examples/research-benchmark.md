@@ -42,7 +42,7 @@ In one paired run on the same revision, a first `--save-cache` pass took 89.81 s
 
 ### First-use overhead
 
-Two independent agents received the same research questions on equivalent private copies with skill 1.80.0. The skill-only run took 247 seconds and 38,227 tokens after excluding cached input. The first Kit run took 862 seconds and 78,090 tokens on the same basis. It also performed setup, migration, history import and extra checks. That agent transferred 1,831 files and missed the working tree. After Kit required an explicit scope decision, a fresh agent selected the tree and all 1,874 files. The runs cover different amounts of work. They cannot establish a saving on an entire investigation or a billing estimate.
+Two independent agents received the same research questions on equivalent private copies with skill 1.80.0. The skill-only run took 247 seconds and 38,227 tokens after excluding cached input. The first Kit run took 862 seconds and 78,090 tokens on the same basis. It also performed setup, migration, history import and extra checks. That agent transferred 1,831 files and missed the working tree. After Kit required an explicit scope decision, a fresh agent selected the tree and all 1,874 files. This run took 871 seconds and 62,833 tokens on the same basis. The agents were told to use a verified package if present. They had no development history. Token totals include output and exclude cached input. The respective cached inputs were 670,220, 4,022,827 and 3,194,060 tokens. The runs cover different amounts of work. They cannot establish a saving on an entire investigation or a billing estimate.
 
 ## Reproducible release checks
 

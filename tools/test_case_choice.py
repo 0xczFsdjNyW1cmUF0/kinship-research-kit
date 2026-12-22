@@ -19,7 +19,8 @@ class Choice(unittest.TestCase):
         shutil.copytree(self.src, self.second)
 
     def choose(self):
-        scan, existing, groups = register_sync.discover(self.r, SimpleNamespace(MARK=".toolkit-v1"))
+        app = SimpleNamespace(**runpy.run_path(str(test_case.CODE / "toolkit.py")))
+        scan, existing, groups = register_sync.discover(self.r, app)
         self.assertFalse(existing)
         return case_choice.choose(self.r, groups, scan)
 

@@ -217,10 +217,10 @@ class Drift(unittest.TestCase):
         scan = {"files":set(),"issues":{},"directories":{}}
         store["boundary"]["workspace"](self.work,scan)
         read = store["read"]
-        def deny(key, exact=False):
+        def deny(key, exact=False, **options):
             if key=="new.md":
                 raise PermissionError
-            return read(key,exact)
+            return read(key,exact,**options)
         db = store["connect"](store["DB"])
         self.addCleanup(db.close)
         with patch.dict(store["drift"].__globals__,read=deny):

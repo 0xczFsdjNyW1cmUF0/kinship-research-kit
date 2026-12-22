@@ -244,6 +244,8 @@ class SearchOnce(unittest.TestCase):
         self.assertEqual(preview("--skip-line","2")["existing"],1)
 
     def test_log_manual_event_scope_needs_strict_match(self):
+        # Keep the existing CSV row so this tests a filter mismatch, not a deletion.
+        self.event["id"] = "S1"
         with self.path.open("w",encoding="utf-8",newline="") as stream:
             out = csv.writer(stream)
             out.writerow("search_id timestamp target_person_ids research_goal result_status artifact_ids source_or_domain query filters".split())
