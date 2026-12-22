@@ -14,7 +14,7 @@ After [environment checks](AGENT-SETUP.md), append these commands to `python3 -I
 
 ## Checks before migration
 
-When opening incoming root registers, check `tree_review` even if the transfer preview succeeds. A positive `outside_scope` counts eligible GEDCOM filenames behind another case boundary. Kit leaves their contents and identity unverified. If a reviewed working tree belongs to this project, preview the same destination again with `--group registers --registered --tree RELATIVE_PATH`. Inspect the new selection and digest before applying. You can proceed without a tree if that is the intended scope. Keep every original in either case.
+When opening incoming root registers, check `tree_review` even if the transfer preview succeeds. A positive `outside_scope` counts eligible GEDCOM filenames behind another case boundary. Kit leaves their contents and identity unverified. If a reviewed working tree belongs to this project, preview the same destination again with `--group registers --registered --tree RELATIVE_PATH`. Inspect the new selection and digest before applying. At `review_tree_before_transfer`, Kit withholds the apply command. For an intentional partial transfer, repeat the preview with `--defer-excluded-tree` and keep that option when applying the new digest. Keep every original in either case.
 
 Read `skill_contract` in `doctor --self-test`. Kit uses 1.81.0 as the reference for unfamiliar versions. A verified 1.80.0 installation needs no upgrade. When `update_required=true`, obtain consent, check a separate installation with `project compat --candidate PATH --json`, run required skill migrations on a case copy, verify registers and rebuild SQLite. Select it with `KRK_SKILL_ROOT` and recheck. If a newer release is incompatible, keep using the skill alone or consider a separate temporary 1.81.0 installation with explicit consent, a backup and a lossless round trip. `project compat --json --issue-out FILE` prepares a private draft. Publication requires permission.
 
@@ -784,3 +784,24 @@ Prepare a private UTF-8 JSON request outside the workspace. Set `schema` to 1, u
 2. Keep the operation digest separately. Kit saves the before and after CSV and review in a private journal before a single versioned batch. This backup covers the affected register only. If interrupted use `project repair --resume OPERATION_SHA256 --json`.
 3. Preview `project repair --rollback OPERATION_SHA256 --json` and repeat with `--apply ROLLBACK_PLAN_SHA256`. A changed revision or failed protection blocks the affected operation. Review again after any conflict.
 4. Reopen, audit the case and rebuild the skill SQLite snapshot from the updated CSV. Keep the prior snapshot for rollback.
+
+## Bring an existing search log into cards-v2
+
+After `project open --json`, use the current revision and the reviewed author. Keep the prior backup. Use the same CLI prefix and workspace selector as for opening the project.
+
+```text
+research migrate-log --revision REV --author LOCAL --json
+research migrate-log --revision REV --author LOCAL --json --apply PLAN_SHA256
+```
+
+Preview the complete log first. For each old blocked or unread row choose `--history-only-line N` to preserve a historical warning after reviewing it, or `--skip-line N` to defer it. Preview again and keep the same line options when applying the new digest. These choices do not clear a current restriction. Inspect `historical_warnings` even for records without a query or person. A conflict with an existing card needs reconciliation or an explicit skip. The reviewed batch is transactional. Only Kit history changes. Each card refers to a particular CSV version and row. The original columns, including the recorded outcome, remain in that version. A missing person stays unassigned, coverage unknown. Never infer a reviewed range from an old row.
+
+Reopen the workspace. Repeat the preview at the new revision and check `existing`, `pending`, `conflicts` and `skipped`. Verify with `store verify --live` and `case audit --json`. Use the saved pre-import copy for an older client. During migration, `text_summary` groups incomplete extraction by format, reason and next action. Review skipped inputs locally. Only selected safe scalar fields from logs, YAML and JSONL are eligible. No configuration is loaded.
+
+## Reuse a verified analysis across visits
+
+Append `--save-cache NEW` to a standalone `project relink --recover --json`. Choose an absolute unused path in a private local folder outside the workspace, skill and software. Protect this file as research data. Keep `recovery.derived_cache.saved_sha256` separately. On the next visit use `--reuse-cache FILE SHA256` with that trusted digest. Optionally add `--save-cache NEXT` to retain the refreshed entries. Do not approve a digest supplied by a case. If the engine, installation or workspace changes, start fresh. The cache holds content-derived hints. Kit verifies inputs again, rebuilds decisions and checks human review requirements. Sessions use memory only.
+
+## Find image copies without selecting pairs
+
+On an isolated Mac use `project relink --recover --visual-scan --json` on the active case. It compares unique JPEG and PNG images, separates byte duplicates and proposes layout or crop matches. Use `--visual-focus SHA256` for one image. Check `focus_state`, `skipped`, `low_signal` and `omitted_crop_leads`. Each image contributes up to four crop suggestions. For a selected image, `skipped` means the input could not be decoded and `low_signal` indicates insufficient contrast. A window holds up to 768 unique inputs. Follow `visual_scan.next_offset` with `--visual-offset N` for the next comparison page, then `next_window` with `--visual-window N` from offset zero. Overlapping windows may repeat a pair. With `--session`, request `{"visual":0}` and follow `next_copy_offset` for exact copies. A missing decoder, weak signal or empty shortlist cannot establish absence. Inspect originals before any decision. No scan is merged or deleted.

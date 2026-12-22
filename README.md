@@ -25,11 +25,11 @@ Two ways to save time and context on 100 known IDs, with the same 947 matches.
 
 | Your task | What Kit adds |
 |---|---|
-| Start with years of unsorted files | Inventory the folder, group related materials and preview a transfer into a new workspace. Keep originals and a receipt for resuming after interruption. |
+| Start with years of unsorted files | Inventory the folder, group related materials and preview a transfer into a new workspace. See which texts were skipped and why. Keep originals and a receipt for recovery. |
 | Find a fact | Search names, places, dates and events. Follow a GEDCOM citation to a local copy. Keep family testimony, hypotheses and contradictory readings distinct. |
 | Repair a broken link | Verify individual files and multi-file references, search selected backups, compare archive and frame numbers. Preview a repair, then apply or undo the reviewed batch. |
-| Avoid repeating a search | Compare proposed work with prior results. Confirmed `cards-v2` events show reviewed ranges and gaps. Two agents can reserve ranges in one store and detect overlap. |
-| Review difficult scans | Reuse local print OCR. Compare suspected crops and compressed copies on macOS. A flagged reading needs human review before a negative result. |
+| Avoid repeating a search | Import a search log into history once, including rows without a person. Confirmed `cards-v2` events show reviewed ranges and gaps. Two agents can reserve ranges in one store and detect overlap. |
+| Review difficult scans | Reuse local print OCR. On macOS, find possible crops and resized copies across the case. Reuse a verified analysis across visits. A flagged reading needs human review before a negative result. |
 | Correct a mistake | Trace affected claims and review decisions. Compare versions, keep the history and restore a verified snapshot into a separate directory. |
 
 **With a GEDCOM**, Kit catalogs supporting documents and can combine multiple trees in a separate draft. Ambiguous people stay separate. **With loose files**, it extracts leads and can build a draft GEDCOM when the records contain enough structure. Check every proposed family link. With several cases, review the selected scope. With an empty folder, point the agent to local materials or a downloaded export.

@@ -42,6 +42,7 @@ def options(action,args,app):
         p.add_argument("--group")
         p.add_argument("--tree")
         p.add_argument("--registered",action="store_true")
+        p.add_argument("--defer-excluded-tree",action="store_true")
         p.add_argument("--snapshot-dir",type=app.checked_path)
         p.add_argument("--snapshot",nargs=3,metavar=("SQLITE","SHA256","CASE"))
         p.add_argument("--catalog",nargs=3,metavar=("OLD","SHA256","NEW"))
@@ -69,7 +70,7 @@ def options(action,args,app):
             p.add_argument("--author",required=True)
             p.add_argument("--review",required=True)
     opt = p.parse_args(args)
-    if action=="open" and ((opt.group or opt.tree or opt.registered) and not opt.into or
+    if action=="open" and ((opt.group or opt.tree or opt.registered or opt.defer_excluded_tree) and not opt.into or
             opt.into and (opt.snapshot or opt.snapshot_dir or opt.catalog)):
         p.error("use group/tree only with --into and snapshots only for an active case")
     return opt
@@ -289,6 +290,8 @@ def lifecycle(action,args,r,app,recheck):
         options_in = ["--json"]+(["--brief"] if a.brief else [])
         if a.registered:
             options_in.append("--registered")
+        if a.defer_excluded_tree:
+            options_in.append("--defer-excluded-tree")
         for name in ("into","apply","group","tree"):
             value = getattr(a,name)
             if value is not None:

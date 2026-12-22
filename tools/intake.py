@@ -365,7 +365,11 @@ def main(args,r,app,recheck,policy_sha256=None):
     parser.add_argument("--group")
     parser.add_argument("--tree")
     parser.add_argument("--registered",action="store_true")
+    parser.add_argument("--defer-excluded-tree",action="store_true",
+                        help="review a partial transfer without trees from other scopes")
     a = parser.parse_args(args)
+    if a.defer_excluded_tree and (not a.into or a.tree):
+        parser.error("defer excluded trees only with --into and without --tree")
     if a.apply and not a.into:
         parser.error("--apply requires --into")
     report = dict(schema=1,ready=False,local_ready=False,network_authorized=False,
@@ -436,14 +440,26 @@ def main(args,r,app,recheck,policy_sha256=None):
         if outside:
             preview["tree_selection_pending"] = True
             report["tree_review"] = dict(outside_scope=outside,contents_checked=False,selected=False,
-                next_action="review_excluded_tree" if a.apply else "review_tree_before_transfer",
-                preview_options=["--group","registers","--registered","--tree","REVIEWED_RELATIVE_PATH"])
+                next_action="review_excluded_tree" if a.defer_excluded_tree else "review_tree_before_transfer",
+                preview_options=["--group","registers","--registered","--tree","REVIEWED_RELATIVE_PATH"],
+                defer_options=["--group","registers",*(["--registered"] if a.registered else []),"--defer-excluded-tree"],
+                deferred=a.defer_excluded_tree)
     report.update(preview=preview)
     if not preview["ready_to_migrate"] and "overlap" not in preview:
         return finish(preview["next_action"],["onboard","--json"],code or 2)
     if not a.into:
         return finish("choose_new_destination",["start","--json","--into","NEW_DIRECTORY"]+public_options,0)
+    # Do not recommend applying a reduced scope while asking the agent to
+    # select a tree. Crossing case boundaries still requires a reviewed path.
+    if report.get("tree_review") and not a.defer_excluded_tree:
+        return finish("review_tree_before_transfer",
+                      ["start","--json","--into",str(a.into),*report["tree_review"]["preview_options"]],
+                      2 if a.apply else 0)
+    if a.defer_excluded_tree and not report.get("tree_review"):
+        return finish("recheck_excluded_tree_scope")
     pin = r.sha(onboard.encode([str(a.into),selection,a.group,a.tree,preview["plan_sha256"]]))
+    if a.defer_excluded_tree:
+        pin = r.sha(onboard.encode([pin,"defer_excluded_tree",report["tree_review"]["outside_scope"]]))
     if policy_sha256 is not None:
         pin = r.sha(json.dumps([pin,policy_sha256]).encode())
     report["plan_sha256"] = pin
@@ -455,6 +471,8 @@ def main(args,r,app,recheck,policy_sha256=None):
             argv += ["--tree",a.tree]
         if a.registered:
             argv.append("--registered")
+        if a.defer_excluded_tree:
+            argv.append("--defer-excluded-tree")
         return finish("review_then_apply",argv,0)
     if pin!=a.apply:
         return finish("stale_plan")

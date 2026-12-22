@@ -129,6 +129,14 @@ class Intake(unittest.TestCase):
         self.assertFalse(small["tree_review"]["selected"])
         self.assertNotIn("unreviewed.ged",json.dumps(full))
         self.assertNotIn("another",json.dumps(small))
+        self.assertEqual(full["next_action"],"review_tree_before_transfer")
+        self.assertNotIn("append_argv",small)
+        self.assertNotIn("plan_sha256",full)
+        selected = self.start(*args,"--defer-excluded-tree")
+        self.assertTrue(selected["tree_review"]["deferred"])
+        self.assertIn("--defer-excluded-tree",selected["next_argv"])
+        rejected = self.start(*args,"--apply",selected["plan_sha256"],ok=False)
+        self.assertEqual(rejected["next_action"],"review_tree_before_transfer")
         self.assertFalse(self.w.exists())
 
     def test_brief_keeps_operational_counts(self):
