@@ -200,7 +200,7 @@ For a mixed visit, check `doctor.lookup.session` and start `lookup --session` af
 {"file":true}
 ```
 
-Person IDs must match exactly. Use `detail:true` for the usual person brief or for event and claim details. The logs view includes only linked CSV entries and gaps. It omits card history. Use the complete proposed search object under `check_search` for the brief repeat check. Treat a nonzero `status_code` like the corresponding single command exit code. Stop for human reading when requested. A file check gives counts only. Follow event and claim pages with `detail:true` and `offset` from `next_offset`. Text search and line reads use the same JSON as `lookup --follow`.
+Person IDs must match exactly. Use `detail:true` for the usual person brief or for event and claim details. The logs view includes only linked CSV entries and gaps. It omits card history. Use the complete proposed search object under `check_search` for the brief repeat check. Check each nonzero `status_code`. An event requiring `human_scan_review` returns `status_code=2` in the session even when standalone `fact` would exit with 0. Stop for human reading when requested. A file check gives counts only. Follow event and claim pages with `detail:true` and `offset` from `next_offset`. Text search and line reads use the same JSON as `lookup --follow`.
 
 The session shares a verified in-memory revision. Stored person and repeat answers remain historical. Live evidence checks run for the requests that need them. On an error, a missing answer or a changed revision, discard the pending question and reopen the project. Always use `research prepare` for an actual research decision. The session cannot issue a write receipt or grant access.
 

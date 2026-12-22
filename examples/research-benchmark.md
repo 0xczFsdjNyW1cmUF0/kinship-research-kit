@@ -18,6 +18,12 @@ Time commands with a monotonic clock through process exit, including interpreter
 
 Use `coverage_view.py LOG --person ID` and `store person ID --brief --json`. Compare every selected search ID with the Kit log IDs. Both returned the same seven IDs. The skill included 41 unassigned entries outside this selection. The complete response cost 12,357 tokens. The selected rows alone cost 1,592. The Kit response took 1,452 and also reported claims and gaps. These rows did not establish confirmed page coverage. Check the broader log when the identity is uncertain.
 
+### Mixed requests on a prepared case
+
+Measure the same migrated case using two separate processes (`fact --json`, `store person --brief --json`) and one `lookup --session --catalog CAT SHA` with `detail:true` on both the event and the exact person ID. Take the median of three pairs, reversing order in the second pair. Compare parsed JSON for both answers. Include the session header in the count. The pair took 10.30 s separately and 5.43 s together (1,827 and 1,853 tokens). Selecting `logs:true` instead of person details kept the same seven CSV rows and gaps in 902 tokens including the event and header. It omits person context and card history.
+
+On a separate full copy with imported search history, seven distinct plans took 53.22 s using separate `store check-search --brief --json` processes and 10.49 s as seven `check_search` requests in one session. This was one timed series. All seven answers matched after mapping exit codes to the JSON status field. All were candidates with incomplete coverage. The header and status fields increased response size from 2,106 to 2,167 tokens. Session reuse reduces repeated validation work. Selecting fewer fields reduces context size.
+
 ### One hundred known identifiers
 
 Select 68 claim IDs and 32 artifact IDs from one case. Run `store search-session --brief --ready` and submit groups of ten as JSON lines using `term` and `also`, with `limit=1000` and `reply_bytes=65536`. Include the ready message in time and token counts. Repeat with `"locators":true`. Compare the ordered document keys, versions, line numbers and freshness flags for each term. Require complete pages or follow each cursor. Both variants returned 947 term and line pairs. The location-only variant intentionally leaves text for a later `read` request.

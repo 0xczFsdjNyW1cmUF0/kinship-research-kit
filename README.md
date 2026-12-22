@@ -49,6 +49,8 @@ We compared skill 1.81.0 on its own with the same questions using Kit on a priva
 
 The skill returned more context, including other events and 41 unassigned log entries. Filtering its responses locally brought them down to 570 and 1,592 tokens respectively. Kit spent more time checking the store, references and review status. Keep the full report for broader questions.
 
+**A session for mixed questions.** On a migrated case, two separate commands for a GEDCOM citation and a person took 10.30 s. One `lookup --session` took 5.43 s for the same answers (1,853 response tokens including the header, up from 1,827). Asking for just the person’s CSV log alongside the citation took **902 tokens** and kept all seven log entries. Other person details were omitted.
+
 **Search across 100 IDs.** Ten batches in one verified session returned the same 947 locations in 59,996 tokens with excerpts or **16,643** with locations only. Both took about 8 seconds, including startup. A direct scan of 2,287 files took 0.60 s and returned 936 file locations in 18,999 tokens. Kit also found 11 card matches and reported versions and freshness.
 
 **When the IDs are known in advance**, four groups of 25 took 5.75 s and 13,527 tokens. Sending each ID separately took 41.62 s and 30,314 tokens. Both used location-only replies in one session and returned all 947 matches.
@@ -62,13 +64,13 @@ On an Intel Mac running other local checks, we measured two known terms in one p
 
 | Files | Full files | Lines | Kit | Scan | Kit batch | 5 scans | Kit session |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 258 | 478 | 1418 | 630 |
-| 10000 | 5071 | 717 | 889 | 1206 | 1808 | 4761 | 1908 |
-| 50000 | 5071 | 717 | 889 | 20051 | 7482 | 47333 | 6522 |
+| 1000 | 4951 | 711 | 877 | 250 | 459 | 1368 | 514 |
+| 10000 | 5071 | 717 | 889 | 1039 | 1591 | 4979 | 1836 |
+| 50000 | 5071 | 717 | 889 | 4246 | 6113 | 21328 | 7220 |
 
 <!-- KRK benchmark 0.1.0-rc.2 -->
 
-The Kit session was faster on all three sizes. A single batch beat a file scan only at 50,000 documents. A line filter gives the smallest response. Kit adds revision and file checks. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
+The Kit session was faster on all three sizes. A single file scan was faster than one Kit batch at every size. A line filter gives the smallest response. Kit adds revision and file checks. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
 
 </details>
 
