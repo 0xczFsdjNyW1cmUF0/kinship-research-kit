@@ -113,3 +113,31 @@ class Trees(unittest.TestCase):
                 self.assertEqual(review["pending_pairs"],0)
             else:
                 self.assertEqual(before,after)
+
+
+class HistoricalBranches(unittest.TestCase):
+    def test_independent_branch(self):
+        import onboard_trees, onboard_ged, validate_gedcom
+        before = (b"0 HEAD\n1 DATE 3 JAN 2024\n2 TIME 09:00\n0 @A@ INDI\n1 NAME John /Smith/\n"
+                  b"1 FAMC @F@\n0 @F@ FAM\n1 CHIL @A@\n0 @B@ INDI\n1 NAME Test /Other/\n0 TRLR\n")
+        after = before.replace(b"09:00",b"16:00")
+        match = dict(left=dict(path="old",xref="A"),right=dict(path="new",xref="A"),reasons=["unique_uid"])
+        versions = onboard_trees.historical_versions([("old",before),("new",after)],
+                      dict(candidates=[match]),dict(old=100,new=200),onboard_ged)
+        remaining = onboard_trees.separate_branches(before,versions["old"],validate_gedcom)
+        self.assertIn(b"@B@ INDI",remaining)
+        self.assertNotIn(b"@A@",remaining)
+        self.assertNotIn(b"@F@",remaining)
+
+        more = before.replace(b"1 FAMC",b"1 NOTE @N@\n1 FAMC").replace(b"0 TRLR",(
+            b"0 @C@ INDI\n1 FAMC @X@\n2 STAT disproven\n0 @X@ FAM\n1 CHIL @C@\n"
+            b"0 @N@ NOTE old hypothesis\n0 TRLR"))
+        kept = onboard_trees.separate_branches(more,versions["old"],validate_gedcom)
+        self.assertNotIn(b"hypothesis",kept)
+        self.assertNotIn(b"disproven",kept)
+        for other,pairs,stamps in [(after,[dict(match,conflicts=["different_uid"])],{}),
+                                   (after,[match,match],{}),(after,[match],dict(old=200,new=100)),
+                                   (after.replace(b"1 DATE",b"1 NOTE"),[match],{})]:
+            with self.assertRaises(ValueError):
+                onboard_trees.historical_versions([("old",before),("new",other)],
+                                                 dict(candidates=pairs),stamps,onboard_ged)

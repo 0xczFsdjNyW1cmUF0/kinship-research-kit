@@ -36,6 +36,8 @@ Two ways to save time and context on 100 known IDs, with the same 947 matches.
 
 **With a GEDCOM**, Kit catalogs supporting documents and can combine multiple trees in a separate draft. Ambiguous people stay separate. **With loose files**, it extracts leads and can build a draft GEDCOM when the records contain enough structure. Check every proposed family link. With several cases, review the selected scope. With an empty folder, point the agent to local materials or a downloaded export.
 
+**Old exports and notes.** On first use, Kit skips software and models, screens logs and JSON for research leads and checks backup contents for duplicates. It can repair unambiguous child–family backlinks in a separate copy. Earlier exports stay in history. Kit keeps them out of the selected tree and does not ask you to reconsider old hypotheses.
+
 **First visit on a real project.** An agent working from the project folder verified all 1,874 transferred files byte for byte. Of 89 source entries, 52 had complete verified files, 13 needed local review and 24 were references only. The case was usable locally with gaps clearly marked. A file match alone cannot establish kinship.
 
 ## Results on real data

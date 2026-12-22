@@ -64,6 +64,12 @@ After [environment checks](AGENT-SETUP.md), append these commands to `python3 -I
 
 `project resume` reports `transfer_verified` for the selected copies only. Check `exclusion_summary` and the private receipt. Categories are filename hints. Keep both folders while `ready` is false. Excluded files and research coverage remain unverified.
 
+For first use via `project open --into` or `start`, inspect `preview.selection`. Filename and content screening can miss evidence. Keep the original folder. The receipt lists omissions including `no_research_signal`. Verified register pins take precedence over log filtering.
+
+With a selected tree, Kit writes `krk-enriched.ged` separately only when new notes qualify. A unique name and an exact event date must agree. Each note is unverified and points to a source SHA-256 and line or one-based JSON record number. The original GEDCOM stays unchanged. In `krk-review.sqlite`, `historical_people` stays separate from `review_queue`. Line numbers refer to the original. A repaired copy named `krk-repaired-*.ged.data` stays outside the working tree. Inspect `tree_comparisons` in the receipt. Export timestamps and file modification times help order versions but cannot establish kinship.
+
+With a selected GEDCOM, earlier exports and uncertain versions stay in history without creating new tasks. With multiple trees and no selection, disputed matches and unclear family version order can produce only a comparison (`comparison_only`). A missing relationship alone cannot establish that it was disproved.
+
 ## Checks before migration
 
 When opening incoming root registers, check `tree_review` even if the transfer preview succeeds. A positive `outside_scope` counts eligible GEDCOM filenames behind another case boundary. Kit leaves their contents and identity unverified. If a reviewed working tree belongs to this project, preview the same destination again with `--group registers --registered --tree RELATIVE_PATH`. Inspect the new selection and digest before applying. At `review_tree_before_transfer`, Kit withholds the apply command. To defer the tree but include pinned materials, preview `--group registers --registered --defer-excluded-tree` and review the extra files. Omitting `--registered` leaves external materials out too. A digest match alone does not select a working GEDCOM. Keep the same options for apply and `project recover`. The receipt retains the pending choice and Kit does not generate a substitute tree. Keep every original in either case.

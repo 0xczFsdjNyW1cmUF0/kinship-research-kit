@@ -538,3 +538,72 @@ def extract(path,raw,*,unsafe=None,search=False):
     except (ValueError,TypeError,KeyError,IndexError,AttributeError,AssertionError,LookupError,RecursionError,
             RuntimeError,OverflowError,EOFError,OSError,ET.ParseError,zipfile.BadZipFile,zlib.error,struct.error):
         return None,"invalid"
+
+
+# Selection is independent of permission to read. Unsupported programs and
+# credentials never enter the content reader. Unknown notes stay inert.
+TECHNICAL = frozenset("""
+.py .pyw .pyc .pyo .pyd .h .hpp .c .cc .cpp .rs .go .java .class .jar .js .mjs .ts
+.sh .bat .cmd .zsh .ps1 .swift .dll .dylib .so .exe .lib .o .typed .onnx .bin .hdr
+.pem .crt .cer .p12 .pfx .der .key .sha1 .sha256 .sha512 .md5 .safetensors .pt
+""".split())
+BACKUP = re.compile(r"(?:[.]bak(?:-\d+)?|[.]old|[.]backup|~)$",re.I)
+SIGNAL = re.compile(
+    r"(?i)\b(?:[ACPFSR]-\d{3,}|родил\w*|рожд\w*|крещ\w*|брак\w*|супруг\w*|"
+    r"отец|мать|сын|дочь|умер\w*|погиб\w*|похорон\w*|фонд\w*|опись|"
+    r"метрическ\w*|ревизск\w*|архив\w*|родослов\w*|ф\.\s*\d+|"
+    r"birth|born|death|died|marriage|father|mother|baptism|gedcom|census|"
+    r"search_id|artifact_id|person_id|target_person_ids|source_or_domain)\b")
+FULL_NAME = re.compile(r"(?<!\w)[А-ЯЁ][а-яё-]{1,48}(?:[ \t]+[А-ЯЁ][а-яё-]{1,48}){2}(?!\w)")
+
+
+def underlying(name):
+    while True:
+        base = BACKUP.sub("",name)
+        if base==name:
+            return base
+        name = base
+
+
+def technical(path):
+    name = underlying(path.name).lower()
+    return Path(name).suffix in TECHNICAL or name.endswith(("sha256sums","sha512sums","md5sums"))
+
+
+def json_people(raw,unsafe):
+    """Only independent, plain records. Never associate adjacent JSON values."""
+    # The caller already passed the bounded duplicate-key and depth checks in json_text.
+    value = json.loads(decode(raw),parse_float=str,parse_int=str)
+    if isinstance(value,dict) and set(value) in ({"people"},{"persons"}):
+        value = next(iter(value.values()))
+    for number,item in enumerate(value if isinstance(value,list) else [value],1):
+        if (isinstance(item,dict) and item and len(item)<=32
+                and all(isinstance(v,str) and len(v)<=256 and not sensitive_field(k)
+                        and not sensitive_field(v) and safe_value(k,unsafe) and safe_value(v,unsafe)
+                        and v.isprintable() for k,v in item.items())):
+            yield number,item
+
+
+def evidence_text(path,raw,unsafe):
+    label = underlying(path)
+    ext = Path(label).suffix.casefold()
+    if ext not in SUPPORTED:
+        label += ".txt"
+    text,status = extract(label,raw,unsafe=unsafe)
+    if not text or not safe_value(text,unsafe):
+        return None
+    return text
+
+
+def useful(path,raw,unsafe):
+    text = evidence_text(path,raw,unsafe)
+    if not text:
+        return False
+    if SIGNAL.search(text) or FULL_NAME.search(text):
+        return True
+    if Path(path).suffix.casefold() in {".json",".jsonl"}:
+        # Keep structured leads, including negative searches without names.
+        return bool(re.search(rb'"(?:search_id|person_id|artifact_id|target_person_ids|'
+                              rb'research_goal|birth|death|surname|full_name|query|searches)"\s*:',raw,re.I))
+    return bool(re.search(r"\b(?:1[5-9]\d{2}|20[0-2]\d)\b",text) and
+                re.search(r"\b[A-ZА-ЯЁ][a-zа-яё-]+[ \t]+[A-ZА-ЯЁ][a-zа-яё-]+\b",text))

@@ -1,5 +1,6 @@
 """Case-local person references. A citation or a search target is not an identity decision."""
 from collections import Counter, defaultdict
+from pathlib import Path
 from datetime import date
 import io
 import re
@@ -464,6 +465,10 @@ def intake(r, app, registers, routing, *, legacy_text=False):
             counts["limited_texts"] += 1
             continue
         original = key if legacy_text else plain.original_path(key)
+        if row.get("recovered_text"):
+            original = plain.BACKUP.sub("",key)
+            if Path(original).suffix.casefold() not in plain.SUPPORTED:
+                original += ".txt"
         suffix = original.rsplit(".",1)[-1].lower()
         if "."+suffix not in supported:
             coverage.add(key,"unsupported",False)

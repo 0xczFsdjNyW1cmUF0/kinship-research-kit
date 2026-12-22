@@ -18,6 +18,7 @@ LAUNCHERS = frozenset(base + suffix for base in ("ledger", "krk")
 TOKEN = b"krk-agent-link"
 # Historical managed bodies shipped by this codebase. Never trust a self-hash alone.
 PRIOR_BODIES = {
+    "d3430ebe9561a57ee4034c237fdbb34057213008ec079dbf34052387d15296a0",  # shipped RC.1
     "011e1b11731628b66cfa890e1a6318ef2d4eeed78e49037f30e4c9f94898e768",
     "0b8be14827c1dcd352549e6fee7fd387a149a032f2451f0dc42e6e21257aee6b",
     "c8e4fb6c445fb99c81c62c9d743ece69e86c8a3d4a1a1dd94043229af733b2f4",

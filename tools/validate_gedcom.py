@@ -186,7 +186,7 @@ def validate(raw, *, records=None, diagnostics=None):
     print('duplicate IDs',len(dup),'broken references',len(broken),'asymmetric links',len(asym))
     inverse = {"FAMS":"HUSB or WIFE","FAMC":"CHIL","HUSB":"FAMS","WIFE":"FAMS","CHIL":"FAMC"}
     if diagnostics is not None:
-        diagnostics.update(asymmetric_links=len(asym),broken_references=len(broken),duplicate_ids=len(dup),
+        diagnostics.update(invalid_records=len(errors),asymmetric_links=len(asym),broken_references=len(broken),duplicate_ids=len(dup),
                            missing_reciprocals=[])
     for number,role in sorted((pointer_lines[edge],edge[1]) for edge in asym)[:20]:
         if diagnostics is not None:

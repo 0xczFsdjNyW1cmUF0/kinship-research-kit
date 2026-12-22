@@ -98,7 +98,7 @@ def routing(r, app, report):
     allowed = intake.document_filter(r,app,app.load("local_index",r.ROOT),
                                                         app.load("onboard_move",r.ROOT))
 
-    def target(path, kind):
+    def target(path, kind, recovered=False):
         if kind=="register":
             for name,key in report.get("selected_registers",{}).items():
                 if key==path.as_posix():
@@ -133,6 +133,8 @@ def routing(r, app, report):
             return Path("imported-notes")/rel,None
         elif kind=="document" and ext==".data" and rel.parts[0]=="imported-documents":
             return rel,None
+        elif kind=="document" and recovered:
+            return Path("imported-documents")/Path(str(rel)+".data"),None
         elif kind=="document" and ext in DOCUMENTS:
             name = Path("imported-documents")/rel
             return name if ext in TABULAR else Path(str(name)+".data"),None
@@ -142,7 +144,8 @@ def routing(r, app, report):
             rel = Path("imported-materials")/rel
         return rel,None
 
-    for item in report["files"]:
+    stored = set()
+    for item in sorted(report["files"],key=lambda x:bool(x.get("backup"))):
         key,kind = item["path"],item["kind"]
         safe = portable_key(key,check_key)
         parts = key.split("/")
@@ -154,7 +157,12 @@ def routing(r, app, report):
         if any(p.casefold() in RESERVED for p in parts[:-1]):
             dest,reason = None,"reserved_directory"
         else:
-            dest,reason = target(Path(key),kind)
+            dest,reason = target(Path(key),kind,item.get("recovered_text",False))
+        if dest and (key,item["sha256"]) not in pinned:
+            if item.get("no_research_signal"):
+                dest,reason = None,"no_research_signal"
+            elif item.get("backup") and item["sha256"] in stored:
+                dest,reason = None,"duplicate_backup"
         archive_copy = False
         path = Path(key)
         if ((key,item["sha256"]) in pinned and kind in {"note","document","tree","media"}
@@ -181,7 +189,10 @@ def routing(r, app, report):
             require(names.setdefault(canonical,parent)==parent,"colliding directory names")
         require(r.canonical(name) not in names,"colliding destination names")
         names[r.canonical(name)] = None
+        stored.add(item["sha256"])
         copied.append(dict(path=key,kind=kind,destination=name,sha256=item["sha256"],bytes=item["bytes"]))
+        if item.get("recovered_text"):
+            copied[-1]["recovered_text"] = True
         if safe!=key:
             copied[-1]["portable_source"] = safe
         if archive_copy:
@@ -442,7 +453,9 @@ def migrate(r,app,report,destination,review_sha256,rescan,*,review=None):
         if review:
             summary,payload = review
             for key,body in payload.items():
-                require(key in {"review.sqlite","draft.ged"} and r.sha(body)==summary["outputs"][key])
+                require((key in {"review.sqlite","draft.ged","enriched.ged"} or
+                         re.fullmatch(r"repaired-[a-f0-9]{64}\.ged\.data",key))
+                        and r.sha(body)==summary["outputs"][key])
                 require(shutil.disk_usage(stage).free>=RESERVE+len(body),"migration disk reserve")
                 app.write_new(stage/("krk-"+key),body)
                 require(new.read("krk-"+key,exact=True)==body,"changed review artifact")
@@ -463,7 +476,9 @@ def migrate(r,app,report,destination,review_sha256,rescan,*,review=None):
         require(verified==expected,"pending: migration copy mismatch")
         unresolved,link_counts,mapped = check_links(app,new,copied,complete,verified)
         result = receipt(report,review_sha256,copied,excluded,complete,revision,index_revision,
-                         unindexed,unresolved)
+                         unindexed,unresolved,summary if review else {})
+        if "selection" in report:
+            result["selection"] = report["selection"]
         if "biography" in report:
             result["biography"] = report["biography"]["summary"]
         result.update(link_summary=link_counts,local_references=mapped,
@@ -518,12 +533,23 @@ def migrate(r,app,report,destination,review_sha256,rescan,*,review=None):
     return result
 
 
-def receipt(report,review_sha256,copied,excluded,complete,revision,index_revision,unindexed,unresolved):
+def history_hashes(review):
+    return {entry["sha256"] for entry in review.get("tree_comparisons",[])
+            if entry["decision"]=="retain_history_only" and entry["people_read"]}
+
+
+def needs_review(row,history):
+    return (row["reason"] not in {"duplicate_backup","no_research_signal"}
+            and not (row["reason"] in {"invalid_tree","other_tree"} and row.get("sha256") in history))
+
+
+def receipt(report,review_sha256,copied,excluded,complete,revision,index_revision,unindexed,unresolved,review=None):
+    history = history_hashes(review or {})
     renamed = [dict(path=row["path"],destination=row["destination"]) for row in copied
                if row["path"]!=row["destination"]]
     pending = []
     for row in copied:
-        if row["kind"]=="archived_tree":
+        if row["kind"]=="archived_tree" and row["sha256"] not in history:
             reason = "review_invalid_trees" if row["path"] in report.get("invalid_tree_paths",()) else "review_unassigned_trees"
             if reason not in pending:
                 pending.append(reason)
@@ -537,7 +563,7 @@ def receipt(report,review_sha256,copied,excluded,complete,revision,index_revisio
         pending.append("review_exchange_encoding")
     if not complete:
         pending.append("no_complete_case")
-    if excluded or any(report["excluded_counts"].values()):
+    if any(needs_review(row,history) for row in excluded) or any(report["excluded_counts"].values()):
         pending.append("review_exclusions")
     if unresolved:
         pending.append("unresolved_local_links")

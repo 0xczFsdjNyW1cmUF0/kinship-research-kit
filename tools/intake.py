@@ -431,7 +431,7 @@ def main(args,r,app,recheck,policy_sha256=None):
     onboard = app.load("onboard",r.ROOT)
     def invoke(extra):
         with redirect_stdout(io.StringIO()) as stream:
-            code = onboard.main(options+extra,r,app,recheck,isolate=bool(groups),
+            code = onboard.main(options+extra,r,app,recheck,isolate=bool(groups),selective=True,
                                 defer_tree=a.defer_excluded_tree)
         return code or 0,json.loads(stream.getvalue())
     code,preview = invoke([])

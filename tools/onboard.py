@@ -74,7 +74,7 @@ def group_report(directory, files, r, ids, paths):
     return dict(directory=directory, missing=missing, invalid=sorted(invalid), references_valid=valid)
 
 
-def inventory(r, app, a, *, isolate=False, tree_diagnostics=None, biography=True, legacy_text=False):
+def inventory(r, app, a, *, isolate=False, tree_diagnostics=None, biography=True, legacy_text=False, selective=False):
     root = r.ROOT
     app.check_folder(root)
     source = source_id(r)
@@ -115,6 +115,9 @@ def inventory(r, app, a, *, isolate=False, tree_diagnostics=None, biography=True
     counts = Counter()
     ignored = Counter()
     controls = r.boundary["POLICY_NAMES"]
+    reader = app.load("onboard_text",root) if selective else None
+    selection = Counter()
+    backups = set()
     for key in sorted(scan["files"]):
         path = Path(key)
         kind = classification(path, tables, media, skip, controls)
@@ -126,7 +129,17 @@ def inventory(r, app, a, *, isolate=False, tree_diagnostics=None, biography=True
         except ValueError:
             ignored["redacted"] += 1
             continue
-        if kind == "unsupported":
+        probe = selective and kind=="unsupported"
+        if probe and reader.underlying(path.name).casefold() in controls:
+            ignored["instructions"] += 1
+            continue
+        if probe and reader.technical(path):
+            selection["technical"] += 1
+            continue
+        if probe and (root/path).lstat().st_size>2*1024**2:
+            excluded.append(dict(path=key,reason="review_unknown_format"))
+            continue
+        if kind == "unsupported" and not probe:
             excluded.append(dict(path=key, reason=kind))
             continue
         try:
@@ -137,6 +150,14 @@ def inventory(r, app, a, *, isolate=False, tree_diagnostics=None, biography=True
         except (OSError,ValueError):
             excluded.append(dict(path=key, reason="unsafe_or_unreadable"))
             continue
+        if probe:
+            if not reader.useful(key,raw,r.UNSAFE_CARD):
+                excluded.append(dict(path=key,reason="review_unknown_format"))
+                continue
+            kind = "document"
+            if reader.BACKUP.search(key):
+                backups.add(key)
+            selection["recovered_text"] += 1
         # Standard case documents must survive an export and subsequent inspect.
         if r.case_format["document"](path.name) or r.case_format["document"]("/".join(path.parts[-2:])):
             try:
@@ -147,6 +168,13 @@ def inventory(r, app, a, *, isolate=False, tree_diagnostics=None, biography=True
         digest = r.sha(raw)
         hashes[digest].append(key)
         files.append(dict(path=key, sha256=digest, bytes=len(raw), kind=kind))
+        if selective and kind=="tree":
+            files[-1]["modified_ns"] = (root/path).lstat().st_mtime_ns
+        if probe:
+            files[-1]["recovered_text"] = True
+        if selective and path.suffix.casefold() in {".log",".json",".jsonl"}:
+            if not reader.useful(key,raw,r.UNSAFE_CARD):
+                files[-1]["no_research_signal"] = True
         counts[kind] += 1
         if not existing and kind=="document" and path.suffix.casefold()==".csv":
             budget -= len(raw)
@@ -313,6 +341,11 @@ def inventory(r, app, a, *, isolate=False, tree_diagnostics=None, biography=True
                   excluded=excluded, excluded_counts=dict(Counter(x["reason"] for x in excluded)),
                   ignored=dict(ignored), unsafe_paths=dict(Counter(scan["issues"].values())), blockers=reasons,
                   ready_to_migrate=not reasons, kinship_verified=False)
+    if selective:
+        result["selection"] = dict(selection)
+        for item in files:
+            if item["path"] in backups:
+                item["backup"] = True
     if isolate:
         result["isolation"] = isolation
     if not reasons:
@@ -328,6 +361,9 @@ def inventory(r, app, a, *, isolate=False, tree_diagnostics=None, biography=True
                     r,app,groups.get(group,{}),result["routing"],legacy_text=legacy_text)
     if (a.group is None and selected is None and "select_tree" in reasons
             and set(reasons)<={"select_tree","select_register_group","review_register_sets"}):
+        for entry in files:
+            if entry["kind"]=="tree":
+                entry["modified_ns"] = (root/entry["path"]).lstat().st_mtime_ns
         result["overlap"] = app.load("onboard_trees",root).compare(r,app,result)
     result["sha256"] = r.sha(encode(result))
     return result
@@ -346,7 +382,9 @@ def derived_notes(r,app,copied):
         raw = r.read(key,exact=True,limit=row["bytes"])
         if len(raw)!=row["bytes"] or r.sha(raw)!=row["sha256"]:
             raise ValueError("source changed during extraction")
-        if row["kind"]=="archived_tree":
+        if row.get("recovered_text"):
+            text,status = reader.evidence_text(key,raw,r.UNSAFE_CARD),"partial"
+        elif row["kind"]=="archived_tree":
             # Identify the pinned archival bytes without inferring any people
             # from an invalid or superseded genealogy tree.
             text, status = None, "archived_tree"
@@ -490,7 +528,7 @@ def finish_start(r,app,result,destination,catalog,recheck):
     return report
 
 
-def main(args, r, app, recheck, *, isolate=False, defer_tree=False):
+def main(args, r, app, recheck, *, isolate=False, defer_tree=False, selective=False):
     parser = argparse.ArgumentParser(prog="onboard", allow_abbrev=False)
     parser.add_argument("--json", action="store_true", required=True)
     parser.add_argument("--group")
@@ -541,7 +579,7 @@ def main(args, r, app, recheck, *, isolate=False, defer_tree=False):
     tree_diagnostics = {}
     def rescan():
         tree_diagnostics.clear()
-        data = inventory(r,app,a,isolate=isolate,tree_diagnostics=tree_diagnostics)
+        data = inventory(r,app,a,isolate=isolate,tree_diagnostics=tree_diagnostics,selective=selective)
         recheck()
         return data
     move = a.collect or a.auto or a.draft or a.start or a.migrate
@@ -607,6 +645,10 @@ def main(args, r, app, recheck, *, isolate=False, defer_tree=False):
     brief = {key:data[key] for key in ("schema","mode","store","counts","groups","selected_group",
              "selected_tree","tree_paths","unresolved_links","exchange_encoding","excluded_counts","ignored","blockers",
              "ready_to_migrate","kinship_verified","sha256")}
+    if "selection" in data:
+        routing = data.get("routing",{})
+        brief["selection"] = dict(data["selection"],planned=len(routing.get("copy",[])),
+            omitted=dict(Counter(row["reason"] for row in routing.get("excluded",[]))))
     if tree_diagnostics:
         brief["invalid_tree_diagnostics"] = tree_diagnostics
     if "isolation" in data:

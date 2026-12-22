@@ -258,3 +258,41 @@ class Intake(unittest.TestCase):
         links = json.loads(self.cli("project","relink","--json"))
         self.assertEqual(links["rows"][0]["local_files"],["scans/page.jpg"])
         self.assertEqual(links["rows"][2]["state"],"conflict")
+
+
+class Selection(unittest.TestCase):
+    setUp = test_case.Exchange.setUp
+    cli = test_case.Exchange.cli
+    start = Intake.start
+
+    def test_select_and_recover(self):
+        from hashlib import sha256
+        (self.src/"AGENTS.md.bak.old").write_text("Birth 1900")
+        (self.src/"x.py").write_text("raise RuntimeError('Birth 1900')")
+        (self.src/"x.onnx").write_bytes(b"binary")
+        (self.src/"hash.sha256").write_text("0"*64)
+        (self.src/"build.log").write_text("INFO: 345 tests")
+        (self.src/"tech.json").write_text('{"build":17}')
+        (self.src/"notes.log").write_text("Material: birth 1900")
+        (self.src/"notes.txt.bak").write_text("Material: birth 1900")
+        (self.src/"other.txt.bak").write_text("Material: birth 1900")
+        (self.src/"p.json").write_text('[{"comment":null},{"name":"Иван Иванов","birth":"1900-05-12"}]')
+        (self.src/"p.csv").write_text("name,birth,place\nИван Иванов,1900-05-12,https://example.invalid\n")
+        raw = "0 HEAD\n1 DATE 3 JAN 2024\n0 @I1@ INDI\n1 NAME Иван /Иванов/\n1 BIRT\n2 DATE 12 MAY 1900\n0 TRLR\n".encode()
+        (self.src/"work.ged").write_bytes(raw)
+        (self.src/"old.ged").write_bytes(raw.replace(b"2024",b"2020").replace(b"0 TRLR",b"1 FAMC @F@\n0 @F@ FAM\n0 TRLR"))
+        plan = self.start()
+        self.assertEqual(plan["preview"]["selection"]["technical"],3)
+        result = self.start("--apply",plan["plan_sha256"],ok=False)
+        self.assertTrue(result["local_ready"])
+        receipt = json.loads((self.w/".krk-migration.json").read_bytes())
+        paths = {r["path"] for r in receipt["copied"]}
+        self.assertFalse({"tech.json","AGENTS.md.bak.old","build.log","x.py","x.onnx","hash.sha256"} & paths)
+        self.assertEqual(len({"notes.txt.bak","other.txt.bak"} & paths),1)
+        self.assertEqual(receipt["review"]["historical_only"],1)
+        merged = (self.w/"krk-enriched.ged").read_bytes()
+        self.assertNotIn(b"https:",merged)
+        self.assertIn(b"record 2",merged)
+        self.assertEqual(merged.count(b"1 NOTE KRK"),1)
+        self.assertEqual((self.w/"work.ged").read_bytes(),raw)
+        self.assertEqual(len(list(self.w.glob("krk-repaired-*.ged.data"))),1)

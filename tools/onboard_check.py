@@ -196,7 +196,7 @@ def check(r,app,receipt_path,digest,destination):
                               tree=scope.get("requested_tree",receipt.get("selected_tree")),
                               registered=scope.get("include_registered") is True,
                               defer_tree="deferred_tree_scope" in scope)
-    reading = dict(biography="biography" in receipt,legacy_text="text_summary" not in receipt)
+    reading = dict(selective="selection" in receipt,biography="biography" in receipt,legacy_text="text_summary" not in receipt)
     try:
         fresh = onboard.inventory(r,app,options,isolate=receipt.get("isolated_case") is True,**reading)
     except ValueError as exc:
@@ -242,11 +242,15 @@ def check(r,app,receipt_path,digest,destination):
                 and receipt.get("inventory_excluded",[])==fresh["excluded"]
                 and receipt["excluded_counts"]==fresh["excluded_counts"]
                 and complete==receipt["case_imported"],"receipt does not match migration plan")
-    if excluded or any(receipt["excluded_counts"].values()) or fresh["excluded"]:
+    move = app.load("onboard_move",r.ROOT)
+    history = move.history_hashes(receipt.get("review",{}))
+    if (any(move.needs_review(row,history) for row in excluded)
+            or any(receipt["excluded_counts"].values()) or fresh["excluded"]):
         manual.add("review_exclusions")
     if not receipt.get("case_imported"):
         manual.add("no_complete_case")
-    if fresh["invalid_tree_paths"] or receipt.get("invalid_tree_paths"):
+    if any(live.get(path,{}).get("sha256") not in history
+           for path in fresh["invalid_tree_paths"]+receipt.get("invalid_tree_paths",[])):
         manual.add("review_invalid_trees")
     if fresh["unresolved_links"] or receipt.get("inventory_unresolved_links") or receipt.get("target_unresolved_links"):
         manual.add("unresolved_local_links")
@@ -313,7 +317,8 @@ def check(r,app,receipt_path,digest,destination):
     if "review" in receipt:
         review = receipt["review"]
         require(isinstance(review,dict) and isinstance(review.get("outputs"),dict))
-        require(set(review["outputs"]) in ({"review.sqlite"},{"review.sqlite","draft.ged"}))
+        repairs = {name for name in review["outputs"] if re.fullmatch(r"repaired-[a-f0-9]{64}\.ged\.data",name)}
+        require(set(review["outputs"])-repairs in ({"review.sqlite"},{"review.sqlite","draft.ged"},{"review.sqlite","enriched.ged"}))
         for name,pin in review["outputs"].items():
             key = "krk-"+name
             generated.add(key)
@@ -357,7 +362,7 @@ def check(r,app,receipt_path,digest,destination):
             "unresolved_local_links"}
     transfer_verified = bool(copied and matched==len(copied) and not source_changes
                              and not destination_changes and manual <= gaps
-                             and all(row["reason"] in {"unsupported","invalid_tree"} for row in excluded))
+                             and all(row["reason"] in {"unsupported","invalid_tree","review_unknown_format","no_research_signal","duplicate_backup"} for row in excluded))
     ready = not manual
     plan = [] if ready else ["preserve_both_folders_and_back_up_destination",
                              "review_exclusions_and_reconcile_newer_versions",
