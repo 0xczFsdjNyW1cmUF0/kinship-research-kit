@@ -113,6 +113,10 @@ class Fact(unittest.TestCase):
         body = self.tree.read_bytes().replace(b"1 NAME One",b"1 NAME One\n1 FAMS @F1@").replace(
             b"0 TRLR",b"0 @F1@ FAM\n1 HUSB @I1@\n1 CHIL @I2@\n0 @I2@ INDI\n1 FAMC @F1@\n1 DEAT\n0 TRLR")
         self.tree.write_bytes(body)
+        self.build()
+        hint = json.loads(self.cli("catalog","find",*self.args,"F1","BIRT","--json",rc=1))
+        self.assertIn("investigate",hint["next_step"])
+        self.assertNotIn("F1",json.dumps(hint))
         q = dict(tree="tree.ged",tree_sha256=test_identity.digest(self.tree),family="F1")
         result = run(q)
         group = run([q,q])

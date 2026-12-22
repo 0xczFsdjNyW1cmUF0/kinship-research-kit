@@ -451,12 +451,14 @@ def main(args,r,app):
     refresh.add_argument("--json",action="store_true",required=True)
     create = sub.add_parser("build",allow_abbrev=False)
     create.add_argument("tree")
-    query = sub.add_parser("find",allow_abbrev=False)
+    query = sub.add_parser("find",allow_abbrev=False,description=(
+        "Individual XREF and event only. For GEDCOM family records use investigate "
+        "with tree, tree_sha256 and family on stdin. Pass one list for related families."))
     query.add_argument("catalog")
     for p in (create,query):
         p.add_argument("digest")
         p.add_argument("--json",action="store_true",required=True)
-    query.add_argument("xref")
+    query.add_argument("xref",metavar="INDIVIDUAL_XREF")
     query.add_argument("event")
     query.add_argument("--also",nargs=2,action="append",default=[],metavar=("XREF","EVENT"))
     query.add_argument("--brief",action="store_true")
@@ -479,6 +481,11 @@ def main(args,r,app):
             result = find(a,r,index,gate,app)
         print(json.dumps(result,sort_keys=True,separators=(",",":")))
     except (ValueError,TypeError,KeyError,AttributeError,RecursionError,IndexError,OSError) as exc:
+        if a.action=="find" and type(exc) is ValueError and str(exc)=="unknown XREF":
+            print(json.dumps(dict(schema=1,error="unknown_individual_xref",authorized=False,
+                next_step="Check the individual ID. For families use investigate --schema.",
+                family_input=["tree","tree_sha256","family"],batch="one JSON list on stdin")))
+            return 1
         if type(exc) is ValueError and str(exc) in {"changed tree","changed GEDCOM","unknown XREF",
                 "wrong workspace","changed document, rebuild catalog","changed inputs","instruction references, refresh catalog",
                 "foreign case documents, refresh catalog","ambiguous register layout"}:

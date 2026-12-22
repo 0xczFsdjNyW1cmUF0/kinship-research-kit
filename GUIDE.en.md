@@ -4,6 +4,8 @@
 
 ## Agent quick reference
 
+**GEDCOM families.** `catalog find` takes an individual XREF. For family IDs use `investigate` once with a JSON list of `tree`, `tree_sha256`, `family` objects. It returns events, direct citations and shared people. No catalog is required.
+
 After doctor and project open, use the verified Python and skill. No imports from Kit. Pass one object or up to 100 together. Keep the JSON response private.
 
 ```sh
