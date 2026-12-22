@@ -51,7 +51,24 @@ The skill returned more context, including other events and 41 unassigned log en
 
 **When the IDs are known in advance**, four groups of 25 took 5.75 s and 13,527 tokens. Sending each ID separately took 41.62 s and 30,314 tokens. Both used location-only replies in one session and returned all 947 matches.
 
-**Review 37 incomplete file links.** The full report used 60,695 tokens. The short first pass used 713 and retained every decision, warning category and the count of eight human reviews. Open the relevant details before acting. [Method, limits and SQL comparison](examples/research-benchmark.md).
+**Review 37 incomplete file links.** With a verified cache, the full report used 60,737 tokens. The short summary used 755 and retained every decision, warning category and the count of eight human reviews. Open the relevant details before acting. [Method, limits and SQL comparison](examples/research-benchmark.md).
+
+<details>
+<summary>Reproduce the file search comparison on 1,000 to 50,000 documents</summary>
+
+On an Intel Mac running other local checks, we measured two known terms in one pass and five successive questions. The first three numbers after file count are response tokens including the same skill output. Times are median milliseconds over two runs, including startup and Kit verification. Each method returned the same matches. Index creation is excluded.
+
+| Files | Full files | Lines | Kit | Scan | Kit batch | 5 scans | Kit session |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1000 | 4951 | 711 | 877 | 258 | 478 | 1418 | 630 |
+| 10000 | 5071 | 717 | 889 | 1206 | 1808 | 4761 | 1908 |
+| 50000 | 5071 | 717 | 889 | 20051 | 7482 | 47333 | 6522 |
+
+<!-- KRK benchmark 0.1.0-rc.2 -->
+
+The Kit session was faster on all three sizes. A single batch beat a file scan only at 50,000 documents. A line filter gives the smallest response. Kit adds revision and file checks. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
+
+</details>
 
 ## Before a search
 

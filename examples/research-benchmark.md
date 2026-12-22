@@ -30,13 +30,19 @@ For the batching comparison, open a fresh verified session per run, use location
 
 Build the skill database with `build_register_db.py` from the same five registers. Query the ready SQLite snapshot read-only. Join `v_claim_evidence` to `artifacts` on both case and artifact ID. For the first ten claims, count each supporting and opposing reference and check the primary file against its SHA-256 once per distinct file.
 
-The 11 references pointed to three distinct files. Full SQL rows with a byte-match flag took 5,277 tokens. Grouping by claim and counting references and matching hashes took 151 tokens and about 4 ms. That is a good choice for a narrow count. A single `lookup --claim ID1 --claim ID2 … --registered` returned 1,868 tokens. It checked the same 11 primary references, one composite set, the current store and local search context. One reference remained in conflict despite a matching file. No kinship or independent corroboration was inferred.
+The 11 references pointed to three distinct files. Full SQL rows with a byte-match flag took 5,277 tokens. Grouping by claim and counting references and matching hashes took 151 tokens and about 4 ms. That is a good choice for a narrow count. A single `lookup --claim ID1 --claim ID2 … --registered` returned 1,868 tokens. It checked the same 11 primary references, one composite set, the current store and local search context. One composite locator was only partially resolved despite matching file bytes. Compare `byte_matches` with `hash_matches` and inspect `local-first --claim ID --registered --json` for each `reference_state`. No kinship or independent corroboration was inferred.
 
 ### First visit and recovery
 
 A separate agent first saw the project folder, skill and locally supplied software without a development history. It matched 1,874 transferred files byte for byte. The original, migrated and restored standard exports matched across all five registers. Material backups have a separate scope.
 
 On the complete working copy, a single recovery comparison used `project relink --recover --limit 100 --json` and the same reviewed selections of local materials, backups and print images with `--brief`. Compare decisions by register line, warning categories, scan review counts, incomplete work and the continuation offset. The summary skips underlying documents and candidate details. Open them before making a decision. A session can request individual rows or archive coordinates and refresh after a local change. Cached computations never remove the requirement to check inputs.
+
+In one paired run on the same revision, a first `--save-cache` pass took 89.81 s. Rechecking the same inputs with `--reuse-cache` took 65.39 s. The full and brief cached responses cost 60,737 and 755 tokens. All 37 register decisions agreed. A different cache digest was rejected. Other local tests ran concurrently. These are individual observations, not a latency guarantee.
+
+### First-use overhead
+
+Two independent agents received the same research questions on equivalent private copies with skill 1.80.0. The skill-only run took 247 seconds and 38,227 tokens after excluding cached input. The first Kit run took 862 seconds and 78,090 tokens on the same basis. It also performed setup, migration, history import and extra checks. That agent transferred 1,831 files and missed the working tree. After Kit required an explicit scope decision, a fresh agent selected the tree and all 1,874 files. The runs cover different amounts of work. They cannot establish a saving on an entire investigation or a billing estimate.
 
 ## Reproducible release checks
 
