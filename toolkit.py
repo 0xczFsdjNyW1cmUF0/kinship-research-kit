@@ -301,7 +301,7 @@ def doctor(args):
             db.execute("CREATE VIRTUAL TABLE probe USING fts5(body)")
     except sqlite3.Error:
         problems.append("fts5")
-    available = ["lookup", "project", "research", "start", "local-first", "onboard", "sync-registers", "skill-db", "search-once", "case", "init", "restore", "store", "index", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "normalize-search", "preflight", "versions"]
+    available = ["investigate", "lookup", "project", "research", "start", "local-first", "onboard", "sync-registers", "skill-db", "search-once", "case", "init", "restore", "store", "index", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "normalize-search", "preflight", "versions"]
     if not windows:
         available += ["pace", "library", "transfer", "disk"]
     report = dict(schema=1, platform=sys.platform, python=sys.version.split()[0],
@@ -338,7 +338,7 @@ def doctor(args):
                                          brief="--brief",session="--session",selectors=["lines","artifacts","case","frame","visual"],
                                          cache_options=["--save-cache","--reuse-cache"],visual_scan="--visual-scan")
         report["log_migration"] = ["research","migrate-log","--revision","REV","--author","LOCAL","--json"]
-        report["lookup"] = dict(terms="batch",follow="jsonl",session="lookup --session",visit="lookup --session --visit --registered",typed=["claim","person","file","event"])
+        report["lookup"] = dict(terms="batch",follow="jsonl",session="lookup --session",investigate="investigate",visit="lookup --session --visit --registered",typed=["claim","person","file","event"])
         report["search_coverage_brief"] = True
         report["dispatch"] = 1
         report["catalog"] = 1
@@ -430,9 +430,18 @@ def main():
     location=parser.add_mutually_exclusive_group()
     location.add_argument("--workspace", type=checked_path)
     location.add_argument("--profile", type=checked_path)
-    parser.add_argument("command", choices=["lookup", "doctor", "versions", "project", "research", "start", "local-first", "onboard", "sync-registers", "skill-db", "search-once", "case", "init", "restore", "store", "index", "pace", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "preflight", "transfer", "disk", "library", "normalize-search"])
+    parser.add_argument("command", choices=["investigate","lookup", "doctor", "versions", "project", "research", "start", "local-first", "onboard", "sync-registers", "skill-db", "search-once", "case", "init", "restore", "store", "index", "pace", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "preflight", "transfer", "disk", "library", "normalize-search"])
     parser.add_argument("args", nargs=argparse.REMAINDER)
     a = parser.parse_args()
+    investigation = a.command=="investigate"
+    if investigation:
+        if a.args in (["--help"],["--schema"]):
+            print(json.dumps(dict(schema=1,stdin="one object or list of up to 100",
+                examples=[{"scope":"relations"},{"scope":"inventory"},
+                          {"tree":"tree.ged","tree_sha256":"SHA256","family":"F1"}],
+                inventory_requires="--registered",output="private JSON",authorized=False)))
+            return
+        a.command = "lookup_session"
     if a.command == "lookup":
         if a.args[:1]==["--session"]:
             a.command,a.args = "lookup_session",a.args[1:]
@@ -591,7 +600,7 @@ def main():
     if a.command=="lookup_session":
         app.KIT_VERSION = KIT_VERSION
         app.MARK = MARK
-        return load("lookup_session",root).main(a.args,r,app)
+        return load("lookup_session",root).main(a.args,r,app,investigation=investigation)
     if a.command in ("skill-db","search-once"):
         return load(a.command.replace("-","_"),root).main(a.args,r,app,recheck)
     extensions = {"local-first":"local_first","scan-review":"scan_review","branch":"branch_plan","mcp":"local_mcp"}
@@ -619,7 +628,7 @@ if __name__ == "__main__":
             stream.reconfigure(encoding="utf-8")
     if boundary:
         boundary["protect_output"]()
-    private_summary = (("lookup" in sys.argv and any(arg.partition("=")[0] in ("--claim","--person","--file","--event","--session") for arg in sys.argv))
+    private_summary = ("investigate" in sys.argv or ("lookup" in sys.argv and any(arg.partition("=")[0] in ("--claim","--person","--file","--event","--session") for arg in sys.argv))
                        or ("--session" in sys.argv and "relink" in sys.argv)
                        or "--counts" in sys.argv
                        or ("--brief" in sys.argv and any(cmd in sys.argv for cmd in

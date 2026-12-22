@@ -18,6 +18,7 @@ LAUNCHERS = frozenset(base + suffix for base in ("ledger", "krk")
 TOKEN = b"krk-agent-link"
 # Historical managed bodies shipped by this codebase. Never trust a self-hash alone.
 PRIOR_BODIES = {
+    "c8e4fb6c445fb99c81c62c9d743ece69e86c8a3d4a1a1dd94043229af733b2f4",
     "cf86637d052300edb8d87b7215e201f7f811a1d5c3ef4df0bc0b428f9e0219df",
     "dace86c854bed32ac9923ca604da8edb9e465cf5e88e01b0766a6153c9d1fca8",
     "a317c193eea55a3dc9c0971748665529ae66b41587a02cfe2f9ba74ad67d39e3",
@@ -57,6 +58,11 @@ Stop integration on compatibility alerts. Report critical changes to the owner.
 Keep research data private. For a public incompatibility report follow the
 trusted Kit AGENT-SETUP.md procedure only with the user's publishing authority.
 Use local-first --with-document --json to find a claim with a local copy.
+For a relationship, GEDCOM family or inventory audit use investigate with JSON
+on stdin. See investigate --schema. Only add --registered with permission.
+Reuse covered_checks only within this visit for the identical request, case,
+revision and scope with reverified unchanged inputs and rules. Repeat file
+checks on new visits and rerun on doubt. Keep mandatory skill checks and independent reviews.
 Prefer lookup FIRST SECOND for a brief batch (store search --also).
 For follow-ups keep lookup --follow (store search-session --brief) open.
 Check every next_offset, expand clipped lines with read key/version/line.

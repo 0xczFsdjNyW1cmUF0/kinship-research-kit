@@ -2,6 +2,20 @@
 
 [Overview and results](README.md) · [Agent setup](AGENT-SETUP.md) · [Русский](GUIDE.md)
 
+## Agent shortcut for a prepared case
+
+After doctor and project open, run one local audit. Use the same verified Python and skill as at opening. Pass a JSON object or a list of up to 100 on stdin. The command picks the report from the fields. Keep stdout private.
+
+```sh
+"$PYTHON" -IB -X utf8 toolkit.py --workspace "$CASE" investigate --registered < question.json
+```
+
+- `{"scope":"relations"}` joins every relationship to claims, supporting and opposing records and declared groups. `risk` flags opposition or fewer than two groups for review. Shared records and group labels cannot establish independence.
+- `{"tree":"tree.ged","tree_sha256":"…","family":"F1"}` checks the pinned GEDCOM family, reciprocal links, births, deaths and direct source titles and pages. Repeated references and missing citations stay visible.
+- `{"scope":"inventory"}` requires explicit permission for registered materials and `--registered`. Checks primary bytes, duplicate declarations, components, unassigned searches and two-way links. The log describes recorded work only.
+
+Omit `--registered` unless authorized. A list shares one verified snapshot and returns unique reports with zero-based `order`. Reuse covered_checks only for the identical case, revision, request and scope within this visit, with unchanged reverified inputs and rules. Repeat file checks on new visits or on doubt. Repeat a skill check only for an uncovered question, a changed input or a required independent verification. Never import internal modules. Stop on errors or human review (2). Keep mandatory skill checks and research preparation.
+
 ## One local visit
 
 Reuse the absolute Python path that passed doctor (3.11+ on POSIX, 3.13+ on Windows). A new shell may select a different interpreter. After project checks, use one call for a log review, citation and file recheck. Supply a reviewed catalog and a JSON question on stdin. Allow registered files only within the approved scope. Keep stdout private.

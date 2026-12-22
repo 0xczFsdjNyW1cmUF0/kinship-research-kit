@@ -325,12 +325,14 @@ def visit(raw,options,r,app,db,retired,header,guard):
         return first
 
 
-def main(args,r,app):
+def main(args,r,app,*,investigation=False):
     p = argparse.ArgumentParser(prog="lookup --session",allow_abbrev=False)
     p.add_argument("--catalog",nargs=2,metavar=("CATALOG","SHA256"))
     p.add_argument("--file",nargs=2,metavar=("FILE","SHA256"))
     p.add_argument("--visit",action="store_true")
     p.add_argument("--registered",action="store_true")
+    if investigation:
+        require(args in ([],["--registered"]))
     if args==["--schema"]:
         print(r.search_json(dict(schema=1,example=EXAMPLE,repeat={"registered":True,"claims":["C1"]},
               visit=dict(flags=["--visit","--registered"],stdin="one JSON object, then EOF",
@@ -341,7 +343,7 @@ def main(args,r,app):
               stop="status_code 2 requires human review",authorized=False)))
         return
     options = p.parse_args(args)
-    require(options.visit==options.registered)
+    require(investigation or options.visit==options.registered)
     require(not options.file or (options.catalog and not options.visit))
     compat = app.load("skill_changes",r.ROOT)
     policy = app.load("agent_link",r.ROOT)
@@ -364,12 +366,13 @@ def main(args,r,app):
             require(not db.execute("pragma foreign_key_check").fetchall())
             header = dict(schema=1,revision=r.revision(db),scope="verified memory snapshot")
             guard()
-            if options.visit:
+            if options.visit or investigation:
                 try:
                     raw = sys.stdin.buffer.read(65537)
                     guard()
                     with redirect_stdout(io.StringIO()) as noise:
-                        result = visit(raw,options,r,app,db,retired,header,guard)
+                        run = app.load("investigate",r.ROOT).investigate if investigation else visit
+                        result = run(raw,options,r,app,db,retired,header,guard)
                     require(not noise.getvalue())
                     reply = r.search_json(result)
                     reply.encode("utf-8")

@@ -20,6 +20,63 @@ class Fact(unittest.TestCase):
         if not rc:
             return json.loads(raw)
 
+    def test_investigate_filters(self):
+        from pathlib import Path
+        import runpy
+        from types import SimpleNamespace
+        root = Path(__file__).parent
+        module = runpy.run_path(str(root/"investigate.py"))
+        r = SimpleNamespace(events=runpy.run_path(str(root/"search_events.py")),
+                            UNSAFE_CARD=__import__("re").compile("://"))
+        fields = [(0,"F","FAM","",1),(1,None,"CHIL","@I@",2),(0,"I","INDI","",3),
+                  (1,None,"BIRT","",4),(2,None,"SOUR","inline",5),(2,None,"SOUR","@S@",6),
+                  (3,None,"PAGE","x"*161,7),(0,"S","SOUR","",8),(1,None,"TITL","https://example.invalid",9)]
+        report = module["family"](fields,"F",r)
+        self.assertEqual(report["missing"],[4])
+        self.assertEqual(report["partial"],[4])
+        self.assertEqual(report["omitted_lines"],[5,7,9])
+        self.assertNotIn("example.invalid",json.dumps(report))
+        self.assertFalse(report["members"][0]["reciprocal"])
+        relation = dict(person_a_id="P1",person_b_id="P2",supporting_artifact_ids="A1;A2",claim_ids="",
+                        status="https://example.invalid")
+        tables = dict(relations={"R":relation},artifacts={"A1":dict(independence_group="A"),
+                      "A2":dict(independence_group="A;B")})
+        ids = runpy.run_path(str(root/"evidence.py"))["ids"]
+        report = module["relations"](tables,ids,r)
+        self.assertEqual(report["risk"],["R"])
+        self.assertEqual(report["unknown_group"],["A2"])
+        self.assertNotIn("example.invalid",json.dumps(report))
+
+    def test_investigate(self):
+        def run(q,*flags,rc=0):
+            return json.loads(self.cli("investigate",*flags,data=json.dumps(q),rc=rc,profile=True))
+        rel = run({"scope":"relations"})
+        self.assertIn("claim_links",rel["covered_checks"])
+        self.assertEqual(rel["risk"],["R1"])
+        self.assertEqual(rel["relations"][0]["support"],["A1"])
+        self.assertFalse(rel["automatic_proof"])
+        run({"scope":"inventory"},rc=1)
+        self.cli("investigate",data='{"scope":"relations","scope":"inventory"}',rc=1)
+        run([{"scope":"relations"}]*101,rc=1)
+        rows = run([{"scope":"inventory"},{"scope":"relations"},{"scope":"inventory"}],"--registered")
+        self.assertEqual(rows["order"],[0,1,0])
+        self.assertEqual(rows["results"][0]["no_path"],["A1"])
+        self.assertEqual(rows["results"][1]["relations"],rel["relations"])
+        run([{"scope":"relations"},{"scope":"unknown"}],rc=1)
+        run({"scope":"inventory","apply":True},"--registered",rc=1)
+        body = self.tree.read_bytes().replace(b"1 NAME One",b"1 NAME One\n1 FAMS @F1@").replace(
+            b"0 TRLR",b"0 @F1@ FAM\n1 HUSB @I1@\n1 CHIL @I2@\n0 @I2@ INDI\n1 FAMC @F1@\n1 DEAT\n0 TRLR")
+        self.tree.write_bytes(body)
+        q = dict(tree="tree.ged",tree_sha256=test_identity.digest(self.tree),family="F1")
+        result = run(q)
+        self.assertTrue(all(x["reciprocal"] for x in result["members"]))
+        self.assertEqual(len(result["missing"]),1)
+        self.assertEqual(result["members"][0]["events"][0]["sources"],
+                         [dict(id="S1",title="Book 1",page="Book 1 page 25")])
+        run(dict(q,tree_sha256="0"*64),rc=1)
+        run(dict(q,tree="../tree.ged"),rc=1)
+        run(dict(q,family="unknown"),rc=1)
+
     def test_visit_interpreter(self):
         import runpy
         from pathlib import Path

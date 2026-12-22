@@ -154,6 +154,9 @@ class LocalFirst(unittest.TestCase):
         self.assertTrue(ready["ready"])
         visit = json.loads(self.cli("lookup","--session","--visit","--registered",rc=2,
                            data=json.dumps(dict(claims=[result["claim_id"]]))))
-        for answer in (full,brief,batch,visit):
+        investigation = json.loads(self.cli("investigate","--registered",rc=2,
+                                   data=json.dumps(dict(scope="inventory"))))
+        self.assertTrue(investigation["human_review_pending"])
+        for answer in (full,brief,batch,visit,investigation):
             self.assertEqual(answer["next_step"],"human_scan_review")
             self.assertEqual(answer["status_code"],2)

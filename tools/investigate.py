@@ -1,0 +1,284 @@
+"""Private cross-register and family audits over a verified read-only session."""
+from collections import Counter, defaultdict
+import json
+import os
+import re
+
+
+# These checks are scoped to one request with unchanged inputs. Methodological
+# review, permissions and source reading remain with the operator and skill.
+COVERED = {
+    "relations": ("claim_links","opposition","declared_groups","shared_support"),
+    "family": ("tree_digest","reciprocal_links","birth_death_citations"),
+    "inventory": ("primary_hashes","duplicate_digests","log_links","claim_backlinks"),
+}
+
+
+def require(ok):
+    if not ok:
+        raise ValueError("invalid or stale investigation")
+
+
+def route(q,registered):
+    require(isinstance(q,dict))
+    if set(q)=={"tree","tree_sha256","family"}:
+        require(all(isinstance(x,str) and x.strip() for x in q.values()))
+        require(re.fullmatch("[0-9a-f]{64}",q["tree_sha256"]))
+        return "family"
+    require(set(q)=={"scope"} and q["scope"] in ("relations","inventory"))
+    require(q["scope"]!="inventory" or registered)
+    return q["scope"]
+
+
+def safe(r,value):
+    if len(value)<=160 and value.strip():
+        try:
+            return r.events["text"](value,r.UNSAFE_CARD)
+        except ValueError:
+            pass
+    return ""
+
+
+def relations(tables,ids,r):
+    output = []
+    uses = Counter()
+    risk,ambiguous,redacted = [],set(),[]
+    for key,row in tables["relations"].items():
+        claims = ids(row,"claim_ids")
+        direct = set(ids(row,"supporting_artifact_ids"))
+        support = direct.copy()
+        against = set(ids(row,"contradicting_artifact_ids"))
+        for cid in claims:
+            claim = tables["claims"][cid]
+            support.update(ids(claim,"artifact_ids"))
+            against.update(ids(claim,"contradicting_artifact_ids"))
+        uses.update(sorted(support))
+        groups = set()
+        for aid in support:
+            group = safe(r,tables["artifacts"][aid].get("independence_group","").strip())
+            if not group or re.search("[;,]",group):
+                ambiguous.add(aid)
+            else:
+                groups.add(group)
+        status = safe(r,row.get("status",""))
+        if row.get("status") and not status:
+            redacted.append(key)
+        if len(groups)<2 or against:
+            risk.append(key)
+        output.append(dict(id=key,people=[row["person_a_id"],row["person_b_id"]],claims=claims,
+            support=sorted(support),against=sorted(against),groups=sorted(groups),
+            only_claim=sorted(support-direct),status=status))
+    return dict(relations=output,shared=sorted(k for k,n in uses.items() if n>1),risk=risk,
+                automatic_proof=False,independence_verified=False,
+                unknown_group=sorted(ambiguous),redacted_status=redacted,
+                next="Review opposition and fewer than two declared groups first. Check common origins.")
+
+
+def inventory(tables,ids,catalog,lookup):
+    verified,no_path,mismatch,counter,unassigned = [],[],[],[],[]
+    logs,forward,digests = defaultdict(set),defaultdict(set),defaultdict(list)
+    warnings = {}
+    for key,row in tables["artifacts"].items():
+        info = lookup(key)
+        registered = info["registered"]
+        digest = info["registered_sha256"]
+        if digest:
+            digests[digest].append(key)
+        state = registered["primary"]
+        if not row.get("local_path"):
+            no_path.append(key)
+        elif state=="verified":
+            verified.append(key)
+        else:
+            mismatch.append(key)
+        issues = []
+        if state!="verified":
+            issues.append(state)
+        if info["hash_state"] in ("invalid","conflict"):
+            issues.append(info["hash_state"])
+        if registered["malformed_components"] or any(
+                p["state"]!="verified" for p in registered["components"]):
+            issues.append("review_components")
+        if issues:
+            warnings[key] = issues
+    for key,row in tables["log"].items():
+        if not ids(row,"target_person_ids"):
+            unassigned.append(key)
+        for aid in ids(row,"artifact_ids"):
+            logs[aid].add(key)
+    for key,row in tables["claims"].items():
+        opposition = ids(row,"contradicting_artifact_ids")
+        if opposition:
+            counter.append(key)
+        for aid in ids(row,"artifact_ids")+opposition:
+            forward[aid].add(key)
+    duplicates = sorted(sorted(group) for group in digests.values() if len(group)>1)
+    focus = set(logs).union(*duplicates)
+    links = []
+    discrepancies = {}
+    for key,row in tables["artifacts"].items():
+        reverse = set(ids(row,"related_claim_ids"))
+        extra = sorted(reverse-forward[key])
+        if extra or forward[key]-reverse:
+            discrepancies[key] = dict(reverse_only=extra,forward_only=sorted(forward[key]-reverse))
+        if key in focus:
+            links.append(dict(id=key,logs=sorted(logs[key]),claims=sorted(forward[key]),reverse_only=extra))
+    return dict(verified=verified,no_path=no_path,mismatch=mismatch,duplicates=duplicates,
+                unassigned=unassigned,links=links,counter=counter,discrepancies=discrepancies,
+                warnings=warnings,verification_scope="primary file bytes only",
+                foreign_cases=catalog["foreign_cases"],redacted=catalog["redacted"],
+                next="Review mismatches, one-way links and unassigned searches before repeating a search.")
+
+
+def pointer(value):
+    match = re.fullmatch(r"@([^@]+)@",value)
+    return match[1] if match else None
+
+
+def family(fields,fid,r):
+    members = []
+    found = False
+    for depth,xid,tag,value,line in fields:
+        if depth==0:
+            active = tag=="FAM" and xid==fid
+            found |= active
+        elif depth==1 and active and tag in ("HUSB","WIFE","CHIL"):
+            key = pointer(value)
+            require(key and safe(r,key))
+            members.append(dict(id=key,role=tag,reciprocal=False,events=[]))
+    require(found)
+    wanted = {m["id"] for m in members}
+    links,events,titles = defaultdict(set),defaultdict(list),{}
+    used = Counter()
+    omissions,partial = [],[]
+    event = source = None
+    def put(row,key,value):
+        require(key not in row)
+        row[key] = safe(r,value)
+        if value and not row[key]:
+            omissions.append(line)
+    for depth,xid,tag,value,line in fields:
+        if depth<=2:
+            source = None
+        if depth<=1:
+            event = None
+        if depth==0:
+            owner,kind = xid,tag
+        elif depth==1 and kind=="SOUR" and tag=="TITL":
+            titles.setdefault(owner,[]).append((line,value))
+        elif kind=="INDI" and owner in wanted:
+            if depth==1 and tag in ("FAMC","FAMS"):
+                links[owner].add((tag,pointer(value)))
+            elif depth==1 and tag in ("BIRT","DEAT"):
+                event = dict(event=tag,line=line,sources=[])
+                events[owner].append(event)
+            elif depth==2 and event and tag in ("DATE","PLAC"):
+                put(event,"date" if tag=="DATE" else "place",value)
+            elif depth==2 and event and tag=="SOUR":
+                key = pointer(value)
+                if not key or not safe(r,key):
+                    omissions.append(line)
+                    continue
+                source = dict(id=key)
+                event["sources"].append(source)
+                used[source["id"]]+=1
+            elif depth==3 and source and tag=="PAGE":
+                put(source,"page",value)
+    missing = []
+    for person in members:
+        key = person["id"]
+        person["reciprocal"] = ("FAMC" if person["role"]=="CHIL" else "FAMS",fid) in links[key]
+        person["events"] = events[key]
+    for items in events.values():
+        for event in items:
+            event.setdefault("date","")
+            event.setdefault("place","")
+            for ref in event["sources"]:
+                names = titles.get(ref["id"],[])
+                ref["title"] = safe(r,names[0][1]) if len(names)==1 else ""
+                if names and not ref["title"]:
+                    omissions.extend(n for n,_ in names)
+                ref.setdefault("page","")
+                if not ref["page"] or not ref["title"]:
+                    partial.append(event["line"])
+            if not any(s["title"].strip() and s["page"].strip() for s in event["sources"]):
+                missing.append(event["line"])
+    return dict(members=members,reused=sorted(k for k,n in used.items() if n>1),
+                missing=missing,original_read=False,partial=sorted(set(partial)),omitted_lines=sorted(set(omissions)),
+                next="Review missing reciprocal links and incomplete citations against original records.")
+
+
+def investigate(raw,options,r,app,db,retired,header,guard):
+    require(len(raw)<=65536)
+    obj = json.loads(raw.decode("utf-8"),object_pairs_hook=r.unique_object)
+    requests = obj if isinstance(obj,list) else [obj]
+    require(1<=len(requests)<=100)
+    specs,order = [],[]
+    for q in requests:
+        spec = (route(q,options.registered),q)
+        if spec not in specs:
+            specs.append(spec)
+        order.append(specs.index(spec))
+    root = r.ROOT.lstat()
+    with r._sqlite_guard["directory_lock"](r.ROOT/"evidence-v1",root):
+        require(os.path.samestat(root,r.ROOT.lstat()))
+        r.verify_documents(db,retired,True)
+        api = app.load("evidence",r.ROOT)
+        snap = api.Snapshot(db,header["revision"],r.case_format,r.boundary)
+        tables = {name:{k:item["fields"] for k,item in snap.rows[name].items()}
+                  for name in ("relations","artifacts","claims","log")}
+        scopes = {name for name,_ in specs}
+        trees = {}
+        if "inventory" in scopes:
+            local = app.load("local_first",r.ROOT)
+            pins = [(item["line"],item["fields"]) for item in snap.rows["artifacts"].values()]
+            catalog = local.inventory_snapshot(r,app,pins)
+            hashes = {k:v for k,v in catalog["documents"].items() if k not in retired and k not in r.REGISTERS}
+            pinned = {k:v for k,v in catalog["registered"].items() if k not in retired}
+            for key,digest in db.execute(
+                    "select v.path,v.digest from versions v join current c using(id) where v.kind='markdown'"):
+                if key in hashes:
+                    require(hashes[key]==digest)
+            lookup = local.claim_index(r,app,db,hashes,snapshot=snap,pinned=pinned)[3]
+        if "family" in scopes:
+            intake = app.load("intake",r.ROOT)
+            allowed = intake.scope(r,app)["trees"]
+            validator = app.load("validate_gedcom",r.ROOT)
+        fact = app.load("fact",r.ROOT)
+        scans = fact.scan_snapshot(db,r)
+        holds = sum(row["status"] in ("pending","unclear","stale") for row in scans[0])
+        possible = sum(row["status"]=="possible" for row in scans[0])
+        results = []
+        for name,q in specs:
+            if name=="relations":
+                report = relations(tables,api.ids,r)
+            elif name=="inventory":
+                report = inventory(tables,api.ids,catalog,lookup)
+            else:
+                key = q["tree"]
+                require(key in allowed)
+                if key not in trees:
+                    data = r.read(key,exact=True)
+                    require(r.sha(data)==q["tree_sha256"])
+                    trees[key] = (q["tree_sha256"],validator.validated_fields(data,numbered=True))
+                digest,fields = trees[key]
+                require(digest==q["tree_sha256"])
+                report = family(fields,q["family"],r)
+                report["tree_sha256"] = digest
+            report.update(**header,scenario=name,covered_checks=COVERED[name],authorized=False,coverage_complete=False,
+                          human_review_pending=holds,invalid_scan_cards=len(scans[1]),possible_readings=possible)
+            results.append(report)
+        guard()
+        if trees:
+            require(set(trees)<=intake.scope(r,app)["trees"])
+            for key,(digest,_) in trees.items():
+                require(r.sha(r.read(key,exact=True))==digest)
+        if "inventory" in scopes:
+            require(local.inventory_snapshot(r,app,pins)==catalog)
+        r.verify_documents(db,retired,True)
+        result = (dict(**header,results=results,order=order,authorized=False,coverage_complete=False)
+                  if isinstance(obj,list) else results[0])
+        require(fact.scan_snapshot(db,r)==scans)
+        if holds or scans[1]:
+            result.update(status_code=2,next_step="human_scan_review")
+        return result
