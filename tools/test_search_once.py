@@ -256,3 +256,76 @@ class SearchOnce(unittest.TestCase):
         self.cli("store","record","--author","writer",data=json.dumps(self.card))
         plan = json.loads(self.cli(*args,str(self.report()["revision"]),rc=2))
         self.assertEqual(plan["details"][0]["reason"],"event_id_without_verified_row")
+
+    def test_log_blocked_and_unread_need_explicit_history_review(self):
+        with self.path.open("w",encoding="utf-8",newline="") as stream:
+            out = csv.writer(stream)
+            out.writerow("search_id timestamp target_person_ids research_goal result_status artifact_ids source_or_domain query".split())
+            out.writerow(["S1","0","P1","demo","negative","","other","old"])
+            out.writerow(["S2","0","P1","demo"," Blocked ","",self.event["resource"],""])
+            out.writerow(["S3","0","","demo","unread","",self.event["resource"],"other query"])
+        self.cli(*self.manifest(self.report()))
+        base = self.report()["revision"]
+        args = ["research","migrate-log","--json","--brief","--author","writer","--revision",str(base)]
+        plan = json.loads(self.cli(*args,rc=2))
+        self.assertEqual((plan["pending"],plan["conflicts"]),(1,2))
+        self.assertEqual([(w["line"],w["original_status"]) for w in plan["historical_warnings"]],
+                         [(3,"blocked"),(4,"unread")])
+        self.assertTrue(all(w["reason"]=="history_only_review_required" for w in plan["historical_warnings"]))
+        self.cli(*args,"--apply",plan["plan_sha256"],rc=2)
+        for extra in (["2"],["5"],["3","--skip-line","3"],["3","--history-only-line","3"]):
+            self.cli(*args,"--history-only-line",*extra,rc=1)
+        self.assertEqual(self.report()["revision"],base)
+        accepted = ["--history-only-line","3","--history-only-line","4"]
+        review = json.loads(self.cli(*args,*accepted))
+        partial = ["--history-only-line","3","--skip-line","4"]
+        self.assertEqual(json.loads(self.cli(*args,*partial))["skipped"],1)
+        self.cli(*args,*partial,"--apply",review["plan_sha256"],rc=1)
+        saved = json.loads(self.cli(*args,*accepted,"--apply",review["plan_sha256"],profile=True))
+        self.assertEqual(saved["added"],3)
+        args[-1] = str(saved["revision"])
+        repeated = json.loads(self.cli(*args))
+        self.assertEqual((repeated["existing"],repeated["pending"],repeated["conflicts"]),(3,0,0))
+        data = json.dumps({k:self.event[k] for k in "people resource query locator period range variants".split()})
+        check = json.loads(self.cli("store","check-search","--json",data=data))
+        prepare = json.loads(self.cli("research","prepare","--claim","C1","--plan-stdin","--json","--brief",data=data))
+        for result in (check,prepare["repeat_check"]):
+            self.assertFalse(result["restrictions"])
+            self.assertFalse(result["network_authorized"])
+            first,second = result["historical_warnings"]
+            self.assertFalse(first["query_present"])
+            self.assertTrue(second["unassigned"])
+        self.event.update(result="blocked",coverage="unknown",reviewed=None)
+        self.cli("store","record","--author","writer",data=json.dumps(self.card))
+        blocked = json.loads(self.cli("store","check-search","--json",data=data,rc=11))
+        self.assertEqual(blocked["decision"],"unavailable")
+        self.assertEqual([item["event"] for item in blocked["restrictions"]],[self.event["id"]])
+        self.cli("store","verify","--live")
+
+    def test_legacy_log_projection_validates_against_its_source_status(self):
+        from hashlib import sha256
+        from pathlib import Path
+        import re
+        import runpy
+        from unittest.mock import Mock
+        tools = Path(__file__).parent
+        events = runpy.run_path(str(tools/"search_events.py"))
+        boundary = runpy.run_path(str(tools/"boundary.py"))
+        unsafe = re.compile(r"never-match")
+        for status in ("blocked","unread"):
+            raw = ("search_id,timestamp,target_person_ids,research_goal,result_status,artifact_ids\n"
+                   f"S1,0,,demo,{status},\n").encode()
+            digest = sha256(raw).hexdigest()
+            (_,row), = boundary["register_records"]("log",raw)
+            card = events["log_card"](row,2,1,unsafe)
+            self.assertEqual(card["searches"][0]["result"],"historical")
+            def verify():
+                db = Mock()
+                db.execute.return_value.fetchone.side_effect = [(1,digest,raw),None,(digest,raw)]
+                events["History"]().validate(db,card,2,unsafe,boundary)
+            verify()
+            card["searches"][0]["result"] = status
+            verify()
+            card["searches"][0]["result"] = "blocked" if status=="unread" else "unread"
+            with self.assertRaisesRegex(ValueError,"invalid_historical_row"):
+                verify()

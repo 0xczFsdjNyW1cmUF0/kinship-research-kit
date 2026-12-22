@@ -97,7 +97,14 @@ def log_digest(row):
     return hashlib.sha256(json.dumps(row,sort_keys=True).encode()).hexdigest()
 
 
-def log_card(row, line, version, unsafe):
+def log_warning(row, line):
+    status = row["result_status"].strip().casefold()
+    if status in ("blocked","unread"):
+        return dict(line=line,original_status=status,query_present=bool(row.get("query","").strip()),
+                    unassigned=not any(s.strip() for s in re.split("[;,]",row["target_person_ids"])))
+
+
+def log_card(row, line, version, unsafe, *, legacy_hold=False):
     """An immutable lead. The referenced CSV retains every original field and result."""
     def safe(value, fallback):
         try:
@@ -116,8 +123,11 @@ def log_card(row, line, version, unsafe):
             date = "unknown"
     except ValueError:
         date = "unknown"
-    status = row["result_status"].strip().casefold()
-    result = status if status in ("blocked","unread") else "historical"
+    # Only verification of already stored projections can request the earlier encoding.
+    result = "historical"
+    if legacy_hold:
+        result = row["result_status"].strip().casefold()
+        require(result in ("blocked","unread"), "invalid_historical_status")
     event = dict(id=key, people=people, link="unconfirmed", resource=resource_key,
                  query=query, variants=[], period="unknown", locator="unknown", range="unknown",
                  reviewed=None, coverage="unknown", date=date, operator="unknown", shift="unknown",
@@ -155,11 +165,21 @@ def log_state(card,row):
     return "verified_log_row"
 
 
-def bind_log_candidates(db, reg, result):
+def bind_log_candidates(db, reg, result, review, resource):
     """Expose the originating card only while its full row still matches."""
     candidates = result["register_candidates"] + result["unassigned_candidates"]
     lines = {item["line"]:item for item in candidates if item["key"]==LOG_PATH}
+    result["historical_warnings"] = []
+    names = None
     for _,_,line,row in reg.get("log",[]):
+        # Resource warnings do not depend on a lexical query or a person link.
+        warning = log_warning(row,line)
+        if warning:
+            if names is None:
+                names = review["resource_scope"](db,resource)
+            source = review["resource_names"](row.get("source_or_domain",""))
+            if not source or source & names or line in lines:
+                result["historical_warnings"].append(warning)
         if line not in lines:
             continue
         key = "@"+log_id(row)
@@ -206,8 +226,10 @@ class History:
             require(0 < version < before, "invalid_historical_source")
             rows = self.snapshot(db,LOG_PATH,before,
                 lambda data:dict(boundary["register_records"]("log",data)))
+            legacy = card["searches"][0]["result"] in ("blocked","unread")
             require(version in self.snapshots and rows is self.snapshots[version] and line in rows
-                    and card==log_card(rows[line],line,version,unsafe), "invalid_historical_row")
+                    and card==log_card(rows[line],line,version,unsafe,legacy_hold=legacy),
+                    "invalid_historical_row")
         self.extended.add(owner)
         people = strings(card["people"], unsafe)
         if people and not structure_only:

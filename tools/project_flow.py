@@ -49,6 +49,8 @@ def options(action,args,app):
         p.add_argument("--revision",type=int,required=True)
         p.add_argument("--author",required=True)
         p.add_argument("--skip-line",type=int,action="append",default=[])
+        p.add_argument("--history-only-line",type=int,action="append",default=[],metavar="N",
+                       help="review a blocked or unread CSV row as history only, without creating an access hold")
         p.add_argument("--apply",metavar="PLAN_SHA256")
     elif action=="close":
         p.add_argument("--revision",type=int)
@@ -102,14 +104,15 @@ def review_plan(r,claim,revision,brief):
         reg = r.review["registers"](db,r.boundary,r.REGISTERS)
         row, = [v for _,_,_,v in reg["claims"] if v["claim_id"].strip()==claim]
         ids,result = r.review["check"](db,plan,r.events,r.UNSAFE_CARD,reg)
-        r.events["bind_log_candidates"](db,reg,result)
+        r.events["bind_log_candidates"](db,reg,result,r.review,plan["resource"])
         if not ids or not ids<=set(r.review["split_ids"](row,"subject_person_ids")):
             raise ValueError("review search subjects")
         coverage = None if result["restrictions"] else r.review["numeric_coverage"](db,plan)
     if brief:
         result = dict(decision=result["decision"],matches=len(result["matches"]),
             restrictions=len(result["restrictions"]),register_candidates=len(result["register_candidates"]),
-            unassigned_candidates=len(result["unassigned_candidates"]))
+            unassigned_candidates=len(result["unassigned_candidates"]),
+            historical_warnings=result["historical_warnings"])
         if coverage is not None:
             coverage = {key:len(value) for key,value in coverage.items()}
     result.update(numeric_coverage=coverage,access_checked=False,network_authorized=False)

@@ -1041,7 +1041,7 @@ def projection(db,a):
         try:
             plan = json.load(sys.stdin,object_pairs_hook=unique_object)
             ids,result = review["check"](db,plan,events,UNSAFE_CARD,reg)
-            events["bind_log_candidates"](db,reg,result)
+            events["bind_log_candidates"](db,reg,result,review,plan["resource"])
         except (ValueError,RecursionError):
             print(json.dumps(dict(schema=1,revision=rev,authorized=False,decision="invalid")))
             return 2

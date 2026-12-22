@@ -202,6 +202,10 @@ def log_batch(db, r, a):
     require(r.sha(files[LOG])==digest and r.sha(r.read(path,exact=True))==digest,"log_changed")
     skipped = set(a.skip_line)
     require(len(skipped)==len(a.skip_line),"duplicate_skip_line")
+    history_only = set(a.history_only_line)
+    require(len(history_only)==len(a.history_only_line),"duplicate_history_only_line")
+    require(not skipped.intersection(history_only),"conflicting_log_line_decisions")
+    warnings = []
     events = {}
     manual = set()
     for key,vid,card,current in r.review["cards"](db,history=True):
@@ -243,6 +247,16 @@ def log_batch(db, r, a):
         if line in skipped:
             skipped.remove(line)
             state = "skipped"
+        warning = r.events["log_warning"](row,line)
+        if line in history_only:
+            require(warning,"history_only_requires_blocked_or_unread")
+            history_only.remove(line)
+            if state=="pending":
+                reason = "reviewed_history_only"
+        elif warning and state=="pending":
+            state,reason = "conflicts","history_only_review_required"
+        if warning:
+            warnings.append(dict(warning,state=state,reason=reason))
         if state=="pending":
             r.validate_payload(card,True)
             pending.append(card)
@@ -251,12 +265,14 @@ def log_batch(db, r, a):
         details.append(dict(line=line,key=key,state=state,reason=reason,unassigned=not people,
                             row_sha256=r.events["log_digest"](row)))
     require(not skipped,"unknown_skip_line")
+    require(not history_only,"unknown_history_only_line")
     if pending:
         history = r.events["History"]()
         for card in pending:
             history.validate(db,card,a.revision+1,r.UNSAFE_CARD,r.boundary)
     plan = dict(schema=1,revision=a.revision,log_version=version,log_sha256=digest,rows=len(details),
-                pending=len(pending),details=details,author=a.author,**totals)
+                pending=len(pending),details=details,author=a.author,historical_warnings=warnings,
+                history_only_lines=sorted(a.history_only_line),**totals)
     return plan,pending
 
 

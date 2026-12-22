@@ -179,14 +179,14 @@ func compare(_ a: Plane, _ b: Plane) -> [String:Any] {
 
 // Shortlist across an approved inventory. Decode one frame at a time and
 // retain only small integral planes. Exact comparison still uses the originals.
-func shortlist(_ planes: [Plane?]) -> ([[Int]],Int,Int) {
-    var flat = 0, omitted = 0
+func shortlist(_ planes: [Plane?]) -> ([[Int]],[Int],Int) {
+    var flat = [Int](), omitted = 0
     var layouts = [[Int]](), crops = [[Int]]()
     for (i,image) in planes.enumerated() {
         guard let a = image else { continue }
         let whole = Template(a,16)
         let patch = Template(a,7)
-        if whole.weights.isEmpty || patch.weights.isEmpty { flat += 1; continue }
+        if whole.weights.isEmpty || patch.weights.isEmpty { flat.append(i); continue }
         let ratio = Double(a.nativeWidth) / Double(a.nativeHeight)
         var leads = [(Double,Int)]()
         for (j,other) in planes.enumerated() where i != j {

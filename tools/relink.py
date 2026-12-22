@@ -220,7 +220,7 @@ def reference_kind(row):
     return "description" if value else "empty"
 
 
-def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,registered=False,tree=None,document_offset=None,compare=None,candidate_limit=3,recover=False,origins=(),prints=(),archives=(),visuals=(),session=None,cache=None,scan_offset=None,focus=None):
+def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,registered=False,tree=None,document_offset=None,compare=None,candidate_limit=3,recover=False,origins=(),prints=(),archives=(),visuals=(),session=None,cache=None,scan_offset=None,focus=None,window=0):
     _,existing,_ = app.load("register_sync",r.ROOT).discover(r,app)
     if not existing:
         raise ValueError("active workspace required")
@@ -421,7 +421,7 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                             r,app,recovery["items"],queue,archives,dict(origins),cache)
                     if scan_offset is not None:
                         discovery = app.load("link_discovery",r.ROOT)
-                        report,pairs,copies = discovery.select(r,app,media,{**hashes,**verified},cache,scan_offset,focus)
+                        report,pairs,copies = discovery.select(r,app,media,{**hashes,**verified},cache,scan_offset,focus,window)
                         recovery["visual_scan"] = report
                         recovery["byte_duplicates"] = copies
                         visuals = pairs
@@ -495,6 +495,7 @@ def main(args,r,app,recheck):
     parser.add_argument("--recover",action="store_true")
     parser.add_argument("--visual-scan",action="store_true",help="find visual candidates in the active case")
     parser.add_argument("--visual-offset",type=int)
+    parser.add_argument("--visual-window",type=int)
     parser.add_argument("--visual-focus",metavar="SHA256")
     parser.add_argument("--save-cache",metavar="NEW")
     parser.add_argument("--reuse-cache",nargs=2,metavar=("CACHE","SHA256"))
@@ -516,6 +517,8 @@ def main(args,r,app,recheck):
     a = parser.parse_args(args)
     if a.visual_scan and (not a.recover or a.visual):
         parser.error("use --visual-scan with --recover and without --visual")
+    if a.visual_window is not None and (not a.visual_scan or a.visual_window<0):
+        parser.error("use --visual-window with --visual-scan")
     if a.visual_focus is not None and (not a.visual_scan or not re.fullmatch("[a-f0-9]{64}",a.visual_focus)):
         parser.error("use --visual-focus SHA256 with --visual-scan")
     if a.visual_offset is not None and (not a.visual_scan or a.visual_offset<0):
@@ -576,7 +579,7 @@ def main(args,r,app,recheck):
     def examine():
         return inspect(r,app,a.offset,0 if a.brief and not a.recover else a.limit,a.investigate,
                        a.artifact,a.candidate_offset,a.registered,a.tree,a.document_offset,a.compare,
-                       a.candidate_limit or 3,a.recover,a.origin,a.print_image,a.archive,a.visual,session,cache,(a.visual_offset or 0) if a.visual_scan else None,a.visual_focus)
+                       a.candidate_limit or 3,a.recover,a.origin,a.print_image,a.archive,a.visual,session,cache,(a.visual_offset or 0) if a.visual_scan else None,a.visual_focus,a.visual_window or 0)
     if session:
         return session.run(examine,workspace)
     result = examine()

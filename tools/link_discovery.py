@@ -51,8 +51,9 @@ def shortlist(r,app,helper,items):
         if a!=b and key not in seen:
             pairs.append(list(key))
             seen.add(key)
-    return dict(pairs=pairs,sizes=sizes,decoded=len(selected)-len(record["skipped"]),
-                low_signal=record["low_signal"],omitted=record["omitted"])
+    decoded = sorted(set(selected)-{selected[i] for i in record["skipped"]})
+    return dict(pairs=pairs,sizes=sizes,decoded=decoded,
+                low_signal=[selected[i] for i in record["low_signal"]],omitted=record["omitted"])
 
 
 def validate(index,n):
@@ -61,9 +62,11 @@ def validate(index,n):
     sizes = index["sizes"]
     if (not isinstance(sizes,dict) or not sizes.keys()<={str(i) for i in range(n)}
             or not all(type(v) is int and 0<v<=MAX_IMAGE for v in sizes.values())
-            or not all(type(index[k]) is int for k in ("decoded","low_signal","omitted"))
-            or not 0<=index["low_signal"]<=index["decoded"]<=len(sizes)
-            or not 0<=index["omitted"]<=n*n or not isinstance(index["pairs"],list)):
+            or any(not isinstance(v,list) or not all(type(i) is int and str(i) in sizes for i in v)
+                   or v!=sorted(set(v)) for v in (index["decoded"],index["low_signal"]))
+            or not set(index["low_signal"])<=set(index["decoded"])
+            or type(index["omitted"]) is not int or not 0<=index["omitted"]<=n*n
+            or not isinstance(index["pairs"],list)):
         raise ValueError("invalid scan counts")
     seen = set()
     for pair in index["pairs"]:
@@ -71,23 +74,54 @@ def validate(index,n):
                 or pair[0]>=pair[1] or tuple(pair) in seen):
             raise ValueError("invalid candidate indices")
         seen.add(tuple(pair))
-    if len({i for pair in seen for i in pair})>index["decoded"]:
+    if not {i for pair in seen for i in pair}<=set(index["decoded"]):
         raise ValueError("invalid candidate coverage")
 
 
-def select(r,app,media,documents,cache,offset,focus):
+def selection(buckets,focus,window):
+    """Cover every pair of blocks without exceeding the native memory limit."""
+    items = [(paths[0],pin) for pin,paths in buckets.items()]
+    if focus and focus not in buckets:
+        raise ValueError("focus must be a digest in the active visual selection")
+    if len(items)<=MAX_IMAGES:
+        if window:
+            raise ValueError("unknown visual window")
+        return items,1
+    if focus:
+        others = [p for p in items if p[1]!=focus]
+        size = MAX_IMAGES-1
+        if window*size>=len(others):
+            raise ValueError("unknown visual window")
+        return [(buckets[focus][0],focus),*others[window*size:(window+1)*size]],(len(others)+size-1)//size
+    size = MAX_IMAGES//2
+    blocks = (len(items)+size-1)//size
+    total = blocks*(blocks-1)//2
+    if window>=total:
+        raise ValueError("unknown visual window")
+    left = 0
+    while window>=blocks-left-1:
+        window -= blocks-left-1
+        left += 1
+    right = left+1+window
+    return items[left*size:(left+1)*size]+items[right*size:(right+1)*size],total
+
+
+def select(r,app,media,documents,cache,offset,focus,window):
     buckets = defaultdict(list)
     for path,pin in sorted(documents.items()):
         if Path(path).suffix.casefold() in (".jpg",".jpeg",".png"):
             buckets[pin].append(path)
-    items = [(paths[0],pin) for pin,paths in buckets.items()][:MAX_IMAGES]
+    items,total = selection(buckets,focus,window)
+    copies = [dict(first=paths[0],second=k,sha256=pin) for pin,paths in buckets.items()
+              if not focus or pin==focus for k in paths[1:]]
     stats = dict(scope="active_case_png_jpeg",files=sum(map(len,buckets.values())),
-                 distinct=len(buckets),byte_copies=sum(len(x)-1 for x in buckets.values()),
+                 distinct=len(buckets),byte_copies=len(copies),window=window,windows=total,
+                 next_window=window+1 if window+1<total else None,focused=bool(focus),
                  outside_limit=len(buckets)-len(items),human_review_required=True,
                  coverage_complete=False,available=False)
     if sys.platform!="darwin" or not all(Path(x).is_file() and os.access(x,os.X_OK)
             for x in ("/usr/bin/sandbox-exec","/usr/bin/swift")):
-        return dict(stats,reason="isolated_macos_decoder_unavailable"),[],[]
+        return dict(stats,reason="isolated_macos_decoder_unavailable",focus_state="unavailable" if focus else None),[],copies
     helper = Path(__file__).with_name("image_compare.swift")
     version = media.comparison_version(r)
     if cache.visual_sha256 not in (None,version):
@@ -100,8 +134,9 @@ def select(r,app,media,documents,cache,offset,focus):
     validate(index,len(items))
     pairs = index["pairs"]
     if focus:
-        if focus not in {pin for _,pin in items}:
-            raise ValueError("focus must be a digest in the active visual selection")
+        pos = next(i for i,(_,pin) in enumerate(items) if pin==focus)
+        stats["focus_state"] = ("skipped" if pos not in index["decoded"] else
+                                "low_signal" if pos in index["low_signal"] else "decoded")
         pairs = [(i,j) for i,j in pairs if focus in (items[i][1],items[j][1])]
     if offset>len(pairs):
         raise ValueError("invalid visual offset")
@@ -115,10 +150,8 @@ def select(r,app,media,documents,cache,offset,focus):
             break
         remaining -= needed
         page.append((*items[left],*items[right]))
-    stats.update(available=True,decoded=index["decoded"],skipped=len(items)-index["decoded"],
-                 crop_leads_per_image=4,omitted_crop_leads=index["omitted"],low_signal=index["low_signal"],
-                 focused=bool(focus),candidates=len(pairs),returned=len(page),
+    stats.update(available=True,decoded=len(index["decoded"]),skipped=len(items)-len(index["decoded"]),
+                 crop_leads_per_image=4,omitted_crop_leads=index["omitted"],low_signal=len(index["low_signal"]),
+                 candidates=len(pairs),returned=len(page),
                  next_offset=offset+len(page) if offset+len(page)<len(pairs) else None)
-    # Exact copies do not require a decoder. Keep them out of the similarity budget.
-    copies = [dict(first=paths[0],second=k,sha256=pin) for pin,paths in buckets.items() for k in paths[1:]]
     return stats,page,copies

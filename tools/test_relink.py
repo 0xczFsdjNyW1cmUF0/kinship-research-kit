@@ -93,8 +93,20 @@ class Relink(unittest.TestCase):
         import runpy
         media = runpy.run_path(str(test_case.CODE/"tools/link_media.py"))
         scan = runpy.run_path(str(test_case.CODE/"tools/link_discovery.py"))
-        good = dict(pairs=[[0,1]],sizes={"0":100,"1":100},decoded=2,low_signal=0,omitted=0)
+        good = dict(pairs=[[0,1]],sizes={"0":100,"1":100},decoded=[0,1],low_signal=[],omitted=0)
         scan["validate"](good,2)
+        maximum = scan["MAX_IMAGES"]
+        many = {str(i):[str(i)] for i in range(maximum+1)}
+        last = str(maximum)
+        for k in range(3):
+            block,n = scan["selection"](many,None,k)
+            self.assertEqual(n,3)
+            self.assertLessEqual(len(block),maximum)
+        second,n = scan["selection"](many,last,1)
+        self.assertEqual(n,2)
+        self.assertEqual(second,[(last,last),(str(maximum-1),str(maximum-1))])
+        with self.assertRaises(ValueError):
+            scan["selection"](many,last,n)
         for edit in (dict(decoded=-1),dict(low_signal=3),dict(omitted=-1),
                      dict(pairs=[[0,1],[1,8]]),dict(pairs=[[0,1],[0,1]])):
             with self.assertRaises(ValueError):
@@ -102,6 +114,34 @@ class Relink(unittest.TestCase):
         pair = dict(first_size=[40,40],second_size=[60,60],relation="same_layout",full_score=1)
         self.assertTrue(media["valid_comparison"](pair))
         self.assertFalse(media["valid_comparison"](dict(pair,full_score=0)))
+
+    def test_scan_pages_and_unreadable_focus(self):
+        import runpy
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        scan = runpy.run_path(str(test_case.CODE/"tools/link_discovery.py"))
+        api = runpy.run_path(str(test_case.CODE/"tools/link_session.py"))
+        index = dict(pairs=[[0,1],[0,2]],sizes={str(k):30*1024**2 for k in range(3)},
+                     decoded=[0,1,2],low_signal=[2],omitted=0)
+        cache = SimpleNamespace(derive=lambda *args:index,visual_sha256=None)
+        media = SimpleNamespace(comparison_version=lambda r:"version")
+        files = {"a.jpg":"a","b.jpg":"b","c.jpg":"c","d.jpg":"d","e.jpg":"d"}
+        with patch.object(scan["sys"],"platform","darwin"),patch.object(
+                scan["Path"],"is_file",return_value=True),patch.object(scan["os"],"access",return_value=True):
+            def select(offset,focus):
+                return scan["select"](None,None,media,files,cache,offset,focus,0)
+            first,pairs,duplicates = select(0,None)
+            self.assertEqual((len(pairs),first["next_offset"],len(duplicates)),(1,1,1))
+            self.assertEqual(select(1,None)[1],[("a.jpg","a","c.jpg","c")])
+            self.assertEqual(select(0,"c")[0]["focus_state"],"low_signal")
+            self.assertEqual(select(0,"c")[2],[])
+            self.assertEqual(select(0,"d")[0]["focus_state"],"skipped")
+        report = dict(revision=1,recovery=dict(items=[],visual_scan=first,byte_duplicates=duplicates))
+        answer = api["Session"].answer(None,{"visual":0},report)
+        self.assertEqual(answer["byte_duplicates"],duplicates)
+        self.assertFalse(answer["coverage_complete"])
+        with self.assertRaises(ValueError):
+            api["Session"].answer(None,{"visual":True},report)
 
     def test_move_conflict_and_multiple_copies(self):
         digest = sha256(b"example").hexdigest()
