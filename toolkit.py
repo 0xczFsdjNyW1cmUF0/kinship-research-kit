@@ -287,7 +287,7 @@ def doctor(args):
     options = parser.parse_args(args)
     windows = os.name == "nt"
     problems = []
-    if sys.version_info < ((3, 13) if windows else (3, 11)):
+    if runtime_problem(sys.version_info,windows):
         problems.append("python-version")
     if sys.platform not in {"darwin", "linux", "win32"}:
         problems.append("unsupported-platform")
@@ -418,6 +418,13 @@ def lookup(argv):
     return "store",args
 
 
+def runtime_problem(version,windows):
+    minimum = (3,13) if windows else (3,11)
+    if version<minimum:
+        return dict(schema=1,ready=False,error="unsupported_python",network_authorized=False,
+                    minimum_python="%d.%d"%minimum,next_step="use_verified_doctor_interpreter")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     location=parser.add_mutually_exclusive_group()
@@ -435,6 +442,10 @@ def main():
         if a.workspace or a.profile:
             parser.error(a.command+" does not use a workspace")
         return doctor(a.args) if a.command=="doctor" else versions(a.args)
+    problem = runtime_problem(sys.version_info,os.name=="nt")
+    if problem:
+        print(json.dumps(problem))
+        return 2
     if os.name == "nt" and a.command in {"pace", "library", "transfer", "disk"}:
         print(json.dumps(dict(error="platform_unavailable",command=a.command,network_authorized=False)))
         return 2

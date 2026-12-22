@@ -4,10 +4,10 @@
 
 ## One local visit
 
-After project checks, use one call for a log review, citation and file recheck. Supply a reviewed catalog and a JSON question on stdin. Allow registered files only within the approved scope. Keep stdout private.
+Reuse the absolute Python path that passed doctor (3.11+ on POSIX, 3.13+ on Windows). A new shell may select a different interpreter. After project checks, use one call for a log review, citation and file recheck. Supply a reviewed catalog and a JSON question on stdin. Allow registered files only within the approved scope. Keep stdout private.
 
 ```sh
-python3 -IB -X utf8 toolkit.py --workspace "$CASE" lookup --session --visit --registered --catalog "$CAT" "$SHA" < question.json
+"$PYTHON" -IB -X utf8 toolkit.py --workspace "$CASE" lookup --session --visit --registered --catalog "$CAT" "$SHA" < question.json
 ```
 
 `{"person":"P1","tree":"tree.ged","tree_sha256":"…","xref":"I1","event":"BIRT","claims":{"offset":0,"limit":10}}`

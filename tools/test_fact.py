@@ -20,6 +20,16 @@ class Fact(unittest.TestCase):
         if not rc:
             return json.loads(raw)
 
+    def test_visit_interpreter(self):
+        import runpy
+        from pathlib import Path
+        check = runpy.run_path(str(Path(__file__).parent.parent/"toolkit.py"))["runtime_problem"]
+        for windows,minor in ((False,11),(True,13)):
+            self.assertIsNone(check((3,minor),windows))
+            answer = check((3,minor-1),windows)
+            self.assertFalse(answer["ready"])
+            self.assertEqual(answer["minimum_python"],"3."+str(minor))
+
     def test_visit_citation_scope(self):
         import runpy
         from pathlib import Path
