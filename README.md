@@ -40,6 +40,8 @@ Two ways to save time and context on 100 known IDs, with the same 947 matches.
 
 **Budget for the first visit.** In a blind trial with skill 1.80.0, an agent using Kit took 14 min 31 s and 62,833 tokens excluding cached input. The agent using the skill alone took 4 min 07 s and 38,227 tokens. The Kit run also migrated and checked the case. The savings below apply to specific lookups once the case is ready.
 
+**Four tasks on a prepared case.** Six fresh agents ran three paired trials with skill 1.81.0. Each checked a person’s search log, a GEDCOM citation, ten claims and a repeated file lookup. All seven result checks matched. Kit was faster in two pairs. Combined time fell from 345.2 to 305.0 seconds. **Total agent tokens were almost unchanged** (1,270,641 vs 1,267,913 including cached input). Agents knew which tools to use. Expected answers were hidden. These trials exclude migration and indexing.
+
 We compared skill 1.81.0 on its own with the same questions using Kit on a private copy. These are **response tokens** and elapsed command times on one Intel Mac. They exclude model reasoning, setup and indexing.
 
 | Question | Skill alone | With Kit | What matched |
@@ -60,13 +62,13 @@ The skill returned more context, including other events and 41 unassigned log en
 <details>
 <summary>Reproduce the file search comparison on 1,000 to 50,000 documents</summary>
 
-On an Intel Mac running other local checks, we measured two known terms in one pass and five successive questions. The first three numbers after file count are response tokens including the same skill output. Times are median milliseconds over two runs, including startup and Kit verification. Each method returned the same matches. Index creation is excluded.
+On an Intel Mac, we measured two known terms in one pass and five successive questions. The first three numbers after file count are response tokens including the same skill output. Times are median milliseconds over two runs, including startup and Kit verification. Each method returned the same matches. Index creation is excluded.
 
 | Files | Full files | Lines | Kit | Scan | Kit batch | 5 scans | Kit session |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 250 | 459 | 1368 | 514 |
-| 10000 | 5071 | 717 | 889 | 1039 | 1591 | 4979 | 1836 |
-| 50000 | 5071 | 717 | 889 | 4246 | 6113 | 21328 | 7220 |
+| 1000 | 4951 | 711 | 877 | 236 | 443 | 1278 | 524 |
+| 10000 | 5071 | 717 | 889 | 764 | 1128 | 3715 | 1307 |
+| 50000 | 5071 | 717 | 889 | 3230 | 4339 | 16417 | 5131 |
 
 <!-- KRK benchmark 0.1.0-rc.2 -->
 
