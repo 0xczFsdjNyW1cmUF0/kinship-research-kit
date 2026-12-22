@@ -18,6 +18,22 @@ Time commands with a monotonic clock through process exit, including interpreter
 
 Use `coverage_view.py LOG --person ID` and `store person ID --brief --json`. Compare every selected search ID with the Kit log IDs. Both returned the same seven IDs. The skill included 41 unassigned entries outside this selection. The complete response cost 12,357 tokens. The selected rows alone cost 1,592. The Kit response took 1,452 and also reported claims and gaps. These rows did not establish confirmed page coverage. Check the broader log when the identity is uncertain.
 
+### Agent visits
+
+Three pairs of fresh Astra Medium agents on an Intel Mac worked offline on separate verified copies of the same migrated case. Each agent read the same skill 1.81.0 and received the same questions and instruction to minimize tool calls. The assigned workflow was visible. The answer key was hidden. The order was skill first, Kit first, skill first. Both groups used the same absolute Python 3.13 interpreter. Setup, migration and indexing happened before timing.
+
+The skill group used coverage_view.py, gedcom_sources.py and local file checks. The Kit group used one visit with a pinned catalog and a JSON question. The tasks checked linked log rows, unassigned count, coverage limits, source title, page, support and opposition with primary file hashes for ten claims, and a repeat file check. All agents passed these seven checks. Primary byte matches can coexist with unresolved composite references.
+
+| Pair | Tool calls | Elapsed seconds | Total agent tokens |
+|---|---:|---:|---:|
+| 1 | 9 → 6 | 90.9 → 58.5 | 267,932 → 151,613 |
+| 2 | 12 → 10 | 106.0 → 81.8 | 356,555 → 258,092 |
+| 3 | 12 → 6 | 98.9 → 70.8 | 318,351 → 162,398 |
+
+Each column shows skill alone → skill plus Kit. Counts include agent tool calls throughout each turn. Total tokens include cached input and output including reasoning. Excluding cached input gives 88,116 → 78,812 tokens. Cached input accounts for 97.5% of the difference in total tokens. No cost estimate follows from these counts.
+
+In a separate pilot, the agents' default interpreter selected Python 3.9 for Kit, which failed during verification. Agents completed the tasks with custom scripts. Total tokens rose from 917,205 to 952,502. Kit now reports an unsupported runtime before opening the workspace. Reuse the absolute interpreter path verified by doctor. These measurements cover a single prepared case and task set.
+
 ### Mixed requests on a prepared case
 
 Measure the same migrated case using two separate processes (`fact --json`, `store person --brief --json`) and one `lookup --session --catalog CAT SHA` with `detail:true` on both the event and the exact person ID. Take the median of three pairs, reversing order in the second pair. Compare parsed JSON for both answers. Include the session header in the count. The pair took 10.30 s separately and 5.43 s together (1,827 and 1,853 tokens). Selecting `logs:true` instead of person details kept the same seven CSV rows and gaps in 902 tokens including the event and header. It omits person context and card history.

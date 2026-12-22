@@ -40,7 +40,7 @@ Two ways to save time and context on 100 known IDs, with the same 947 matches.
 
 **Budget for the first visit.** In a blind trial with skill 1.80.0, an agent using Kit took 14 min 31 s and 62,833 tokens excluding cached input. The agent using the skill alone took 4 min 07 s and 38,227 tokens. The Kit run also migrated and checked the case. The savings below apply to specific lookups once the case is ready.
 
-**Four tasks on a prepared case.** Six fresh agents ran three paired trials with skill 1.81.0. Each checked a person’s search log, a GEDCOM citation, ten claims and a repeated file lookup. All seven result checks matched. Kit was faster in two pairs. Combined time fell from 345.2 to 305.0 seconds. **Total agent tokens were almost unchanged** (1,270,641 vs 1,267,913 including cached input). Agents knew which tools to use. Expected answers were hidden. These trials exclude migration and indexing.
+**Four checks in one call.** On a migrated case, `lookup --session --visit --registered` checked a person’s log, a GEDCOM citation and ten claims, then rechecked the files by ID. Across three pairs of fresh agents using skill 1.81.0, total tool calls fell from 33 to 22 and time from 295.8 to 211.1 seconds. **39.3% fewer total tokens** (942,838 → 572,103), or **10.6% fewer** excluding cached input. All seven answer checks matched. Agents knew the required tools and used the same Python 3.13 path. Reference answers were hidden. These results exclude migration and indexing. [Trial details and failed pilot](examples/research-benchmark.md).
 
 We compared skill 1.81.0 on its own with the same questions using Kit on a private copy. These are **response tokens** and elapsed command times on one Intel Mac. They exclude model reasoning, setup and indexing.
 
@@ -66,13 +66,13 @@ On an Intel Mac, we measured two known terms in one pass and five successive que
 
 | Files | Full files | Lines | Kit | Scan | Kit batch | 5 scans | Kit session |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 236 | 443 | 1278 | 524 |
-| 10000 | 5071 | 717 | 889 | 764 | 1128 | 3715 | 1307 |
-| 50000 | 5071 | 717 | 889 | 3230 | 4339 | 16417 | 5131 |
+| 1000 | 4951 | 711 | 877 | 265 | 482 | 1301 | 521 |
+| 10000 | 5071 | 717 | 889 | 839 | 1283 | 4329 | 1606 |
+| 50000 | 5071 | 717 | 889 | 7912 | 5164 | 18506 | 5676 |
 
 <!-- KRK benchmark 0.1.0-rc.2 -->
 
-The Kit session was faster on all three sizes. A single file scan was faster than one Kit batch at every size. A line filter gives the smallest response. Kit adds revision and file checks. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
+The Kit session was faster on all three sizes. One Kit batch beat a single scan only at 50,000 documents in this run. A line filter gives the smallest response. Kit adds revision and file checks. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
 
 </details>
 
