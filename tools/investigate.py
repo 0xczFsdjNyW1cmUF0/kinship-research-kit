@@ -208,6 +208,25 @@ def family(fields,fid,r):
                 next="Review missing reciprocal links and incomplete citations against original records.")
 
 
+def check_catalog(options,specs,r,app):
+    """Validate an optional visit pin. Audit data always comes from live inputs."""
+    if options.catalog is None:
+        return
+    data = r.reviewed_input(*options.catalog,"catalog")
+    cat = json.loads(data,object_pairs_hook=r.unique_object)
+    require(type(cat["schema"]) is int and cat["schema"]==1 and cat["workspace"]==r.workspace_id())
+    api = app.load("catalog",r.ROOT)
+    index = app.load("local_index",r.ROOT)
+    api.check_scope(cat,r,index)
+    api.check_policy_origins(cat,r)
+    key = app.load("dispatch",r.ROOT).selected_file(cat["tree"],{".ged"},index,tree=True)
+    require(key in app.load("intake",r.ROOT).scope(r,app)["trees"])
+    require(r.sha(r.read(key,exact=True))==cat["sha256"])
+    for name,q in specs:
+        if name=="family":
+            require(key==q["tree"] and cat["sha256"]==q["tree_sha256"])
+
+
 def investigate(raw,options,r,app,db,retired,header,guard):
     require(len(raw)<=65536)
     obj = json.loads(raw.decode("utf-8"),object_pairs_hook=r.unique_object)
@@ -223,6 +242,7 @@ def investigate(raw,options,r,app,db,retired,header,guard):
     with r._sqlite_guard["directory_lock"](r.ROOT/"evidence-v1",root):
         require(os.path.samestat(root,r.ROOT.lstat()))
         r.verify_documents(db,retired,True)
+        check_catalog(options,specs,r,app)
         api = app.load("evidence",r.ROOT)
         snap = api.Snapshot(db,header["revision"],r.case_format,r.boundary)
         tables = {name:{k:item["fields"] for k,item in snap.rows[name].items()}
@@ -278,6 +298,7 @@ def investigate(raw,options,r,app,db,retired,header,guard):
         r.verify_documents(db,retired,True)
         result = (dict(**header,results=results,order=order,authorized=False,coverage_complete=False)
                   if isinstance(obj,list) else results[0])
+        check_catalog(options,specs,r,app)
         require(fact.scan_snapshot(db,r)==scans)
         if holds or scans[1]:
             result.update(status_code=2,next_step="human_scan_review")

@@ -18,6 +18,8 @@ Omit `--registered` unless authorized. A list shares one verified snapshot and r
 
 ## One local visit
 
+The same audit questions also work with the visit command below. It requires --registered. Without permission, use investigate for families and relations. An optional catalog must match the workspace and tree. The audit uses current inputs.
+
 Reuse the absolute Python path that passed doctor (3.11+ on POSIX, 3.13+ on Windows). A new shell may select a different interpreter. After project checks, use one call for a log review, citation and file recheck. Supply a reviewed catalog and a JSON question on stdin. Allow registered files only within the approved scope. Keep stdout private.
 
 ```sh

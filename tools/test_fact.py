@@ -51,6 +51,11 @@ class Fact(unittest.TestCase):
         def run(q,*flags,rc=0):
             return json.loads(self.cli("investigate",*flags,data=json.dumps(q),rc=rc,profile=True))
         rel = run({"scope":"relations"})
+        visit = ("lookup","--session","--visit","--registered")
+        for extra in ((),("--catalog",*self.args)):
+            out = self.cli(*visit,*extra,data=json.dumps({"scope":"relations"}))
+            self.assertEqual(rel,json.loads(out))
+        self.cli(*visit,"--catalog",self.catalog,"0"*64,data=json.dumps({"scope":"relations"}),rc=1)
         self.assertIn("claim_links",rel["covered_checks"])
         self.assertEqual(rel["risk"],["R1"])
         self.assertEqual(rel["relations"][0]["support"],["A1"])

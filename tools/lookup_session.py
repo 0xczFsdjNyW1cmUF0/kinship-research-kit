@@ -260,6 +260,8 @@ def direct_citation(fields,entry,xref,event):
 def visit(raw,options,r,app,db,retired,header,guard):
     require(len(raw)<=65536)
     q = json.loads(raw.decode("utf-8"),object_pairs_hook=r.unique_object)
+    if isinstance(q,list) or isinstance(q,dict) and ("scope" in q or "family" in q):
+        return app.load("investigate",r.ROOT).investigate(raw,options,r,app,db,retired,header,guard)
     event_keys = {"tree","tree_sha256","xref","event"}
     require(isinstance(q,dict) and not q.keys()-event_keys-{"person","claims","check_search"})
     params = dict(registered=True,claims=q.get("claims",{"offset":0,"limit":10}),limit=100)
@@ -335,7 +337,8 @@ def main(args,r,app,*,investigation=False):
         require(args in ([],["--registered"]))
     if args==["--schema"]:
         print(r.search_json(dict(schema=1,example=EXAMPLE,repeat={"registered":True,"claims":["C1"]},
-              visit=dict(flags=["--visit","--registered"],stdin="one JSON object, then EOF",
+              investigations=["relations","inventory","family"],
+              visit=dict(flags=["--visit","--registered"],stdin="one JSON object or list of audits, then EOF",
                          optional=["person","claims","check_search"],event_group=["tree","tree_sha256","xref","event"]),
               fields=FIELDS,default_fields=["links"],max_claims=100,page_size="limit 1..100",
               offsets=["documents_offset","history_offset","event_offset"],catalog_required_for="event",
