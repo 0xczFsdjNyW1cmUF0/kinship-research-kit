@@ -19,6 +19,29 @@ class LocalFirst(unittest.TestCase):
         if not rc:
             return json.loads(raw)
 
+    def test_batch_checks_pins_after_composition(self):
+        from pathlib import Path
+        import runpy
+        from types import SimpleNamespace
+        verified = runpy.run_path(str(Path(__file__).with_name("local_first.py")))["verified_claims"]
+        pin = self.work/"registered.pdf"
+        pin.write_bytes(b"first")
+        snapshot = SimpleNamespace(rows={"artifacts":{"A1":{"line":2,"fields":{}}}},
+            claim=lambda *args,**kwargs:dict(state="present",support=["A1"],against=[]))
+        evidence = SimpleNamespace(Snapshot=lambda *args:snapshot)
+        app = SimpleNamespace(load=lambda *args:evidence)
+        r = SimpleNamespace(ROOT=self.work,revision=lambda db:1,case_format={},boundary={})
+        def inventory(r,app,pins):
+            self.assertEqual(pins,[(2,{})])
+            return dict(documents={},registered={"registered.pdf":sha256(pin.read_bytes()).hexdigest()},
+                        redacted=0,foreign_cases=0)
+        verified.__globals__.update(inventory_snapshot=inventory,claim_index=lambda *a,**kw:None,
+                                    report=lambda *a,**kw:{})
+        params = SimpleNamespace(registered=True,claims=["C1"],limit=1)
+        with self.assertRaisesRegex(ValueError,"inventory changed"):
+            verified(params,r,app,SimpleNamespace(execute=lambda sql:[]),set(),project=dict,
+                     finish=lambda rows:pin.write_bytes(b"second"))
+
     def test_prefer_cited_match_preserve_fallback(self):
         from pathlib import Path
         import runpy
@@ -125,9 +148,10 @@ class LocalFirst(unittest.TestCase):
         self.assertEqual(result["next_step"],"human_scan_review")
         self.assertEqual(result["scan_holds"][0]["status"],"pending")
         lines = "".join(json.dumps(dict(claim=result["claim_id"],detail=d))+chr(10) for d in (True,False))
+        lines += json.dumps(dict(claims=[result["claim_id"]],registered=True,fields=["text"]))+chr(10)
         out = self.cli("lookup","--session",data=lines)
-        ready,full,brief = map(json.loads,out.splitlines())
+        ready,full,brief,batch = map(json.loads,out.splitlines())
         self.assertTrue(ready["ready"])
-        for answer in (full,brief):
+        for answer in (full,brief,batch):
             self.assertEqual(answer["next_step"],"human_scan_review")
             self.assertEqual(answer["status_code"],2)

@@ -2,6 +2,19 @@
 
 [Overview and results](README.md) · [Agent setup](AGENT-SETUP.md) · [Русский](GUIDE.md)
 
+## A mixed review in one session
+
+After project checks, run `lookup --session --schema` for the request template. Start `lookup --session --catalog CAT SHA`, wait for `ready=true`, then send one JSON line at a time. Only use `registered:true` when authorized to check registered files outside the ordinary inventory.
+
+```jsonl
+{"review":{"registered":true,"person":"P1","event":["I1","BIRT"],"claims":{"offset":0,"limit":10}}}
+{"registered":true,"claims":["C1","C2","C1"],"fields":["links","history"],"documents_offset":0,"history_offset":0}
+```
+
+The first answer includes `log_ids`, the count of unassigned log rows, `citation.events[].fields` (line, level, tag, value) and the first ten claims in CSV order. Person, event and claims are independent. Compare the tree digest and identity before drawing conclusions. The second request checks the files again. Up to 100 IDs share one inventory check per request. Repeats reference unique results by zero-based `order`.
+
+Default `links` lists support, opposition and primary file matches (`verified`). Inspect `states`, `registered` and `gaps` for partial references and conflicts. A byte match cannot establish kinship. Add `documents`, `history`, `subjects` or `text` as needed. For each selected section, follow `next_documents_offset`, `next_history_offset` or `citation.next_offset` via `event_offset`. Page size `limit` is 1–100 per document, history or event list, default 5. `subjects` and `log_ids` are complete lists. `claims.limit` defaults to 10. Advance the CSV range with `claims.offset` from `next_claim_offset`. Stop on errors or `status_code=2` for human review. Keep responses private.
+
 ## One case workflow
 
 After [environment checks](AGENT-SETUP.md), append these commands to `python3 -IB -X utf8 toolkit.py --profile "$PROFILE"`. Keep full reports private.

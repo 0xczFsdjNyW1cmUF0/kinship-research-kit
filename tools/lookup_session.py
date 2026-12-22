@@ -19,6 +19,128 @@ def token(value):
     return value
 
 
+FIELDS = ("links","documents","history","subjects","text")
+DOCS = ("support","against")
+HISTORY = ("confirmed_searches","unconfirmed_searches","scan_holds")
+EXAMPLE = dict(review=dict(registered=True,person="P1",event=["I1","BIRT"],claims=dict(offset=0,limit=10)))
+
+
+def number(obj,key,default,low=0,high=2**63-1):
+    value = obj.get(key,default)
+    require(type(value) is int and low<=value<=high)
+    return value
+
+
+def projection(item,fields,documents,history,limit):
+    result = {k:item[k] for k in ("counts","gaps","registered","next_step")}
+    result["id"] = item["claim_id"]
+    for name,keys,start,selected in (
+            ("documents",DOCS,documents,fields.intersection(("links","documents"))),
+            ("history",HISTORY,history,"history" in fields)):
+        total = max(item["counts"][key] for key in keys)
+        end = start+limit if selected else 0
+        result["next_"+name+"_offset"] = end if selected and end<total else None
+        if selected:
+            page = {k:item[k][start:end] for k in keys}
+            if name=="history":
+                result.update(page)
+                continue
+            if "documents" in fields:
+                result["documents"] = page
+            if "links" in fields:
+                states = {}
+                for side,rows in page.items():
+                    result[side] = [row["artifact_id"] for row in rows]
+                    for row in rows:
+                        states[row["artifact_id"]] = dict(primary=row["registered"]["primary"],
+                            reference=row["reference_state"],hash_state=row["hash_state"],
+                            shared=row.get("shared_source_review",False))
+                result["verified"] = [aid for aid,state in states.items() if state["primary"]=="verified"]
+                result["states"] = states
+    if "subjects" in fields:
+        result["subjects"] = item["subjects"]
+    if "text" in fields:
+        result.update(status=item["status"],text=item["text"],truncated=item["truncated"])
+    return result
+
+
+def batch(obj,options,r,app,db,retired,header):
+    allowed = {"registered","claims","fields","documents_offset","history_offset","limit"}
+    combined = "review" in obj
+    if combined:
+        require(set(obj)=={"review"})
+        obj = obj["review"]
+        allowed.update(("person","event","event_offset"))
+    require(isinstance(obj,dict) and "claims" in obj and not obj.keys()-allowed)
+    require(obj.get("registered") is True)
+    fields = obj.get("fields",["links"])
+    require(isinstance(fields,list) and fields and all(k in FIELDS for k in fields))
+    require(len(fields)==len(set(fields)))
+    selected = set(fields)
+    docs = number(obj,"documents_offset",0)
+    history = number(obj,"history_offset",0)
+    limit = number(obj,"limit",5,1,100)
+    require(not docs or selected.intersection(("links","documents")))
+    require(not history or "history" in selected)
+    if combined:
+        require("person" in obj or "event" in obj)
+        require("event" in obj or "event_offset" not in obj)
+        if "person" in obj:
+            pid = token(obj["person"])
+            reg = r.review["registers"](db,r.boundary,r.REGISTERS)
+            require(pid in r.review["persons"](reg))
+        if "event" in obj:
+            pair = obj["event"]
+            require(options.catalog and isinstance(pair,list) and len(pair)==2)
+            query = SimpleNamespace(xref=token(pair[0]),event=token(pair[1]),also=[],brief=False,
+                catalog=options.catalog[0],digest=options.catalog[1],offset=number(obj,"event_offset",0),limit=limit)
+    result = dict(**header,authorized=False,coverage_complete=False,kinship_verified=False,
+                  independence_verified=False,details_omitted=True,fields=fields)
+    result["independent_queries"] = combined
+    ids = obj["claims"]
+    if isinstance(ids,dict):
+        require(not ids.keys()-{"offset","limit"})
+        start = number(ids,"offset",0)
+        end = start+number(ids,"limit",10,1,100)
+        rows = app.load("evidence",r.ROOT).Snapshot(db,header["revision"],r.case_format,r.boundary).rows["claims"]
+        ids = sorted(rows,key=lambda key:rows[key]["line"])[start:end]
+        result.update(total_claims=len(rows),next_claim_offset=end if end<len(rows) else None)
+    require(isinstance(ids,list) and 1<=len(ids)<=100)
+    unique = list(dict.fromkeys(map(token,ids)))
+    result["order"] = [unique.index(key) for key in ids]
+    params = SimpleNamespace(claims=unique,registered=True,limit=sys.maxsize)
+    r.verify_documents(db,retired,True)
+    local = app.load("local_first",r.ROOT)
+    def project(item):
+        for k in ("inventory_count","redacted","foreign_cases"):
+            result[k] = item[k]
+        return projection(item,selected,docs,history,limit)
+    def finish(rows):
+        result["claims"] = rows
+        hold = any(row["next_step"]=="human_scan_review" for row in result["claims"])
+        if combined:
+            if "person" in obj:
+                person = r.review["person"](db,reg,pid,True)
+                result.update(person=pid,log_ids=[row["id"] for row in person["logs"]],
+                    unassigned=sum(not r.review["split_ids"](row,"target_person_ids")
+                                   for _,_,_,row in reg.get("log",[])),person_gaps=person["gaps"])
+                hold |= any(row.get("scan_reviews") for k in ("searches","unconfirmed") for row in person[k])
+            if "event" in obj:
+                event = app.load("fact",r.ROOT).locked(query,r,app,db,snapshot_retired=retired)
+                hold |= event["next_step"]=="human_scan_review"
+                if query.offset+limit>=event["counts"]["events"]:
+                    event["next_offset"] = None
+                for entry in event["events"]:
+                    entry["fields"] = [f for f in entry["fields"] if f[2] in ("SOUR","TITL","PAGE")]
+                result["citation"] = {k:event[k] for k in ("events","tree_sha256","person_id","gaps",
+                                      "counts","next_step","next_offset","verified_fact")}
+        if hold:
+            result.update(status_code=2,next_step="human_scan_review")
+    local.verified_claims(params,r,app,db,retired,project=project,finish=finish)
+    r.verify_documents(db,retired,True)
+    return result
+
+
 def request(line,options,r,app,db,retired,header):
     obj = json.loads(line,object_pairs_hook=r.unique_object)
     require(isinstance(obj,dict))
@@ -66,6 +188,8 @@ def request(line,options,r,app,db,retired,header):
     root = r.ROOT.lstat()
     with r._sqlite_guard["directory_lock"](r.ROOT/"evidence-v1",root):
         require(os.path.samestat(root,r.ROOT.lstat()))
+        if "claims" in obj or "review" in obj:
+            return r.search_json(batch(obj,options,r,app,db,retired,header))
         if "claim" in obj:
             require(not obj.keys()-{"claim","registered","detail","offset"})
             params.claim = token(obj["claim"])
@@ -101,6 +225,13 @@ def main(args,r,app):
     p = argparse.ArgumentParser(prog="lookup --session",allow_abbrev=False)
     p.add_argument("--catalog",nargs=2,metavar=("CATALOG","SHA256"))
     p.add_argument("--file",nargs=2,metavar=("FILE","SHA256"))
+    if args==["--schema"]:
+        print(r.search_json(dict(schema=1,example=EXAMPLE,repeat={"registered":True,"claims":["C1"]},
+              fields=FIELDS,default_fields=["links"],max_claims=100,page_size="limit 1..100",
+              offsets=["documents_offset","history_offset","event_offset"],catalog_required_for="event",
+              order="zero-based indices into unique claims",verified="primary SHA-256 only",
+              stop="status_code 2 requires human review",authorized=False)))
+        return
     options = p.parse_args(args)
     require(not options.file or options.catalog)
     compat = app.load("skill_changes",r.ROOT)

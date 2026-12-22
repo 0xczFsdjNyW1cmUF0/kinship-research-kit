@@ -20,6 +20,40 @@ class Fact(unittest.TestCase):
         if not rc:
             return json.loads(raw)
 
+    def test_session_pages(self):
+        import runpy
+        from pathlib import Path
+        project = runpy.run_path(str(Path(__file__).with_name("lookup_session.py")))["projection"]
+        sections = dict(support=[1,2],against=[],confirmed_searches=[3,4,5],unconfirmed_searches=[],scan_holds=[])
+        item = dict(**sections,counts={k:len(v) for k,v in sections.items()},gaps=["hash_conflict"],
+                    next_step="verify_artifact_hash",claim_id="C1",registered={},status="private")
+        row = project(item,{"history","documents"},1,0,1)
+        self.assertEqual(row["documents"]["support"],[2])
+        self.assertIsNone(row["next_documents_offset"])
+        self.assertEqual(row["confirmed_searches"],[3])
+        self.assertEqual(row["next_history_offset"],1)
+        self.assertNotIn("status",row)
+        self.assertEqual(row["gaps"],item["gaps"])
+
+    def test_session_review(self):
+        review = dict(registered=True,person="P1",event=["I1","BIRT"],claims=dict(offset=0,limit=10))
+        requests = [dict(review=review),dict(registered=True,claims=["C1"]*100,fields=["history"],
+                    documents_offset=0,history_offset=0,limit=1)]
+        out = self.cli("lookup","--session","--catalog",*self.args,
+                       data="".join(json.dumps(q)+chr(10) for q in requests))
+        ready,first,repeat = map(json.loads,out.splitlines())
+        self.assertEqual(first["revision"],ready["revision"])
+        self.assertEqual(first["citation"]["tree_sha256"],self.fact()["tree_sha256"])
+        self.assertFalse(first["coverage_complete"])
+        self.assertEqual(first["claims"][0]["id"],"C1")
+        self.assertEqual(repeat["order"],[0]*100)
+        self.assertEqual(len(repeat["claims"]),1)
+        self.assertIsNone(repeat["claims"][0]["next_documents_offset"])
+        self.assertEqual(json.loads(self.cli("lookup","--session","--schema"))["example"],requests[0])
+        self.assertNotIn("support",repeat["claims"][0])
+        self.assertEqual(first["claims"][0]["gaps"],repeat["claims"][0]["gaps"])
+        self.assertIn("confirmed_searches",repeat["claims"][0])
+
     def test_mixed_session(self):
         requests = [{"person":"P1","detail":True},{"event":["I1","BIRT"],"detail":True},{"claim":"C1","registered":True},
                     {"term":"Demo"},{"person":"P1","logs":True}]
@@ -46,7 +80,12 @@ class Fact(unittest.TestCase):
             self.assertFalse(missing["exact_id"])
 
     def test_session_rejects_bad_requests(self):
-        for line in ('{"person":"P1","person":"P2"}','{"claim":"C1","apply":true}',
+        for line in ('{"claims":["C1"]}','{"claims":["C1"],"registered":1}',
+                     '{"claims":["C1"],"registered":true,"fields":["history"],"documents_offset":1}',
+                     json.dumps({"registered":True,"claims":["C1"]*101}),'{"registered":true,"claims":[]}',
+                     '{"registered":true,"claims":["C1"],"fields":["unknown"]}','{"registered":true,"claims":["C1"],"limit":true}',
+                     '{"registered":true,"claims":["C1"],"history_offset":-1}','{"registered":true,"claims":["C1","missing"]}',
+                     '{"person":"P1","person":"P2"}','{"claim":"C1","apply":true}',
                      '{"event":["I1","BIRT"]}', '{"person":"P1","term":null,"logs":true}'):
             out = self.cli("lookup","--session",data=line+"\n",rc=1)
             ready,failed = map(json.loads,out.splitlines())
