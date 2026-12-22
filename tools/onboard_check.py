@@ -177,6 +177,16 @@ def check(r,app,receipt_path,digest,destination):
         raise ValueError("invalid migration receipt") from None
     require(onboard.source_id(r)==receipt["source_id"],"wrong migration source")
     require(target.workspace_id()==receipt["destination_id"],"wrong migration destination")
+    # A first read after a writer closed can create SQLite's empty WAL and
+    # shared-memory files. Establish them before recording the filesystem state.
+    # Do not open a source store outside the selected migration scope.
+    for owner in (target,r):
+        if owner is r and (receipt.get("isolated_case") or not os.path.lexists(r.ROOT/app.MARK)):
+            continue
+        if os.path.lexists(owner.DB):
+            with closing(owner.connect(owner.DB)) as db:
+                db.execute("pragma data_version").fetchone()
+                db.check_paths()
     initial = migration_stamp(r),migration_stamp(target)
     scope = receipt.get("isolation",{})
     options = SimpleNamespace(register_set=receipt.get("selected_set"),group=receipt.get("selected_group"),
