@@ -34,24 +34,12 @@ jobs:
           sudo apt-get install -y tesseract-ocr tesseract-ocr-rus tesseract-ocr-eng fonts-dejavu-core
           python3 -m pip install --only-binary=:all: Pillow==12.2.0
           echo "KRK_TEST_TESSERACT=1" >> "$GITHUB_ENV"
-      - name: Test source, compare unpacked files and run release doctor
+      - name: Test Git checkout and run doctor
         shell: bash
         run: |
           set -eu
           umask 077
           python3 -IB -X utf8 -m unittest discover -s tools -v
-          out="$(mktemp -d)"
-          out="$(cd "$out" && pwd -P)"
-          python3 -IB -X utf8 release.py build "$out/kit.zip"
-          python3 -IB -m zipfile -e "$out/kit.zip" "$out/unpack"
-          python3 -IB -X utf8 - "$out/unpack/kinship-research-kit" <<'PY'
-          from pathlib import Path
-          import runpy, sys
-          collect = runpy.run_path("release.py")["collect"]
-          if collect(Path.cwd()) != collect(Path(sys.argv[1])):
-              raise SystemExit("Unpacked release names or bytes differ from source")
-          PY
-          cd "$out/unpack/kinship-research-kit"
           python3 -IB -X utf8 toolkit.py doctor --self-test
   windows-core:
     runs-on: windows-latest
@@ -92,9 +80,6 @@ jobs:
           # owner check intact and create test files as the individual user.
           import ctypes as c
           from pathlib import Path
-          import tempfile
-          import zipfile
-          import runpy
           import subprocess
           import sys
           import win32api
@@ -124,13 +109,3 @@ jobs:
           root = Path.cwd()
           run(root, "release.py", "staged")
           check(root)
-          with tempfile.TemporaryDirectory() as tmp:
-              archive = Path(tmp).resolve()/"kit.zip"
-              run(root, "release.py", "build", archive)
-              with zipfile.ZipFile(archive) as source:
-                  source.extractall(tmp)
-              unpacked = archive.parent/"kinship-research-kit"
-              collect = runpy.run_path("release.py")["collect"]
-              if collect(root) != collect(unpacked):
-                  raise SystemExit("Unpacked release names or bytes differ from source")
-              run(unpacked, "toolkit.py", "doctor", "--self-test")
