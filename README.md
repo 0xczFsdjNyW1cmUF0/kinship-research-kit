@@ -50,7 +50,7 @@ Two ways to save time and context on 100 known IDs, with the same 947 matches.
 
 **Five separate Kit queries took 59.49 s. One grouped review took 12.31 s** and returned 732 response tokens instead of 3,563. Medians of three runs on an open case. The compact report omits detailed histories.
 
-**Five linked claims in a blind trial.** Both agents identified the same shared source and gaps in the log. The skill alone finished in 150 s with 276,760 total tokens. Kit with `--ids-only` also checked three registered files and took 202 s with 546,556 total tokens. Excluding cached input the counts were 39,656 and 36,064 respectively. One run per workflow. [All four trials](examples/research-benchmark.md#five-linked-claims).
+**Five linked claims in a blind trial.** Both agents identified the same shared source and gaps in the log. The skill alone finished in 150 s with 276,760 total tokens. Kit with `--ids-only` also checked three registered files and took 202 s with 546,556 total tokens. Excluding cached input the counts were 39,656 and 36,064 respectively. One run per workflow. [All four trials](examples/research-benchmark.md).
 
 **Budget for the first visit.** In an earlier blind trial with skill 1.80.0, an agent using Kit took 14 min 31 s and 62,833 tokens excluding cached input. The agent using the skill alone took 4 min 07 s and 38,227 tokens. The Kit run also migrated and checked the case. The savings below apply to specific lookups once the case is ready.
 
