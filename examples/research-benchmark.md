@@ -1,6 +1,6 @@
 # Measuring local research retrieval
 
-These measurements describe the information passed to an agent. They do not measure total model usage, billed cost, downloads avoided or time to prove a relationship. Keep private files, paths, names, IDs, hashes of evidence and raw results out of reports.
+Command measurements count response tokens. Blind trials with session counters also report total agent tokens. Neither measures billed cost, downloads avoided or time to prove a relationship. Keep private files, paths, names, IDs, hashes of evidence and raw results out of reports.
 
 ## Private archive measurements for RC.2
 
@@ -87,9 +87,24 @@ The 11 references pointed to three distinct files. Full SQL rows with a byte-mat
 
 We compared `investigate --registered` with a single claim object and `local-first --claim ID --registered --limit 10 --json` on the same revision. Both returned the same two subjects, one supporting ID, no opposing IDs and all seven unconfirmed search IDs. With the default limit of five for the second command, two IDs would have required another page. The short response omits details and flags withheld text and locators. It used 699 response tokens versus 1,008. On one read-only Intel Mac run, times were 13.70 s and 10.81 s respectively, with other local work running. These observations compare two Kit commands, exclude agent reasoning and are insufficient to predict total cost. No search plan was supplied, so repeat detection remained unchecked.
 
+### Five linked claims
+
+On one migrated case, compare five separate single-claim `investigate --registered` requests with one `investigate --registered --claims` request for the same five IDs. Alternate batch first, last, first. Check revision, subject IDs, support and opposition IDs, reuse and log counts. Separate commands took 59.01, 59.53 and 59.49 s in total per round. Batches took 13.72, 12.11 and 12.31 s respectively. Responses took 3,563 versus 732 tokens in every round. The batch summarizes shared history and omits detail. These timings exclude visit startup and agent reasoning.
+
+Four fresh Astra High agents received the same offline questions without command hints or an answer key. The control had the skill and standard Python. Other agents had the skill, access to a trusted Kit installation, local project instructions and permission to verify registered files. They used separate copies with the same registers. Migration was outside the timer. Each row represents one session, including instruction reading, tool use and the final answer.
+
+| Workflow chosen | Seconds | Shell commands | Total tokens | Cached input | Total less cached input |
+|---|---:|---:|---:|---:|---:|
+| Skill alone | 150.2 | 9 | 276,760 | 237,104 | 39,656 |
+| Kit batch, separate startup | 242.4 | 19 | 541,510 | 502,903 | 38,607 |
+| Kit batch with `--visit` | 240.6 | 20 | 711,698 | 667,634 | 44,064 |
+| Kit batch with `--visit --ids-only` | 202.4 | 15 | 546,556 | 510,492 | 36,064 |
+
+All four identified the same subjects, support and opposition, one source reused across three claims, seven relevant searches and 41 unassigned rows. Tied timestamps did not establish chronology. Partial entries did not prove page coverage. The final agent also checked three file hashes. The control was fastest and used the fewest total tokens. The last workflow used the fewest tokens after subtracting cached input. The agents chose their own steps, so these differences cannot be attributed to a flag alone. Neither token column measures price.
+
 ### Blind follow-up on one claim
 
-Independent agents using skill 1.80.0 received the same question about subjects, evidence, searches and whether to repeat the last search. No Kit command was suggested in the prompt. The baseline used the original registers on a private copy. The Kit agents used a migrated copy with registered file access. The baseline took 145.6 s. A first Kit run hit a read-only SQLite counter problem and completed through another command in 342.0 s. A second agent used the existing workflow in 342.1 s. With revised project instructions, a fresh agent chose `investigate`, verified the file, checked a proposed search and finished in 472.0 s. All answers agreed on IDs, the timestamp tie and lack of confirmed page coverage. The wall times include different setup and verification work, with other local activity. Full agent token counts were unavailable. This trial demonstrates discovery and repeat warnings, not an end-to-end speedup.
+Independent agents using skill 1.80.0 received the same question about subjects, evidence, searches and whether to repeat the last search. No Kit command was suggested in the prompt. The baseline used the original registers on a private copy. The Kit agents used a migrated copy with registered file access. The baseline took 145.6 s. A first Kit run hit a read-only SQLite counter problem and completed through another command in 342.0 s. A second agent used the existing workflow in 342.1 s. With revised project instructions, a fresh agent chose `investigate`, verified the file, checked a proposed search and finished in 472.0 s. All answers agreed on IDs, the timestamp tie and lack of confirmed page coverage. The wall times include different setup and verification work, with other local activity. Session counters recovered later showed 462,409 total tokens for the baseline and 1,661,029 for the revised instructions, including cached input. This trial demonstrates discovery and repeat warnings, not an end-to-end speedup.
 
 ### Register isolation
 

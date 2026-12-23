@@ -29,6 +29,8 @@ The same audit questions also work with the visit command below. It requires --r
 
 Reuse the absolute Python path that passed doctor (3.11+ on POSIX, 3.13+ on Windows). A new shell may select a different interpreter. After project checks, use one call for a log review, citation and file recheck. Supply a reviewed catalog and a JSON question on stdin. Allow registered files only within the approved scope. Keep stdout private.
 
+For related claims in a previously reviewed case, use the same trusted interpreter with `investigate --visit --registered --ids-only --claims C1 C2`. Confirm `ids_only=true` on every page and follow [the paging instructions](AGENT-SETUP.md). Keep IDs private. For `archived_profile_required`, select the original trusted external profile with its archived-path digest. Do not derive a replacement digest from the store.
+
 ```sh
 "$PYTHON" -IB -X utf8 toolkit.py --workspace "$CASE" lookup --session --visit --registered --catalog "$CAT" "$SHA" < question.json
 ```

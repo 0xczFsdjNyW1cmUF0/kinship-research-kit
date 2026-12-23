@@ -8,6 +8,8 @@ Use Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-u
 
 **One question before another archive visit.** Send `{"claim":"C1"}` to `investigate --registered` in a prepared case. See who is involved, what supports or contradicts the claim, which searches mention them and which scans need human eyes. Add `check_search` to check a proposed repeat. [Worked example](AGENT-SETUP.md) · `investigate --schema`
 
+**Five claims, one check of the case.** In an open case, `investigate --registered --claims C1 C2` groups shared sources and search IDs by person. Add up to 100 IDs in total. For a previously reviewed case, `--visit` also runs the self-test, opens the case and previews closing it. No handoff is committed. Add `--ids-only` on every page for short IDs and fixed states. Verify `ids_only=true` and keep the result private. [When to use it](AGENT-SETUP.md).
+
 Two ways to save time and context on 100 known IDs, with the same 947 matches.
 
 - **72% fewer response tokens** when the agent requests line locations without excerpts. It can read the original lines on demand.
@@ -46,7 +48,9 @@ Two ways to save time and context on 100 known IDs, with the same 947 matches.
 
 ## Results on real data
 
-**One claim, seven prior searches.** The compact response used 699 tokens versus 1,008 for the detailed Kit command. Both returned the same IDs. In a separate blind trial the skill alone took 2 min 26 s and the agent with Kit took 7 min 52 s including startup and file checks. Both advised against a repeat. Only the Kit run checked the registered file and flagged the repeat through its review workflow. [Scope and limitations](examples/research-benchmark.md).
+**Five separate Kit queries took 59.49 s. One grouped review took 12.31 s** and returned 732 response tokens instead of 3,563. Medians of three runs on an open case. The compact report omits detailed histories.
+
+**Five linked claims in a blind trial.** Both agents identified the same shared source and gaps in the log. The skill alone finished in 150 s with 276,760 total tokens. Kit with `--ids-only` also checked three registered files and took 202 s with 546,556 total tokens. Excluding cached input the counts were 39,656 and 36,064 respectively. One run per workflow. [All four trials](examples/research-benchmark.md#five-linked-claims).
 
 **Budget for the first visit.** In an earlier blind trial with skill 1.80.0, an agent using Kit took 14 min 31 s and 62,833 tokens excluding cached input. The agent using the skill alone took 4 min 07 s and 38,227 tokens. The Kit run also migrated and checked the case. The savings below apply to specific lookups once the case is ready.
 
@@ -78,9 +82,9 @@ On an Intel Mac, we measured two known terms in one pass and five successive que
 
 | Files | Full files | Lines | Kit | Scan | Kit batch | 5 scans | Kit session |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 280 | 575 | 1391 | 574 |
-| 10000 | 5071 | 717 | 889 | 822 | 1203 | 4117 | 1379 |
-| 50000 | 5071 | 717 | 889 | 3612 | 4667 | 18023 | 5708 |
+| 1000 | 4951 | 711 | 877 | 256 | 470 | 1382 | 525 |
+| 10000 | 5071 | 717 | 889 | 848 | 1285 | 3999 | 1384 |
+| 50000 | 5071 | 717 | 889 | 3759 | 4850 | 20045 | 7532 |
 
 <!-- KRK benchmark 0.1.0-rc.2 -->
 
@@ -99,6 +103,7 @@ Ask your agent to follow [setup](AGENT-SETUP.md), run `project open --json` and 
 | Check two spellings together | `lookup Ivanov Ivakov --locators` | `"locators_only":true` |
 | Let one answer guide the next | `lookup --follow` and send `{"term":"Ivanov"}` | `"scope":"verified memory snapshot"` |
 | Ask about a person and their log in one session | `lookup --session`, then `{"person":"P1"}` and `{"person":"P1","logs":true}` on separate lines | `"scope":"verified memory snapshot"` |
+| Check related claims from a reviewed case at entry | `investigate --visit --registered --claims C1 C2` | `"close":"review_close"` |
 | Review a claim and its search history | `investigate --registered`, stdin `{"claim":"C1"}` | `"repeat_decision":"not_checked"` |
 | Check a historical copy separately | `sync-registers --all --recover-from OLD --into NEW --json` | `"written":false` |
 | Check one claim’s files | `lookup --claim C1 --registered` | `"primary_verified":1` |
