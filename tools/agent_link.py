@@ -18,6 +18,7 @@ LAUNCHERS = frozenset(base + suffix for base in ("ledger", "krk")
 TOKEN = b"krk-agent-link"
 # Historical managed bodies shipped by this codebase. Never trust a self-hash alone.
 PRIOR_BODIES = {
+    "13302d045b11c9c37312532f18627ca0b7ca371276cc0890f9519f2e8f42ab6e",
     "d3430ebe9561a57ee4034c237fdbb34057213008ec079dbf34052387d15296a0",  # shipped RC.1
     "011e1b11731628b66cfa890e1a6318ef2d4eeed78e49037f30e4c9f94898e768",
     "0b8be14827c1dcd352549e6fee7fd387a149a032f2451f0dc42e6e21257aee6b",
@@ -35,6 +36,12 @@ Run python3 -IB -X utf8 toolkit.py doctor --self-test from trusted code.
 Require schema 1, passed self_test, no problems and advertised commands.
 Only within approved scope, use one external --workspace or --profile.
 Start with project open --json. Review the installed skill, revision, drift and blockers.
+For one known claim in a compatible open case, with registered files authorized,
+start with investigate --registered and one stdin JSON object {"claim":"C1"}.
+It returns subjects, evidence IDs, previous searches and human scan holds.
+Use counts and follow next_offset. Do not re-run the same checks to count rows.
+Include check_search when a full plan is known. Without it, repeats are unchecked.
+Use research prepare before external research. Never infer pages read from CSV.
 Check doctor.skill_contract before any Kit initialization. Target the exact required_tag
 and required_revision, never latest. If older, obtain consent, preserve originals,
 stage the pinned skill externally, check project compat --candidate PATH --json,

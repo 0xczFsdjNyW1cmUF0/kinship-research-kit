@@ -1175,7 +1175,7 @@ with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as st
     check()
     sys.stdout.buffer.write(digest)
 """
-    result = subprocess.run([sys.executable,"-ISB","-c",reader,*map(str,identity)],
+    result = subprocess.run([sys.executable,"-ISB","-X","utf8","-c",reader,*map(str,identity)],
                             input=os.fsencode(DB),capture_output=True)
     if result.returncode or len(result.stdout)!=32:
         raise ValueError("read-only source verification failed")

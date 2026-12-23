@@ -33,6 +33,19 @@ class PortableInstructions(unittest.TestCase):
         self.assertEqual(set(self.src.iterdir()),before)
         self.assertEqual(target.read_bytes(),original)
 
+    def test_prior_rc2_handoff(self):
+        app = SimpleNamespace(**runpy.run_path(str(test_case.CODE / "toolkit.py")))
+        r = app.load("research",self.src)
+        guide = agent_link.GUIDE
+        self.assertIn(b"investigate --registered",guide)
+        previous = guide[:guide.index(b"For one known claim")] + guide[guide.index(b"Check doctor.skill_contract"):]
+        with patch.object(agent_link,"GUIDE",previous):
+            block = agent_link.block(r,"0.1.0-rc.2")
+        (self.src/"AGENTS.md").write_bytes(block)
+        review = agent_link.inspect_instructions(r,app)
+        self.assertFalse(review["conflict"])
+        self.assertTrue(review["managed"] and review["update_available"])
+
     def test_instruction_review(self):
         app = SimpleNamespace(**runpy.run_path(str(test_case.CODE / "toolkit.py")))
         r = app.load("research",self.src)

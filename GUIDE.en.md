@@ -286,6 +286,8 @@ Keep a separate backup with media. Pin the standard export with `case inspect BE
 
 Kit checks the full-text index, documents, lines and digests on one snapshot. With thread support and SQLite’s `memdb` shared memory backend, checks run in parallel for databases up to 1,024 MiB. Otherwise Kit runs the same checks sequentially. A failed check stops the session.
 
+In a read-only macOS sandbox, SQLite can increment its change counter on every read. Only when that behavior is reproducible and the WAL is empty, Kit checks the file identities and hashes the entire database in a separate process to preserve SQLite locks. This costs extra time. An unexpected counter sequence within three consecutive reads, changed bytes or a failed check stops the session.
+
 Each agent keeps its own snapshot. If memory is tight, close finished sessions and limit concurrent searches.
 
 Kit verifies the contents of the initial ZIP when opening a session. For ZIPs up to 64 MiB, it keeps the SHA-256 digest of the verified bytes in memory and hashes the entire file before and after each search. This avoids repeated decompression. Larger ZIPs retain full content checks. During verification, Kit temporarily loads compressed ZIPs up to 64 MiB into memory.
