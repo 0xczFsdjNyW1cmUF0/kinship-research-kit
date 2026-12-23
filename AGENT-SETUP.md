@@ -16,11 +16,14 @@ Keep data outside code repositories and cloud sync. Disable automatic indexing, 
 
 ## Attach to an existing case
 
-Only with explicit scope and a private local environment, select one existing external profile or workspace. For example, with a trusted absolute profile path in PROFILE on POSIX:
+Only with explicit scope and a private local environment, select one existing external profile or workspace. Start each visit from trusted code. For example, with a trusted absolute profile path in PROFILE on POSIX, run the first command and review its result before continuing.
 
 ```sh
+python3 -IB -X utf8 toolkit.py --profile "$PROFILE" project open --json
 python3 -IB -X utf8 toolkit.py --profile "$PROFILE" store status
 ```
+
+Check the reported revision, drift, blockers and skill compatibility. When `project compat --json` reports `standalone`, use advertised local storage and inspection commands within the approved scope. No plugin or skill installation is needed for those checks. Real research still requires the reviewed skill and owner controls. Stop integration on `review` or `disabled`. Never remove a skill to clear a warning.
 
 For direct access replace `--profile "$PROFILE"` with `--workspace "$WORK"`. Use the same selection for every store command. Do not initialize, migrate or restore a missing case. For a separately authorized new case follow the [README](README.md).
 
@@ -36,6 +39,24 @@ Plain status leaves disk freshness unchecked. Run `store status --live` before r
 - Agree on one task ID, scope, writer, allowed actions, destination and stop condition. Readers hand results privately to the coordinator using the fields in [the synthetic example](examples/card.json). Never write directly to SQLite or create a parallel journal.
 - Only a designated writer may use `store record --author AGENT` with a single UTF-8 JSON object on stdin or the reviewed `--revision REV --jsonl ABS_PATH SHA256` batch procedure. Use [search events](examples/search-card.json) only on an explicitly enabled copy. Use an anonymous local author and local source locator. No URLs or secrets. Use base 0 for a new ID, otherwise the latest card version from `store history @ID`. The workspace revision is separate. On conflict stop, reread and reconcile manually. Never retry automatically.
 - Report revision, evidence, coverage, uncertainty, blockers and next action privately. The coordinator verifies with `store verify --live`, makes a verified backup and refreshes the index at handoff. Preserve original media and tree backups separately. Never edit a tree under onboarding authority. End in STOP.
+
+## One question about a stored claim
+
+After the visit checks, with permission to verify registered materials, send one JSON object on stdin. This fictional example works for a prepared case containing claim C1. Use the same selector as above.
+
+```sh
+printf '%s\n' '{"claim":"C1"}' | python3 -IB -X utf8 toolkit.py --profile "$PROFILE" investigate --registered
+```
+
+Read the claim and subjects, supporting and opposing artifact IDs, locators, file checks, prior searches, gaps and next_step. For a repeat decision include the proposed `store check-search` plan for one or more claim subjects in the same object.
+
+```json
+{"claim":"C1","check_search":{"people":["P1"],"resource":"demo","locator":"Volume 1","query":"Пётр Иванов","variants":["Ivan"],"period":"1900","range":"1-20"}}
+```
+
+Without a plan, `repeat_decision` is `not_checked`. Exit 10 flags a repeat. Exit 11 requires review of the proposed search and restrictions. Exit 2 takes priority for human reading or invalid scan cards. Check `scan_queue` in order, starting with the proposed range, then linked documents, then earlier searches for the subjects. Use `scan-review queue --json` privately to locate the original by key and version. Keep ambiguous readings open. Follow `next_offset` as `offset` with the same question, revision and unchanged inputs. The default `limit` is 10 per section, maximum 100.
+
+Confirmed searches refer to people. They do not prove coverage of a claim. Reopen omitted text and original records, including counterevidence. Even a matching file hash establishes only byte identity. No outcome grants research authority or replaces `research prepare`.
 
 ## First visit and handoff
 

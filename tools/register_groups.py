@@ -36,7 +36,131 @@ def read_group(r, directory, names):
     return files
 
 
-def inspect(r, app, target, recheck, include):
+def historical(r, app, scan, entries, directory):
+    groups = {g["directory"]:g for g in entries if g["mode"]=="case"}
+    require(directory in groups and directory!="registers" and "registers" in groups,
+            "select a separate complete historical case")
+    active, old = groups["registers"], groups[directory]
+    keys = ("person-register.csv","relationship-register.csv","claims-register.csv")
+    require(all(active["rows"][k] and active["files"][k]==old["files"][k] for k in keys),
+            "person, relationship or claim lineage differs")
+    move = app.load("onboard_move",r.ROOT)
+    index = app.load("local_index",r.ROOT)
+    allowed = app.load("intake",r.ROOT).document_filter(r,app,index,move)
+    root = move.root_of(directory)
+    all_groups = app.load("register_sync",r.ROOT).groups_from_scan(r,scan)
+    other = {move.root_of(group) for group in all_groups if group!=directory}
+    # A nested collection remains isolated even if its register files are absent.
+    for folder,names_in_folder in scan["names"].items():
+        relative = folder.relative_to(r.ROOT)
+        if relative==root or not relative.is_relative_to(root):
+            continue
+        if any(n.casefold()==".krk-collection.json" or n.casefold().endswith((".ged",".gedcom"))
+               for n in names_in_folder):
+            other.add(relative)
+    require(root.parts and root not in other and not any(
+        p.startswith(".") or p.casefold() in move.RESERVED | index.SKIP | {"before"} for p in root.parts),
+        "ambiguous or protected historical root")
+
+    def records(group):
+        name = "artifact-register.csv"
+        raw = read_group(r,group["directory"],[name])[name]
+        require(r.sha(raw)==group["files"][name])
+        return list(r.boundary["register_records"]("artifacts",raw))
+
+    current = records(active)
+    previous = {row["artifact_id"].strip():row for _,row in records(old)}
+    rows = {row["artifact_id"].strip():row for _,row in current if row["source_title"].strip()
+            and previous.get(row["artifact_id"].strip(),{}).get("source_title")==row["source_title"]}
+    require(rows,"no common source identity")
+    shared = {aid for group in app.load("link_repair",r.ROOT).shared(current)
+              if group["review_source"] for aid in group["artifact_ids"]}
+    links = app.load("relink",r.ROOT)
+    module = app.load("link_sources",r.ROOT)
+    names = {}
+    screens = []
+    for aid,row in rows.items():
+        screens.extend(module.fragment_query(row)["screens"])
+        for item in (row,previous[aid]):
+            for ref in [item.get("local_path",""),*links.references(item.get("source_url_or_path",""))]:
+                if ref:
+                    names.setdefault(links.normalized(Path(ref).name),set()).add(aid)
+    def priority(path):
+        name = path.name.casefold()
+        if links.normalized(name) in names or any(name.startswith(a) and name.endswith("."+b) for a,b in screens):
+            return 0
+        return 1 if path.suffix.casefold() in {".jsonl",".html",".htm"} else 2
+
+    unsafe_names = 0
+    candidates = []
+    for key in scan["files"]:
+        path = Path(key)
+        if not path.is_relative_to(root) or not allowed(key):
+            continue
+        if any(parent in other and parent.is_relative_to(root) for parent in path.parents):
+            continue
+        try:
+            r.events["text"](key,r.UNSAFE_CARD)
+        except ValueError:
+            unsafe_names += 1
+            continue
+        candidates.append((priority(path),key))
+    sizes = {}
+    for _,key in candidates:
+        info = (r.ROOT/key).lstat()
+        if not r.boundary["windows"]:
+            try:
+                r.boundary["restricted"](info)
+            except ValueError:
+                continue
+        sizes[key] = info.st_size
+    # Hash all eligible files independently of text extraction and hit limits.
+    hashes = r.verified_digests([k for k,n in sizes.items() if 0<n<=MAX_GROUP],limit=MAX_GROUP)
+    def inputs():
+        for rank,key in sorted(candidates):
+            if key not in hashes or rank>=2:
+                continue
+            ext = Path(key).suffix.casefold()
+            if ext in {".png",".jpg",".jpeg"}:
+                yield key,None
+            elif ext in {".jsonl",".html",".htm"}:
+                raw = r.read(key,exact=True,limit=sizes[key])
+                require(r.sha(raw)==hashes[key])
+                yield key,raw
+    hits,stats = module.fragments(list(rows.values()),inputs(),app.load("onboard_text",r.ROOT),r.UNSAFE_CARD)
+    diagnostics = links.digest_diagnostics(list(rows.values()),hashes)
+    matched = {}
+    def add(key,aid,basis):
+        row = rows[aid]
+        pin = row.get("sha256","").strip().lower()
+        prior = previous[aid].get("sha256","").strip().lower()
+        digest = hashes[key]
+        conflict = aid in shared or aid in diagnostics or any(v and v!=digest for v in (prior,pin))
+        state = "review_conflict" if conflict else "digest_match" if pin==digest else "review_candidate"
+        matched.setdefault(key,{})[aid] = dict(basis=basis,state=state)
+    pins, prior_pins = {}, {}
+    for aid,row in rows.items():
+        prior_pins.setdefault(previous[aid].get("sha256","").strip().lower(),[]).append(aid)
+        pins.setdefault(row.get("sha256","").strip().lower(),[]).append(aid)
+        for hit in hits.get(aid,[]):
+            if hit["basis"] not in {"query_terms","post_mention"}:
+                add(hit["file"],aid,hit["basis"])
+    for key,digest in hashes.items():
+        for aid in names.get(links.normalized(Path(key).name),()):
+            add(key,aid,"filename")
+        for aid in prior_pins.get(digest,()):
+            add(key,aid,"historical_sha256")
+        for aid in pins.get(digest,()):
+            add(key,aid,"sha256")
+    materials = [dict(path=k,bytes=sizes[k],sha256=hashes[k],matches=matched[k]) for k in sorted(matched)]
+    return dict(directory=directory,common_sources=len(rows),materials=materials,
+                unique_files=len({m["sha256"] for m in materials}),
+                checked=len(hashes),unsafe_names=unsafe_names,unsafe_files=len(candidates)-len(sizes),
+                outside_budget=len(sizes)-len(hashes),scan=stats,
+                coverage_complete=False,register_modified=False)
+
+
+def inspect(r, app, target, recheck, include, recover_from=None):
     recheck()
     sync = app.load("register_sync", r.ROOT)
     scan, existing, groups = sync.discover(r, app, include=include)
@@ -98,10 +222,27 @@ def inspect(r, app, target, recheck, include):
                   scope="registers_only", excluded_groups=scan["excluded_groups"],
                   explicitly_included=sorted(include), history_transferred=False, materials_transferred=False,
                   kinship_verified=False, network_authorized=False)
+    if recover_from is not None:
+        history = historical(r,app,scan,entries,recover_from)
+        result.update(historical_recovery=history,scope="registers_and_isolated_candidates",
+                      materials_planned=history["unique_files"])
+        result["bytes"] += sum(row["bytes"] for row in recovery_files(result).values())
     return result
 
 
+def recovery_files(plan):
+    return {row["sha256"]+".data":row for row in plan["historical_recovery"]["materials"]}
+
+
 def write_groups(r, app, parent, plan):
+    if "historical_recovery" in plan:
+        folder = parent/"recovery"
+        folder.mkdir(mode=0o700)
+        app.check_folder(folder)
+        for name,row in recovery_files(plan).items():
+            raw = r.read(row["path"],exact=True,limit=row["bytes"])
+            require(r.sha(raw)==row["sha256"])
+            app.write_new(folder/name,raw)
     for group in plan["groups"]:
         folder = parent / group["destination"]
         files = read_group(r, group["directory"], group["files"])
@@ -158,6 +299,15 @@ def workspace_seal(target, app, group):
 def seal(r, app, parent, plan, *, published):
     app.check_folder(parent)
     names = {g["destination"] for g in plan["groups"]}
+    if "historical_recovery" in plan:
+        names.add("recovery")
+        folder = parent/"recovery"
+        app.check_folder(folder)
+        expected = recovery_files(plan)
+        require(set(os.listdir(folder))==set(expected))
+        for name,row in expected.items():
+            raw = r.boundary["read_private"](folder/name,limit=row["bytes"])
+            require(r.sha(raw)==row["sha256"])
     if published:
         names.add(RECEIPT)
     require(set(os.listdir(parent)) == names)
@@ -221,11 +371,14 @@ def main(a, r, app, recheck):
         recheck()
         app.check_folder(target.parent)
         require(os.path.samestat(parent, target.parent.lstat()) and target.parent.resolve()==target.parent)
-    plan = inspect(r, app, target, guard, a.include_group)
+    plan = inspect(r, app, target, guard, a.include_group, a.recover_from)
     pin = r.sha(encode(plan))
     manual = sum(not x["references_valid"] for x in plan["groups"])
     report = dict(plan, plan_sha256=pin, review_groups=manual, ready=False, written=False,
                   registers_verified=False, next_action="review_group_boundaries_and_apply")
+    recovery = plan.get("historical_recovery")
+    if recovery:
+        report["material_review_required"] = True
     receipt_pin = a.verify
     if a.apply is not None:
         require(pin == a.apply)
@@ -239,7 +392,7 @@ def main(a, r, app, recheck):
             receipt_pin = r.sha(receipt)
             app.write_new(stage / RECEIPT, receipt)
             verify_groups(r, app, stage, plan, receipt_pin)
-            require(inspect(r, app, target, guard, a.include_group) == plan)
+            require(inspect(r, app, target, guard, a.include_group, a.recover_from) == plan)
             external(str(target), r, app, new=True)
             require(shutil.disk_usage(stage).free >= RESERVE, "disk reserve")
             guard()
@@ -257,7 +410,10 @@ def main(a, r, app, recheck):
                 network_authorized=False,kinship_verified=False),sort_keys=True))
             return 1
         guard()
-        report.update(registers_verified=True, receipt_sha256=receipt_pin, ready=not manual,
+        report.update(registers_verified=True, receipt_sha256=receipt_pin, ready=not manual and not recovery,
                       next_action="review_inert_groups" if manual else "select_one_case")
+        if recovery:
+            report.update(materials_transferred=bool(recovery["unique_files"]),
+                          next_action="review_inert_groups_and_materials" if manual else "review_materials")
     print(json.dumps(report, sort_keys=True))
-    return 2 if report["registers_verified"] and manual else 0
+    return 2 if report["registers_verified"] and not report["ready"] else 0

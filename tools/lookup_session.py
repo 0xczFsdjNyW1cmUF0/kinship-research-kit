@@ -327,6 +327,35 @@ def visit(raw,options,r,app,db,retired,header,guard):
         return first
 
 
+def investigation_request(raw,options,r,app,db,retired,header,guard):
+    q = json.loads(raw.decode("utf-8"),object_pairs_hook=r.unique_object)
+    api = app.load("investigate",r.ROOT)
+    if not isinstance(q,dict) or "claim" not in q:
+        return api.investigate(raw,options,r,app,db,retired,header,guard)
+    require(len(raw)<=65536 and options.registered and not options.catalog)
+    require(not q.keys()-{"claim","check_search","offset","limit"})
+    params = SimpleNamespace(registered=True,claims=[token(q["claim"])],limit=sys.maxsize)
+    offset,limit = number(q,"offset",0),number(q,"limit",10,1,100)
+    root = r.ROOT.lstat()
+    with r._sqlite_guard["directory_lock"](r.ROOT/"evidence-v1",root):
+        require(os.path.samestat(root,r.ROOT.lstat()))
+        r.verify_documents(db,retired,True)
+        fact = app.load("fact",r.ROOT)
+        scans = fact.scan_snapshot(db,r)
+        params.question_scans = scans[0]
+        check = None
+        if "check_search" in q:
+            check = json.loads(request(json.dumps({"check_search":q["check_search"]}),options,r,app,db,retired,header))
+            require(check["decision"]!="invalid")
+        def project(item):
+            return api.question(item,q.get("check_search"),check,scans,r,offset,limit)
+        result, = app.load("local_first",r.ROOT).verified_claims(
+            params,r,app,db,retired,project=project,finish=lambda _:guard())
+        r.verify_documents(db,retired,True)
+        require(fact.scan_snapshot(db,r)==scans)
+        return dict(result,scope=header["scope"])
+
+
 def main(args,r,app,*,investigation=False):
     p = argparse.ArgumentParser(prog="lookup --session",allow_abbrev=False)
     p.add_argument("--catalog",nargs=2,metavar=("CATALOG","SHA256"))
@@ -374,7 +403,7 @@ def main(args,r,app,*,investigation=False):
                     raw = sys.stdin.buffer.read(65537)
                     guard()
                     with redirect_stdout(io.StringIO()) as noise:
-                        run = app.load("investigate",r.ROOT).investigate if investigation else visit
+                        run = investigation_request if investigation else visit
                         result = run(raw,options,r,app,db,retired,header,guard)
                     require(not noise.getvalue())
                     reply = r.search_json(result)

@@ -60,6 +60,8 @@ def main(args, r, app, recheck, policy_sha256=None, discovery=None):
     parser.add_argument("--all", action="store_true", help="isolate every register group in one new directory")
     parser.add_argument("--include-group", action="append", default=[], metavar="DIRECTORY",
                         help="include one explicitly reviewed register directory under skills/ or before/")
+    parser.add_argument("--recover-from", metavar="DIRECTORY",
+                        help="stage matching material from one reviewed historical case separately")
     parser.add_argument("--verify", metavar="RECEIPT_SHA256")
     parser.add_argument("--into", type=app.checked_path)
     parser.add_argument("--apply")
@@ -70,8 +72,8 @@ def main(args, r, app, recheck, policy_sha256=None, discovery=None):
                 or opt.apply is not None and opt.verify is not None):
             parser.error("use --all --into DIR with at most one of --apply and --verify")
         return app.load("register_groups",r.ROOT).main(opt,r,app,recheck)
-    if opt.verify is not None or opt.include_group:
-        parser.error("--verify and --include-group require --all")
+    if opt.verify is not None or opt.include_group or opt.recover_from is not None:
+        parser.error("--verify , --include-group and --recover-from require --all")
     report = dict(schema=1, ready=False, written=False, kinship_verified=False, plan_sha256=None)
 
     def finish(action, code=2):

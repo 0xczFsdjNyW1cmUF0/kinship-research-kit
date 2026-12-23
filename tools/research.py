@@ -105,14 +105,14 @@ def paths(existing=()):
 def canonical(key):
     return unicodedata.normalize("NFD",key).casefold()
 
-def verified_digests(keys):
+def verified_digests(keys, *, limit=None):
     """Check exact names twice per group of siblings, using pinned directories."""
     checked = {}
     for _,group in itertools.groupby(sorted(keys), key=lambda k:Path(k).parent):
         paths = list(group)
         if boundary["windows"] or len(paths)<=2:
             for key in paths:
-                checked[key] = sha(read(key,exact=True))
+                checked[key] = sha(read(key,exact=True,limit=limit))
             continue
         with contextlib.ExitStack() as stack:
             parents = {}
@@ -130,7 +130,7 @@ def verified_digests(keys):
                     raise ValueError("replaced batch input")
                 return info
             for key in paths:
-                checked[key] = sha(read(key,exact=True,_check_name=check_name))
+                checked[key] = sha(read(key,exact=True,_check_name=check_name,limit=limit))
             # Re-enumerate the exact directories and recheck all edges from
             # leaves to root. No name or digest cache survives this call.
             for pinned,original,_,children in reversed(parents.values()):

@@ -102,3 +102,53 @@ class RegisterSync(unittest.TestCase):
             report = self.sync("--into",out,root=self.src,ok=False)
             self.assertFalse(report["written"])
             self.assertFalse(out.exists())
+
+    def test_historical_materials(self):
+        from hashlib import sha256
+        active = self.src/"registers"
+        active.mkdir()
+        for name in test_case.TABLES:
+            (self.src/name).rename(active/name)
+        data = b"reviewed text"
+        digest = sha256(data).hexdigest()
+        record = active/"artifact-register.csv"
+        record.write_bytes(record.read_bytes().replace(b",extra",b",sha256").replace(b'"a,b"',digest.encode()))
+        old = self.src/"history"
+        shutil.copytree(active,old)
+        (old/"renamed.txt").write_bytes(data)
+        (old/"tool.py").write_bytes(data)
+        (old/"own.ged").write_bytes(b"0 TRLR")
+        for marker in (".krk-collection.json","other.ged"):
+            nested = old/("nested"+marker)
+            nested.mkdir()
+            (nested/marker).write_bytes(b"untrusted")
+            (nested/"renamed.txt").write_bytes(data)
+        (self.src/"elsewhere.txt").write_bytes(data)
+        args = ("--all","--into",self.w,"--recover-from","history")
+        preview = self.sync(*args,root=self.src)
+        self.assertFalse(preview["materials_transferred"])
+        files = preview["historical_recovery"]["materials"]
+        self.assertEqual([x["path"] for x in files],["history/renamed.txt"])
+        with_pin = record.read_bytes()
+        record.write_bytes(with_pin.replace(digest.encode(),b""))
+        historical = self.sync(*args,root=self.src)["historical_recovery"]
+        self.assertEqual(historical["materials"][0]["matches"]["A1"],
+                         dict(basis="historical_sha256",state="review_candidate"))
+        record.write_bytes(with_pin)
+        claims = old/"claims-register.csv"
+        original = claims.read_bytes()
+        claims.write_bytes(original.replace(b"Test",b"Other"))
+        self.cli("sync-registers","--json",*args,root=self.src,ok=False)
+        claims.write_bytes(original)
+        (old/"renamed.txt").write_bytes(b"changed")
+        self.cli("sync-registers","--json",*args,"--apply",preview["plan_sha256"],root=self.src,ok=False)
+        self.assertFalse(self.w.exists())
+        (old/"renamed.txt").write_bytes(data)
+        result = self.sync(*args,"--apply",preview["plan_sha256"],root=self.src,ok=False)
+        self.assertTrue(result["materials_transferred"])
+        self.assertFalse(result["ready"])
+        self.assertTrue(result["registers_verified"])
+        recovered = self.w/"recovery"/(digest+".data")
+        self.assertEqual(recovered.read_bytes(),data)
+        recovered.write_bytes(b"tamper")
+        self.assertIn("STOP",self.cli("sync-registers","--json",*args,"--verify",result["receipt_sha256"],root=self.src,ok=False))

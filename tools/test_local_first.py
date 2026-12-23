@@ -19,6 +19,63 @@ class LocalFirst(unittest.TestCase):
         if not rc:
             return json.loads(raw)
 
+    def test_spelling_is_not_exact_coverage(self):
+        import search_review
+        old = dict(self.event,query="Пётр Иванов")
+        result = search_review.compare(dict(old,query="Петр Иванов"),old)
+        self.assertEqual(result,("repeat_not_found","normalized_query_not_exact_coverage",[]))
+
+    def test_investigate_claim(self):
+        self.write(self.card)
+        plan = {k:self.event[k] for k in ("people","resource","locator","query","variants","period","range")}
+        def ask(rc=0,profile=False,**kw):
+            return json.loads(self.cli("investigate","--registered",rc=rc,profile=profile,
+                                       data=json.dumps(dict(claim="C1",**kw))))
+        first = ask(limit=1)
+        self.assertEqual(first["subjects"],["P1"])
+        self.assertEqual(ask(offset=first["next_offset"],limit=1)["subjects"],["P2"])
+        self.assertEqual(first["repeat_decision"],"not_checked")
+        self.assertEqual(first["claim"]["text"],"Test")
+        self.assertEqual(first["support"][0]["locator"],"X")
+        self.assertEqual(first["unconfirmed_searches"][0]["coverage"],"unknown")
+        self.assertFalse(first["coverage_complete"] or first["authorized"] or first["kinship_verified"])
+        same = ask(10,True,check_search=plan)
+        self.assertEqual(same["repeat_decision"],"repeat_not_found")
+        self.assertEqual(same["confirmed_searches"][0]["id"],self.event["id"])
+        self.assertEqual(same["next_step"],"review_search_plan")
+        for bad in (dict(check_search=dict(plan,people=["P9"])),dict(check_search={}),
+                    dict(limit=True),dict(offset=-1),dict(write=True)):
+            self.assertNotIn("claim",ask(1,**bad))
+        self.cli("investigate",data='{"claim":"C1"}',rc=1)
+
+    def test_investigate_prioritizes_plan_scans(self):
+        self.write(self.card)
+        plan = {k:self.event[k] for k in ("people","resource","locator","query","variants","period","range")}
+        def flag(name,resource,span):
+            body = b"\x89PNG\r\n\x1a\n"+name.encode()
+            (self.work/name).write_bytes(body)
+            self.cli("scan-review","flag",name,sha256(body).hexdigest(),"--resource",resource,
+                     "--locator","Volume 1","--range",span,"--author","writer","--json",data="unclear")
+        def ask(code,**kw):
+            return json.loads(self.cli("investigate","--registered",rc=code,
+                              data=json.dumps(dict(claim="C1",check_search=dict(plan,range="5-6"),**kw))))
+        flag("other.png","other","5")
+        self.assertEqual(ask(11)["scan_queue"],[])
+        flag("context.png","demo","11")
+        flag("question.png","demo","5")
+        result = ask(2)
+        self.assertEqual(result["next_step"],"human_scan_review")
+        self.assertEqual(result["repeat_decision"],"unavailable")
+        self.assertEqual([(row["scope"],row["range"]) for row in result["scan_queue"]],
+                         [("plan","5"),("subject_search","11")])
+        self.assertEqual(result["confirmed_searches"][0]["coverage"],"unknown")
+        self.assertIsNone(result["check_search"]["ranges"])
+        first = ask(2,limit=1)
+        self.assertEqual(first["counts"]["scan_queue"],2)
+        last = ask(2,limit=1,offset=first["next_offset"])
+        self.assertIsNone(last["next_offset"])
+        self.assertEqual(first["scan_queue"]+last["scan_queue"],result["scan_queue"])
+
     def test_batch_checks_pins_after_composition(self):
         from pathlib import Path
         import runpy
@@ -157,6 +214,18 @@ class LocalFirst(unittest.TestCase):
         investigation = json.loads(self.cli("investigate","--registered",rc=2,
                                    data=json.dumps(dict(scope="inventory"))))
         self.assertTrue(investigation["human_review_pending"])
+        question = json.loads(self.cli("investigate","--registered",rc=2,
+                               data=json.dumps(dict(claim=result["claim_id"]))))
+        self.assertEqual(question["scan_queue"][0]["scope"],"document")
         for answer in (full,brief,batch,visit,investigation):
             self.assertEqual(answer["next_step"],"human_scan_review")
             self.assertEqual(answer["status_code"],2)
+        card, = question["scan_queue"]
+        self.cli("scan-review","resolve",card["key"],"--version",str(card["version"]),
+                 "--reviewer","reader","--human","--original-read","--verdict","possible","--json",
+                 data="Possible reading")
+        self.assertEqual(self.lookup("--with-document")["scan_holds"],[])
+        possible = json.loads(self.cli("investigate","--registered",rc=2,
+                               data=json.dumps(dict(claim=result["claim_id"]))))
+        self.assertEqual(possible["scan_queue"][0]["status"],"possible")
+        self.assertIn("possible_reading_needs_verification",possible["gaps"])

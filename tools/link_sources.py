@@ -266,6 +266,36 @@ def fragment_words(text):
     return set(re.findall(r"(?<![^\W_])[^\W\d_]{5,64}(?![^\W_])", text.casefold())) - STOP_WORDS
 
 
+def archival_numbers(text):
+    """Keep fund, inventory and case numbers distinct, including conflicts."""
+    text = text.casefold().replace("_"," ")
+    labels = (r"ф(?:онд[а]?)?|fond",r"оп(?:ись|иси)?|opis",r"дел[оа]|д|case|delo")
+    sep = r"[\s.№:–—-]*"
+    number = r"([0-9]{1,10})\b"
+    result = [set(re.findall(r"\b(?:"+label+r")"+sep+number,text)) for label in labels]
+    triple = r"\s*[-–—/]+\s*".join([number]*3)
+    compact = r"\b(?:"+labels[0]+r")"+sep+triple
+    codes = re.findall(compact,text)
+    if not any(result):
+        codes = re.findall(r"\b"+triple,text)
+    for code in codes:
+        for values,value in zip(result,code):
+            values.add(value)
+    return result
+
+
+def same_log_scope(q,name,observed):
+    expected = q["archive"]
+    for left,right in zip(expected,observed):
+        if len(left)>1 or len(right)>1 or (left and right and left!=right):
+            return False
+    if expected[2]:
+        if any(observed):
+            return bool(observed[2])
+        return bool(expected[2].intersection(re.findall(r"\d+",name)))
+    return bool(q["scope"] & fragment_words(name))
+
+
 def fragment_query(row):
     def get(key):
         return (row.get(key) or "")[:2048]
@@ -280,12 +310,12 @@ def fragment_query(row):
     count = re.search(r"(?<!\d)([0-9]{1,6})\s*(?:строк\w*|запис\w*|rows?|lines?|records?)\b", locator, re.I)
     span = re.search(r"(?<!\d)([12]\d{3})\s*[-–—]\s*([12]\d{3})(?!\d)", title)
     years = [int(y) for y in span.groups()] if span else [int(y) for y in re.findall(r"(?<!\d)([12]\d{3})(?!\d)", title)]
-    case = re.search(r"(?i)(?:\bдел[оа]|\bд\.|№|\bcase)\s*№?\s*([0-9]{1,10})\b", context)
-    if not case:
-        case = re.search(r"(?i)\bф\.?\s*\d+[-–/]\d+[-–/]([0-9]{1,10})\b", context)
+    archive = archival_numbers(context)
+    if not any(archive):
+        archive[2].update(re.findall(r"№\s*([0-9]{1,10})\b",context))
     return dict(posts=posts, terms=terms, screens=screens,
                 count=int(count[1]) if count else None, years=years,
-                case=case[1] if case else None, scope=fragment_words(title+" "+get("place_as_written")))
+                archive=archive, scope=fragment_words(title+" "+get("place_as_written")))
 
 
 def html_anchors(raw, reader):
@@ -315,57 +345,128 @@ def html_anchors(raw, reader):
 
 
 def search_log(raw, reader):
-    # Called only after structured_text validated all rows, keys and input bounds.
-    years = set()
-    pages = set()
-    count = unknown = 0
-    for line in io.StringIO(reader.decode(raw)):
+    # structured_text has already checked syntax, duplicate keys and input bounds.
+    # Only use numeric locations. Never copy hits, errors or other field values.
+    years, pages = {}, set()
+    count = unknown = ignored = 0
+    for line_no,line in enumerate(io.StringIO(reader.decode(raw)),1):
         if not line.strip():
             continue
+        count += 1
         row = json.loads(line, parse_int=str, parse_float=str)
-        if not {"yr","month","part","n","hits"} <= row.keys():
-            return None
-        year, page = str(row["yr"]), str(row["n"])
-        if not re.fullmatch(r"[0-9]{1,9}", page):
-            return None
-        if re.fullmatch(r"[12]\d{3}", year):
-            years.add(int(year))
+        page = row.get("n")
+        if (not {"yr","month","part","hits"} <= row.keys() or not isinstance(page,str)
+                or not re.fullmatch(r"[0-9]{1,9}", page)):
+            ignored += 1
+            continue
+        pages.add(int(page))
+        year = row["yr"]
+        if isinstance(year,str) and re.fullmatch(r"[12][0-9]{3}", year):
+            years.setdefault(int(year),line_no)
         else:
             unknown += 1
-        pages.add(int(page))
-        count += 1
-    if years:
-        return dict(rows=count, first_year=min(years), last_year=max(years), distinct_pages=len(pages),
-                    unknown_years=unknown, first_page=min(pages), last_page=max(pages),years=years)
+    matched = count-ignored
+    return dict(rows=count, matched_rows=matched, ignored_rows=ignored,
+                first_year=min(years,default=None), last_year=max(years,default=None),
+                distinct_pages=len(pages), repeated_pages=matched-len(pages),
+                unknown_years=unknown, first_page=min(pages,default=None),
+                last_page=max(pages,default=None), years=years)
 
 
-def pdf_text(raw, timeout):
-    """Read the embedded text layer under the system network deny rule or return a gap."""
+# Total bytes read sequentially, not a simultaneous allocation. The independent
+# tree/citation reader retains MAX_INPUT. PDFKit receives a single verified copy.
+FRAGMENT_INPUT = 384*MIB
+
+
+def fragment_limit(ext):
+    return (128 if ext==".pdf" else 32)*MIB
+
+
+def pdf_pages(raw, timeout, reader, unsafe, stats):
+    """Yield only checked pages. Never join across skipped pages or decoder blocks."""
     helper = Path(__file__).absolute().with_name("pdf_text.swift")
-    if (sys.platform!="darwin" or not raw or len(raw)>32*MIB or not raw.startswith(b"%PDF-")
-            or helper.is_symlink() or not helper.is_file() or timeout<=0):
-        return None
+    if (sys.platform!="darwin" or not raw or len(raw)>fragment_limit(".pdf") or not raw.startswith(b"%PDF-")
+            or helper.is_symlink() or not helper.is_file()):
+        return
+    deadline = time.monotonic()+timeout
+    start, total = 0, None
     try:
-        job = subprocess.run(["/usr/bin/sandbox-exec","-p","(version 1)(allow default)(deny network*)",
-                              "/usr/bin/swift",str(helper)], input=raw, stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL, timeout=timeout, cwd=helper.parent)
-        if job.returncode or len(job.stdout)>4*MIB:
-            return None
-        pages = json.loads(job.stdout)
-        if (not isinstance(pages,list) or not 1<=len(pages)<=512
-                or not all(isinstance(p,str) for p in pages)
-                or sum(len(p.encode()) for p in pages)>2*MIB):
-            return None
-        # Page separators come exclusively from the decoder's ordered array.
-        return "\f".join(p.replace("\f","\n") for p in pages)
-    except (OSError,ValueError,RecursionError,subprocess.TimeoutExpired):
-        return None
+        # Keep the original bounds per invocation. A shared deadline and a cap
+        # on invocations also bound hostile inputs that force tiny batches.
+        for _ in range(16):
+            remaining = deadline-time.monotonic()
+            if remaining<=0:
+                raise Limit
+            job = subprocess.run(["/usr/bin/sandbox-exec","-p","(version 1)(allow default)(deny network*)",
+                                  "/usr/bin/swift",str(helper),str(start)], input=raw, stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, timeout=remaining, cwd=helper.parent)
+            if job.returncode or len(job.stdout)>4*MIB:
+                return
+            block = json.loads(job.stdout)
+            if (not isinstance(block,dict) or type(block.get("start")) is not int or block["start"]!=start
+                    or type(block.get("total")) is not int or not 1<=block["total"]<=2**31-1
+                    or (total is not None and block["total"]!=total)):
+                return
+            pages = block.get("pages")
+            if (not isinstance(pages,list) or not 1<=len(pages)<=min(512,block["total"]-start)
+                    or not all(p is None or isinstance(p,str) for p in pages)
+                    or sum(len(p.encode()) for p in pages if p)>2*MIB):
+                return
+            if total is None:
+                total = block["total"]
+                stats["pdf_pages_total"] += total
+            for text in pages:
+                start += 1
+                if text is None:
+                    stats["pdf_pages_unread"] += 1
+                    stats["limits_reached"] = True
+                    continue
+                text = text.replace("\f","\n")
+                if not text.strip():
+                    stats["pdf_pages_empty"] += 1
+                    continue
+                if re.search(r"[\x00-\x08\x0b\x0e-\x1f\x7f-\x9f]",text) or not reader.safe_value(text,unsafe):
+                    stats["pdf_pages_unsafe"] += 1
+                    continue
+                try:
+                    yield start,text
+                except GeneratorExit:
+                    stats["pdf_pages_partial"] += 1
+                    raise
+                stats["pdf_pages_read"] += 1
+            if start==total:
+                return
+        raise Limit
+    except (Limit,subprocess.TimeoutExpired):
+        stats["limits_reached"] = True
+    except (OSError,ValueError,RecursionError):
+        return
+    finally:
+        if total is not None:
+            stats["pdf_pages_unread"] += total-start
+
+
+def text_lines(text):
+    page = 1
+    for line,value in enumerate(io.StringIO(text,newline=None),1):
+        for i,part in enumerate(value.split("\f")):
+            page += bool(i)
+            yield line,page,part
+
+
+def pdf_lines(raw,timeout,reader,unsafe,stats):
+    for page,text in pdf_pages(raw,timeout,reader,unsafe,stats):
+        for line,value in enumerate(io.StringIO(text,newline=None),1):
+            yield line,page,value
 
 
 def fragments(artifacts, documents, reader, unsafe):
     """Scan selected (path, bytes) pairs once. No external I/O, excerpts or inferred coverage."""
     stats = dict(documents=0, input_bytes=0, skipped=0, limits_reached=False,
-                 coverage_complete=False, pdf_text_layers=0, pdf_gaps=0)
+                 coverage_complete=False, pdf_text_layers=0, pdf_gaps=0,
+                 pdf_pages_total=0, pdf_pages_read=0, pdf_pages_empty=0, pdf_pages_unsafe=0,
+                 pdf_pages_unread=0, pdf_pages_partial=0, log_rows=0, log_ignored_rows=0, log_unknown_years=0,
+                 log_gaps=0)
     queries, hits = {}, {}
     for row in artifacts:
         if len(queries)>=1024:
@@ -374,7 +475,14 @@ def fragments(artifacts, documents, reader, unsafe):
         aid = row["artifact_id"].strip()
         queries[aid] = fragment_query(row)
         hits[aid] = []
-    vocab = set().union(*(q["terms"] for q in queries.values()))
+    # Compare windows only against queries that share a term. Otherwise an
+    # unrelated long document could exhaust the budget before a later PDF.
+    vocab, thresholds = {}, {}
+    for aid,q in queries.items():
+        if not q["posts"] and len(q["terms"])>=2:
+            thresholds[aid] = min(5,max(2,len(q["terms"])//4))
+            for term in q["terms"]:
+                vocab.setdefault(term,[]).append(aid)
     wanted = set().union(*(q["posts"] for q in queries.values()))
     priority = {"post_anchor":0,"log_scope_date_pages":0,"log_scope_partial_dates":1,
                 "screenshot_prefix":1,"post_mention":2,"query_terms":3}
@@ -395,64 +503,105 @@ def fragments(artifacts, documents, reader, unsafe):
             stats["skipped"] += 1
             continue
         if raw is not None:
-            if len(raw)>MAX_INPUT-stats["input_bytes"]:
+            if len(raw)>min(fragment_limit(ext),FRAGMENT_INPUT-stats["input_bytes"]):
                 stats["limits_reached"] = True
                 stats["skipped"] += 1
+                stats["pdf_gaps"] += ext==".pdf"
+                stats["log_gaps"] += ext==".jsonl"
                 continue
             stats["input_bytes"] += len(raw)
-        anchors, windows, log = {}, {}, None
+        anchors, matches, log = {}, {}, None
+        windows = 0
         name = Path(original).name.casefold()
         image = ext in {".png",".jpg",".jpeg"}
-        if not image:
-            if ext==".pdf":
-                start_time = time.monotonic()
-                text = pdf_text(raw, min(pdf_seconds,30))
-                pdf_seconds -= time.monotonic()-start_time
-                status = "limit" if pdf_seconds<=0 or len(raw or b"")>32*MIB else "partial"
-                if text and (not text.strip() or re.search(r"[\x00-\x08\x0b\x0e-\x1f\x7f-\x9f]",text)):
-                    text = None
-            else:
-                text, status = reader.extract(original, raw or b"", unsafe=unsafe, search=True)
+        lines = ()
+        if ext==".pdf":
+            start_time = time.monotonic()
+            previous = stats["pdf_pages_total"],stats["pdf_pages_read"]
+            lines = pdf_lines(raw,min(pdf_seconds,30),reader,unsafe,stats)
+        elif not image:
+            text, status = reader.extract(original, raw or b"", unsafe=unsafe, search=True)
             if not text or not reader.safe_value(text, unsafe):
-                stats["pdf_gaps"] += ext==".pdf"
+                stats["log_gaps"] += ext==".jsonl"
                 stats["skipped"] += 1
                 stats["limits_reached"] |= status=="limit"
                 continue
-            stats["pdf_text_layers"] += ext==".pdf"
-            if ext in {".jsonl",".html",".htm"}:
-                try:
-                    if ext==".jsonl":
-                        log = search_log(raw, reader)
-                    else:
+            try:
+                if ext==".jsonl":
+                    log = search_log(raw, reader)
+                    stats["log_rows"] += log["rows"]
+                    stats["log_ignored_rows"] += log["ignored_rows"]
+                    stats["log_unknown_years"] += log["unknown_years"]
+                    observed = archival_numbers(name)
+                    log["missing_years"] = (log["last_year"]-log["first_year"]+1-len(log["years"])
+                                            if log["years"] else None)
+                    stats["log_gaps"] += bool(log["ignored_rows"] or log["unknown_years"]
+                                              or log["missing_years"] or log["repeated_pages"])
+                    if not log["years"]:
+                        stats["skipped"] += 1
+                        continue
+                else:
+                    if ext in {".html",".htm"}:
                         anchors = html_anchors(raw, reader)
-                except (ValueError,TypeError,AttributeError,RecursionError,reader.Refused):
-                    stats["skipped"] += 1
+                    if ext==".txt":
+                        text = reader.plain_document(original, raw)[0]
+                    lines = text_lines(text)
+            except (ValueError,TypeError,AttributeError,RecursionError,reader.Refused):
+                stats["skipped"] += 1
+                stats["log_gaps"] += ext==".jsonl"
+                continue
+        for number,(line,page,part) in enumerate(lines,1):
+            if number>250000:
+                stats["limits_reached"] = True
+                lines.close()
+                break
+            if wanted and ext in reader.PLAIN:
+                for m in POST.finditer(part):
+                    if m[1] in wanted:
+                        anchors.setdefault(m[1], line)
+            if not vocab:
+                continue
+            for start in range(0,len(part),448):
+                # Clip only at complete word boundaries. A cut surname must
+                # never be mistaken for an exact match to a shorter one.
+                window = part[start:start+512]
+                if start and part[start-1].isalnum():
+                    window = re.sub(r"^[^\W_]+","",window)
+                if start+512<len(part) and part[start+512].isalnum():
+                    window = re.sub(r"(?<![^\W_])[^\W_]+$","",window)
+                terms = fragment_words(window) & vocab.keys()
+                if len(terms)<2:
                     continue
-            if ext!=".jsonl":
-                if ext==".txt":
-                    text = reader.plain_document(original, raw)[0]
-                page = 1
-                if text.count("\f")+text.count("\n")+text.count("\r")>250000:
+                windows += 1
+                if windows>10000 or budget<=0:
                     stats["limits_reached"] = True
-                    stats["skipped"] += 1
-                    continue
-                for line, value in enumerate(io.StringIO(text,newline=None),1):
-                    for i, part in enumerate(value.split("\f")):
-                        page += bool(i)
-                        if wanted and ext in reader.PLAIN:
-                            for m in POST.finditer(part):
-                                if m[1] in wanted:
-                                    anchors.setdefault(m[1], line)
-                        if not vocab:
-                            continue
-                        for start in range(0,len(part),480):
-                            window = part[start:start+512]
-                            terms = fragment_words(window) & vocab
-                            if len(terms)>=2:
-                                if len(windows)>=10000:
-                                    stats["limits_reached"] = True
-                                    break
-                                windows[line,page,start] = terms
+                    break
+                counts = {}
+                for term in sorted(terms):
+                    budget -= len(vocab[term])
+                    if budget<0:
+                        stats["limits_reached"] = True
+                        break
+                    for aid in vocab[term]:
+                        counts[aid] = counts.get(aid,0)+1
+                for aid,count in counts.items():
+                    if count>=thresholds[aid] and (aid not in matches or count>matches[aid]["shared_terms"]):
+                        matches[aid] = dict(basis="query_terms",line=line,page=page,shared_terms=count)
+            if (windows>10000 or budget<=0) and ext==".pdf":
+                stats["limits_reached"] = True
+                lines.close()
+                break
+        if ext==".pdf":
+            pdf_seconds -= time.monotonic()-start_time
+            total = stats["pdf_pages_total"]-previous[0]
+            read = stats["pdf_pages_read"]-previous[1]
+            stats["pdf_gaps"] += not read or read<total
+            if not read and not matches:
+                stats["skipped"] += 1
+                continue
+            stats["pdf_text_layers"] += 1
+            for match in matches.values():
+                match.update(pages_total=total,pages_read=read,partial_layer=read<total)
         digest = hashlib.sha256(raw).hexdigest() if raw is not None else None
         for aid,q in queries.items():
             detail = None
@@ -463,25 +612,15 @@ def fragments(artifacts, documents, reader, unsafe):
             elif image and any(name.startswith(prefix) and name.endswith("."+suffix)
                                for prefix,suffix in q["screens"]):
                 detail = dict(basis="screenshot_prefix", line=None)
-            elif log and q["count"]==log["rows"] and q["years"]:
-                scope = (q["case"] in re.findall(r"\d+",name) if q["case"] else
-                         bool(q["scope"] & fragment_words(name)))
+            elif log and q["count"] in (log["rows"],log["matched_rows"]) and q["years"]:
                 span = min(q["years"]),max(q["years"])
-                if scope and set(span)<=log["years"]:
-                    exact = span==(log["first_year"],log["last_year"]) and not log["unknown_years"]
+                if same_log_scope(q,name,observed) and set(span)<=log["years"].keys():
+                    exact = (span==(log["first_year"],log["last_year"]) and not log["unknown_years"]
+                             and not log["ignored_rows"] and not log["missing_years"] and not log["repeated_pages"])
                     detail = dict(basis="log_scope_date_pages" if exact else "log_scope_partial_dates",
-                                  line=1, **{k:v for k,v in log.items() if k!="years"})
-            elif not q["posts"] and len(q["terms"])>=2:
-                for (line,page,_),terms in windows.items():
-                    budget -= 1
-                    if budget<0:
-                        stats["limits_reached"] = True
-                        break
-                    common = q["terms"] & terms
-                    threshold = min(5,max(2,len(q["terms"])//4))
-                    if len(common)>=threshold:
-                        detail = dict(basis="query_terms", line=line, page=page, shared_terms=len(common))
-                        break
+                                  line=log["years"][span[0]], **{k:v for k,v in log.items() if k!="years"})
+            elif aid in matches:
+                detail = matches[aid]
             if detail:
                 candidates = hits[aid]
                 candidate = dict(file=key, sha256=digest, **detail)

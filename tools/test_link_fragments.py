@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import runpy
+import sys
 import types
 import unittest
 from unittest.mock import patch
@@ -17,22 +18,23 @@ links = module("link_sources")
 reader = module("onboard_text")
 
 
-def synthetic_pdf():
+def synthetic_pdf(blank=1, padding=0):
     stream = b"BT /F1 14 Tf 40 200 Td (Alderstone Rosewood) Tj ET"
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
-        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 400 400] >>",
-        b"<< /Type /Page /Parent 2 0 R >>",
-        b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>",
+        b"<< /Type /Pages /Kids ["+b"".join(b"%d 0 R "%i for i in range(6,6+blank))
+        + b"3 0 R] /Count %d /MediaBox [0 0 400 400] >>"%(blank+1),
+        b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
         b"<< /Length %d >>\nstream\n"%len(stream)+stream+b"\nendstream",
     ]
-    raw = b"%PDF-1.4\n"
-    xref = b"xref\n0 7\n0000000000 65535 f \n"
+    objects.extend([b"<< /Type /Page /Parent 2 0 R >>"]*blank)
+    raw = bytearray(b"%PDF-1.4\n"+b" "*padding)
+    xref = b"xref\n0 %d\n0000000000 65535 f \n"%(len(objects)+1)
     for index,obj in enumerate(objects,1):
         xref += b"%010d 00000 n \n"%len(raw)
         raw += b"%d 0 obj\n"%index+obj+b"\nendobj\n"
-    return raw+xref+b"trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n%d\n"%len(raw)+b"%%EOF\n"
+    return bytes(raw+xref+b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n"%(len(objects)+1,len(raw))+b"%%EOF\n")
 
 
 class Fragments(unittest.TestCase):
@@ -47,7 +49,7 @@ class Fragments(unittest.TestCase):
         raw = synthetic_pdf()
         row = dict(query="Alderstone Rosewood")
         with patch.object(links.sys, "platform", "darwin"), patch.object(links.subprocess,"run") as call:
-            call.return_value = types.SimpleNamespace(returncode=0, stdout=b'["","Alderstone Rosewood"]')
+            call.return_value = types.SimpleNamespace(returncode=0, stdout=b'{"start":0,"total":2,"pages":["","Alderstone Rosewood"]}')
             hit, = self.discover(row,[("x.pdf",raw)])
             self.assertEqual((hit["page"],hit["sha256"]), (2,hashlib.sha256(raw).hexdigest()))
             self.assertEqual(call.call_args.kwargs["input"],raw)
@@ -55,6 +57,71 @@ class Fragments(unittest.TestCase):
             call.side_effect = OSError()
             self.assertFalse(self.discover(row,[("x.pdf",raw)]))
             self.assertEqual(call.call_count,2)
+
+    @unittest.skipUnless(sys.platform=="darwin" and "--native-pdf" in sys.argv, "optional PDFKit")
+    def test_native_large_pdf(self):
+        raw = synthetic_pdf(blank=512,padding=33*1024**2)
+        hits,stats = links.fragments([dict(artifact_id="A",query="Alderstone Rosewood")],
+                                     [("x.pdf",raw)],reader,re.compile("PRIVATE"))
+        hit, = hits["A"]
+        self.assertEqual((hit["page"],hit["line"],hit["sha256"]),(513,1,hashlib.sha256(raw).hexdigest()))
+        self.assertEqual((stats["pdf_pages_empty"],stats["pdf_pages_read"],stats["pdf_gaps"]),(512,1,1))
+
+    def test_pdf_pagination_and_partial(self):
+        def block(start,*pages):
+            return types.SimpleNamespace(returncode=0,stdout=json.dumps(dict(start=start,total=4,pages=pages)).encode())
+        def scan(second):
+            with patch.object(links.sys,"platform","darwin"), patch.object(links.subprocess,"run") as call:
+                call.side_effect = [block(0,"PRIVATE Alderstone Rosewood","first\nAlderstone Rosewood"),second]
+                hits,stats = links.fragments([dict(artifact_id="A",query="Alderstone Rosewood")],
+                                             [("x.pdf",synthetic_pdf())],reader,re.compile("PRIVATE"))
+                self.assertEqual([x.args[0][-1] for x in call.call_args_list],["0","2"])
+                hit, = hits["A"]
+                self.assertEqual((hit["page"],hit["line"]),(2,2))
+                self.assertNotIn("PRIVATE",str((hits,stats)))
+                self.assertEqual(stats["pdf_pages_unsafe"],1)
+                self.assertEqual(stats["pdf_gaps"],1)
+                return stats
+        self.assertEqual(scan(block(2,"","end"))["pdf_pages_empty"],1)
+        self.assertEqual(scan(block(1,"wrong","offset"))["pdf_pages_unread"],2)
+        stats = scan(links.subprocess.TimeoutExpired("swift",30))
+        self.assertTrue(stats["limits_reached"])
+        self.assertEqual(stats["pdf_pages_unread"],2)
+
+    def test_mixed_journal(self):
+        row = dict(artifact_id="A",source_title="Крапивное 1890–1891 дело № 71",
+                   source_url_or_path="старое имя (3 строки)")
+        rows = [dict(note="PRIVATE"),dict(yr=1891),dict(yr=1890),dict(yr="?")]
+        for item in rows[1:]:
+            item.update(month=1,part=2,n=3,hits=[])
+        raw = "\r\n".join(map(json.dumps,rows)).encode("utf-8-sig")
+        hits,stats = links.fragments([row],[("71.jsonl",raw)],reader,re.compile("PRIVATE"))
+        self.assertNotIn("PRIVATE",str((hits,stats)))
+        hit, = hits["A"]
+        self.assertEqual((hit["basis"],hit["line"]),("log_scope_partial_dates",3))
+        self.assertEqual((hit["rows"],hit["matched_rows"],hit["ignored_rows"]),(4,3,1))
+        self.assertEqual((hit["distinct_pages"],hit["repeated_pages"]),(1,2))
+        self.assertEqual((stats["log_gaps"],stats["log_ignored_rows"],stats["log_unknown_years"]),(1,1,1))
+
+    def test_pdf_partial_page(self):
+        block = dict(start=0,total=3,pages=[None,"Alderstone Rosewood\n"*10001,"end"])
+        with patch.object(links.sys,"platform","darwin"), patch.object(links.subprocess,"run") as call:
+            call.return_value = types.SimpleNamespace(returncode=0,stdout=json.dumps(block).encode())
+            hits,stats = links.fragments([dict(artifact_id="A",query="Alderstone Rosewood")],
+                                         [("x.pdf",synthetic_pdf())],reader,re.compile("PRIVATE"))
+        hit, = hits["A"]
+        self.assertTrue(hit["partial_layer"])
+        self.assertEqual((hit["page"],hit["pages_read"],hit["pages_total"]),(2,0,3))
+        self.assertEqual((stats["pdf_pages_partial"],stats["pdf_pages_unread"]),(1,2))
+        self.assertTrue(stats["limits_reached"])
+
+    def test_exact_terms_and_strongest_line(self):
+        row = dict(query="Alderstone Rosewood Springland")
+        fake = (b" "*493+b"Alderstone Rosewoodville")
+        self.assertFalse(self.discover(row,[("x.txt",fake)]))
+        real = b"Alderstone Rosewood\nSpringland Alderstone Rosewood"
+        hit, = self.discover(row,[("x.txt",real)])
+        self.assertEqual((hit["line"],hit["shared_terms"]),(2,3))
 
     def test_identifier_is_not_a_post(self):
         row = dict(summary="Person P1",query="Alderstone Rosewood")
@@ -116,6 +183,22 @@ class Fragments(unittest.TestCase):
                                    ("71_partial.jsonl", log(1890,1))])
         self.assertEqual(hit["basis"], "log_scope_date_pages")
 
+    def test_log_case_and_partial_coverage(self):
+        def scan(name,years=(1890,1892),pages=(1,1),ref="дело № 71"):
+            row = dict(source_title="Крапивное 1890–1892 "+ref,source_url_or_path=f"{len(years)} строки")
+            raw = b"\n".join(json.dumps(dict(yr=y,n=n,month=1,part=2,hits=[])).encode()
+                             for y,n in zip(years,pages))
+            return self.discover(row,[(name+".jsonl",raw)])
+        for name in ("фонд-71-дело-25","фонд-71","ф.71-2-25","71-2-25","фонд_71_д.25","дело-71-дело-25"):
+            self.assertFalse(scan(name),name)
+        self.assertFalse(scan("ф.44-2-71",ref="ф.45-2-71"))
+        self.assertFalse(scan("ф.45-3-71",ref="ф.45-2-71"))
+        self.assertFalse(scan("дело-71",ref="ф.45-2-24 дело № 71"))
+        self.assertEqual(scan("дело-71",pages=(1,2))[0]["basis"],"log_scope_partial_dates")
+        self.assertEqual(scan("дело-71",(1890,1891,1892),(1,1,2))[0]["basis"],"log_scope_partial_dates")
+        self.assertEqual(scan("ф.45-2-71",(1890,1891,1892),(1,2,3),
+                              "фонд № 45 оп. 2 дело № 71")[0]["basis"],"log_scope_date_pages")
+
     def test_sweep(self):
         row = dict(source_title="СПЛОШНОЕ ЛИСТАНИЕ МК с. Новое-Полевое 1901–1907 (Архив ф.123-1-555, 400 сканов)",
                    source_url_or_path="agent-capture: свип-лог /tmp/novoe-sweep.jsonl (408 записей, 0 ошибок)")
@@ -146,4 +229,4 @@ class Fragments(unittest.TestCase):
 
 
 if __name__=="__main__":
-    unittest.main()
+    unittest.main(argv=[arg for arg in sys.argv if arg!="--native-pdf"])

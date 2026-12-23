@@ -8,20 +8,22 @@ import os
 import re
 
 
-def searches(db,r,subjects,artifacts,scans):
+def searches(db,r,subjects,artifacts,scans,*,include_scans=False):
     """A confirmed person link says nothing about a particular claim."""
     review = r.review
     for key,version,event in review["events"](db):
         people = sorted(subjects.intersection(event["people"]))
         if not people:
             continue
-        hold = any(review["scan_holds"](db,event,scans))
+        holds = review["scan_holds"](db,event,scans)
+        details = {"scan_keys":[item["key"] for item in holds]} if include_scans else {}
+        hold = bool(details["scan_keys"]) if include_scans else any(holds)
         confirmed = event["link"]=="confirmed"
         coverage = event["coverage"] if confirmed and not hold else "unknown"
         yield dict(key=key,version=version,people=people,link=event["link"],
                    id=event["id"],coverage=coverage,result=event["result"],
                    resource=event["resource"],locator=event["locator"],
-                   reviewed=event["reviewed"],human_review=hold)
+                   reviewed=event["reviewed"],human_review=hold,**details)
     tables = {k:v for k,v in r.REGISTERS.items() if v in ("log","search")}
     reg = review["registers"](db,r.boundary,tables)
     for kind,field in (("log","target_person_ids"),("search","relevant_ids")):
@@ -145,7 +147,13 @@ def report(a,r,app,db,hashes,*,index=None):
     sections = dict(support=[],against=[],subjects=claim["subjects"],
                     confirmed_searches=[],unconfirmed_searches=[])
     gaps = set()
-    scans = list(r.review["scan_rows"](db))
+    scans = getattr(a,"question_scans",None)
+    question = scans is not None
+    if not question:
+        scans = list(r.review["scan_rows"](db))
+    statuses = {"pending","unclear","stale"}
+    if question:
+        statuses.add("possible")
     holds = {}
     pins = dict(primary_verified=0,primary_changed=0,primary_unavailable=0,
                 component_sets=0,complete_sets=0,malformed_sets=0)
@@ -176,7 +184,7 @@ def report(a,r,app,db,hashes,*,index=None):
                         gaps.add("component_changed")
             related_files,related_digests = scan_targets(fields,info)
             for scan in scans:
-                if scan["status"] in ("pending","unclear","stale") and (
+                if scan["status"] in statuses and (
                         scan["file"] in related_files or scan["sha256"] in related_digests):
                     gaps.add("human_scan_review")
                     holds[scan["key"]] = {k:scan[k] for k in ("key","version","status")}
@@ -191,7 +199,8 @@ def report(a,r,app,db,hashes,*,index=None):
     if sum(map(len,claim["groups"].values()))<len(claim["support"]):
         gaps.add("unknown_group")
     sections["scan_holds"] = list(holds.values())
-    for item in searches(db,r,set(claim["subjects"]),set(claim["support"]+claim["against"]),scans):
+    for item in searches(db,r,set(claim["subjects"]),set(claim["support"]+claim["against"]),scans,
+                         include_scans=question):
         confirmed = item["link"]=="confirmed"
         sections["confirmed_searches" if confirmed else "unconfirmed_searches"].append(item)
         if item.get("human_review"):
@@ -301,7 +310,8 @@ def verified_claims(a,r,app,db,retired,pin_selection=None,*,project=None,finish=
     if getattr(a,"claims",None):
         results = []
         for key in a.claims:
-            item = report(argparse.Namespace(claim=key,limit=a.limit,offset=0,registered=registered),
+            item = report(argparse.Namespace(claim=key,limit=a.limit,offset=0,registered=registered,
+                          question_scans=getattr(a,"question_scans",None)),
                           r,app,db,hashes,index=index)
             item.update(redacted=catalog["redacted"],foreign_cases=catalog["foreign_cases"])
             results.append((project or brief)(item))

@@ -40,6 +40,77 @@ def safe(r,value):
     return ""
 
 
+def question(item,plan,check,scans,r,offset,limit):
+    """Keep the plan, claim evidence and person-level search context distinct."""
+    queue = {}
+    gaps = set(item["gaps"])
+    result = dict(schema=1,scenario="claim",revision=item["revision"],authorized=False,network_authorized=False,
+                  kinship_verified=False,independence_verified=False,coverage_complete=False,
+                  claim=dict(id=item["claim_id"],text=safe(r,item["text"]),status=safe(r,item["status"]),
+                             truncated=item["truncated"]),repeat_decision="not_checked",
+                  next_step=item["next_step"],search_scope=item["search_scope"],
+                  verification_scope="registered file bytes only",registered=item["registered"],
+                  redacted=item["redacted"],foreign_cases=item["foreign_cases"])
+    if item["truncated"] or item["text"] and not result["claim"]["text"]:
+        gaps.add("claim_text_omitted")
+    if check is not None:
+        require(plan["people"] and set(plan["people"])<=set(item["subjects"]))
+        result.update(check_search=check,repeat_decision=check["decision"])
+        if check.get("status_code"):
+            result.update(status_code=check["status_code"],next_step="review_search_plan")
+            gaps.add("review_search_plan")
+        for hold in check["restrictions"]:
+            if hold.get("result")=="human_reading":
+                queue[hold["key"]] = "plan"
+    else:
+        gaps.add("search_plan_not_checked")
+    for hold in item["scan_holds"]:
+        queue.setdefault(hold["key"],"document")
+    # A previous search for a subject is context. Its scans do not establish
+    # that the proposed search covered any page or that it concerns this claim.
+    for name in ("confirmed_searches","unconfirmed_searches"):
+        for row in item[name]:
+            for key in row.pop("scan_keys",[]):
+                queue.setdefault(key,"subject_search")
+    by_key = {row["key"]:row for row in scans[0]}
+    if any(by_key[key]["status"]=="possible" for key in queue):
+        gaps.add("possible_reading_needs_verification")
+    item["scan_queue"] = [dict(scope=scope,key=key,version=by_key[key]["version"],
+                               status=by_key[key]["status"],**{k:safe(r,by_key[key][k]) for k in
+                               ("resource","locator","range","reason")}) for key,scope in queue.items()]
+    result["invalid_scan_cards"] = len(scans[1])
+    if scans[1]:
+        gaps.add("invalid_scan_cards")
+    if queue or scans[1] or "human_scan_review" in gaps:
+        result.update(status_code=2,next_step="human_scan_review")
+        gaps.add("human_scan_review")
+    end = offset+limit
+    counts = {}
+    for name in ("subjects","support","against","confirmed_searches","unconfirmed_searches","scan_queue"):
+        counts[name] = len(item[name])
+        result[name] = item[name][offset:end]
+    for name in ("confirmed_searches","unconfirmed_searches"):
+        for row in result[name]:
+            for key in ("result","locator","reviewed","resource"):
+                if row.get(key):
+                    row[key] = safe(r,row[key])
+                    if not row[key]:
+                        gaps.add("search_details_omitted")
+    for side in ("support","against"):
+        docs = []
+        for row in result[side]:
+            locator = safe(r,row["locator"])
+            if not locator:
+                gaps.add("review_locator")
+            docs.append(dict(artifact_id=row["artifact_id"],version=row["version"],line=row["line"],
+                             locator=locator,primary=row["registered"]["primary"],hash_state=row["hash_state"],
+                             reference_state=row["reference_state"],shared=row.get("shared_source_review",False)))
+        result[side] = docs
+    result.update(counts=counts,next_offset=end if end<max(counts.values()) else None,
+                  gaps=sorted(gaps),details_omitted=True)
+    return result
+
+
 def relations(tables,ids,r):
     output = []
     uses = Counter()

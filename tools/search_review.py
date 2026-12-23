@@ -220,6 +220,9 @@ def compare(plan, old, aliases=()):
             gaps = [gap(i,j) for i,j in ((a,min(c-1,b)),(max(d+1,a),b)) if i <= j]
         return "overlap","incomplete_coverage",gaps
     reason = "equivalent_archive_notation" if any(plan.get(k)!=old.get(k) for k in LABELS) else "same_scope"
+    if plan["query"]!=old["query"] or sorted(plan["variants"])!=sorted(old["variants"]):
+        # Keep the repeat guard, but never credit normalized matches as exact page coverage.
+        reason = "normalized_query_not_exact_coverage"
     return "repeat_"+old["result"],reason,[]
 
 
@@ -403,6 +406,9 @@ def numeric_coverage(db, plan, *, parse=interval, hits=None):
 def brief_check(result):
     rows = result.pop("matches")
     result["counts"] = dict(Counter(m["decision"] for m in rows))
+    normalized = sum(m["reason"]=="normalized_query_not_exact_coverage" for m in rows)
+    if normalized:
+        result["normalized_query_not_exact_coverage"] = normalized
     result["examples"] = [{k:m[k] for k in ("key","version","event","decision","reason","result","reviewed","uncovered")} for m in rows[:3]]
     result["details_omitted"] = bool(rows)
     for field in ("register_candidates","unassigned_candidates"):

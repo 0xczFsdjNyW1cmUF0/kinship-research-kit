@@ -428,7 +428,7 @@ def runtime_problem(version,windows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__,epilog=(
         "Prepared case: --workspace CASE investigate < questions.json for family, relationship "
-        "or inventory audits. Use investigate --schema for the compact contract. "
+        "or inventory audits. For one claim use investigate --registered with a claim object. Use investigate --schema for the compact contract. "
         "For a new case start with doctor --self-test and project open --json."))
     location=parser.add_mutually_exclusive_group()
     location.add_argument("--workspace", type=checked_path)
@@ -442,6 +442,10 @@ def main():
             print(json.dumps(dict(schema=1,stdin="one object or list of up to 100",
                 examples=[{"scope":"relations"},{"scope":"inventory"},
                           {"tree":"tree.ged","tree_sha256":"SHA256","family":"F1"}],
+                claim=dict(example={"claim":"C1"},requires="--registered, single object only",
+                           optional="check_search, offset, limit (default 10, max 100)",
+                           returns="subjects, evidence, searches, scan_queue, repeat_decision, gaps, next_step",
+                           exits="2 human review, 10 repeat, 11 review plan"),
                 inventory_requires="--registered",output="private JSON",
                 batch="results unique, order maps input to zero-based result indices",
                 family="members, reciprocal links, BIRT/DEAT, direct citations, missing, reused",

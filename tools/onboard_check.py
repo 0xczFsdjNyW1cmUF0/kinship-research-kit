@@ -367,6 +367,14 @@ def check(r,app,receipt_path,digest,destination):
     if not transfer_verified and not manual:
         manual.add("verify_transfer")
     ready = not manual
+    blockers = sorted(manual-gaps)
+    if not transfer_verified and not blockers:
+        blockers.append("verify_transfer")
+    attention = dict(blockers=blockers, deferred=sorted(manual & gaps),
+                     unresolved_links=dict(target=len(receipt.get("target_unresolved_links",[])),
+                                           initial=receipt.get("inventory_unresolved_links",0),
+                                           current=fresh["unresolved_links"]),
+                     transfer_blocked=not transfer_verified)
     plan = [] if ready else ["preserve_both_folders_and_back_up_destination",
                              "review_exclusions_and_reconcile_newer_versions",
                              "inspect_reconciled_source_and_review_new_digest",
@@ -375,7 +383,7 @@ def check(r,app,receipt_path,digest,destination):
                 status="verified" if ready else "partial",ready=ready,
                 next_action="complete" if ready else plan[0],plan=plan,
                 progress=dict(copied=len(copied),matched=matched,excluded=len(excluded)),
-                transfer_verified=transfer_verified,exclusion_summary=exclusion_summary(excluded),
+                transfer_verified=transfer_verified,attention=attention,exclusion_summary=exclusion_summary(excluded),
                 manual_review=sorted(manual),store=store,index=index,text_coverage=text_coverage,
                 text_summary=app.load("onboard_text",r.ROOT).text_summary(derived,changed_text),
                 source_changes=source_changes,destination_changes=destination_changes,

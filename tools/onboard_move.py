@@ -421,7 +421,7 @@ def link_report(app,r,links,records,audit,copied,documents,eligible,read_row):
     reader = app.load("onboard_text",r.ROOT)
     module = app.load("link_sources",r.ROOT)
     def inputs():
-        remaining = module.MAX_INPUT
+        remaining = module.FRAGMENT_INPUT
         for item in sorted(copied,key=lambda x:(x["bytes"],x["destination"])):
             key = item["destination"]
             if key not in documents:
@@ -430,7 +430,7 @@ def link_report(app,r,links,records,audit,copied,documents,eligible,read_row):
             if ext in {".png",".jpg",".jpeg"}:
                 yield key,None
             elif ext in reader.PLAIN | {".html",".htm",".log",".jsonl",".pdf"}:
-                if item["bytes"]>min(remaining,32*1024**2):
+                if item["bytes"]>min(remaining,module.fragment_limit(ext)):
                     omitted.append(key)
                     continue
                 raw = read_row(item)
@@ -440,6 +440,7 @@ def link_report(app,r,links,records,audit,copied,documents,eligible,read_row):
     omitted = []
     hits,stats = module.fragments(targets,inputs() if targets else (),reader,r.UNSAFE_CARD)
     stats["outside_budget"] = len(omitted)
+    stats["limits_reached"] |= bool(omitted)
     for aid,entry in audit.items():
         entry.update(semantics[aid])
         entry["file_review_required"] = entry["needs_review"] or entry.get("review_shared_digest",False)
