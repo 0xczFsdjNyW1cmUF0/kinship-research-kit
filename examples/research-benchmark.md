@@ -89,23 +89,23 @@ We compared `investigate --registered` with a single claim object and `local-fir
 
 ### Blind review of 30 related claims
 
-Fresh Astra High agents worked offline on separate copies. Each received the same 30-claim assignment without command hints or an answer key. The control used the installed skill, Python and the original registers. The other agents had access to the trusted toolkit and the local instructions of the respective build. All five standard CSV files matched byte for byte. The internal search register and the installed instructions differed. Each agent had permission to verify primary files. Total tokens include cached input and output. Commands count shell invocations. Each row is a single session.
+Five fresh Astra High agents used the same skill 1.80.0 on an Intel Mac. Each saw the same task without an answer key or command hints. The control used the skill and Python. Four agents had access to the matching Kit build and case instructions. The five standard registers matched byte for byte. The internal search register and instructions can differ after migration. The task covered subjects, supporting and opposing records, reused sources, primary file hashes, searches, page coverage and both directions of links, including documents outside the directly cited set.
 
-| Setup | Seconds | Commands | Total tokens | Cached input | Total less cached input |
+| Setup | Seconds | Shell commands | Total tokens | Cached input | Total less cached input |
 |---|---:|---:|---:|---:|---:|
-| Skill alone | 155.2 | 15 | 428,853 | 390,548 | 38,305 |
-| Earlier batch, refresh pending | 162.0 | 10 | 426,594 | 397,224 | 29,370 |
-| Grouped report, refresh pending | 273.7 | 15 | 584,962 | 543,930 | 41,032 |
-| Earlier batch, current index | 224.9 | 19 | 547,989 | 508,660 | 39,329 |
-| Grouped report, current index | 129.3 | 6 | 267,608 | 232,923 | 34,685 |
+| Skill alone | 231.7 | 12 | 413,682 | 363,955 | 49,727 |
+| Earlier grouped report, current index | 238.5 | 15 | 559,808 | 513,136 | 46,672 |
+| Combined backlink totals, current index | 162.3 | 8 | 262,706 | 226,178 | 36,528 |
+| Earlier grouped report, refresh pending | 287.5 | 15 | 670,979 | 621,012 | 49,967 |
+| Combined backlink totals, refresh pending | 175.9 | 8 | 367,653 | 326,824 | 40,829 |
 
-All five identified 21 people, 22 sources, four reused sources, a contradiction without a listed opposing source, 13 matching primary files, nine missing pins, seven partial searches and 41 unassigned entries. No page coverage follows from the CSV. The last agent flagged a conflicting reference despite a matching primary file. Its answer mentioned one reverse-only link inside the direct set but omitted two outside it. Check both `selected_backlink_gaps` and `unlisted_sources_per_claim`. Neither is evidence of a relationship.
+All 150 returned subject and support rows matched the CSV. All five agents identified 23 forward-only pairs and three reverse-only pairs. One reverse-only pair involved a directly cited document and two involved additional documents. The combined totals include both sets. A count does not verify the additional files. The control and some earlier runs did extra checks on those files. In the 22 direct sources, 13 primary files matched and nine lacked complete pins. Seven of the 48 search entries were partial and linked to the selected people. None established complete page coverage.
 
-The current-index pair ran grouped first. The pending pair ran earlier batch first. The skill and earlier pending run overlapped briefly. The indexed runs used different trusted installation paths. Migration and index maintenance were outside the timer. Separately, refreshing the pending index took 1.08 s and reopening the case to check it took 19.0 s at the same revision. Agent behaviour varied, including extra CSV reads when a refresh was pending. These observations cannot isolate the effect of the index, predict costs or guarantee an improvement.
+One session per setup. The current-index pair ran earlier build first and the pending pair ran in reverse order. For the latter, changing only a file timestamp on both test copies left the file bytes and case revision unchanged. Timing includes instruction reading, tools and the final answer. It excludes installation, migration and index preparation. Other local checks ran concurrently. These observations cannot isolate a single change or predict costs. An earlier pilot missed both additional backlinks in the final answer. The combined report now supplies the full counts by claim. Review the original sources before making a decision.
 
-Three exploratory sessions are excluded from the matched pairs. An intermediate instruction block differed from the tested build and the agent used Python alone (196.7 s, 496,407 tokens). Two intermediate grouped workflows took 341.1 s and 956,349 tokens, then 271.0 s and 557,658 tokens. One used an unsuitable interpreter first. The other repeated startup checks. These trials informed the final instructions.
+### Concurrent local reads
 
-For a command-only comparison, alternate `investigate --registered --ids-only --claims` with the same call adding `--rollup` on an open case. Use the same 30 IDs. Check that joining rows with grouped states reproduces every claim, file state, review flag and log result. The ordinary output used 3,112 tokens and took 14.06, 11.93 and 11.89 s. The grouped output used 2,438 tokens and took 12.58, 11.98 and 11.98 s. This saves response space at similar latency.
+On one migrated case, one, two and four concurrent Kit processes each ran the same 30-claim grouped query on an open workspace. All returned byte-identical JSON at the same revision. Wall times for the groups were 10.51, 18.88 and 37.38 s. Summed peak resident sizes were 300, 458 and 750 MiB, sampled approximately every 150 ms. Shared pages may count more than once. This measures the local CLI processes only. It excludes the language model and agent host. Group related checks in one process when possible.
 
 ### Five linked claims
 
@@ -137,6 +137,10 @@ In an earlier trial, a separate agent first saw the project folder, skill and lo
 On the complete working copy, a single recovery comparison used `project relink --recover --limit 100 --json` and the same reviewed selections of local materials, backups and print images with `--brief`. Compare decisions by register line, warning categories, scan review counts, incomplete work and the continuation offset. The summary skips underlying documents and candidate details. Open them before making a decision. A session can request individual rows or archive coordinates and refresh after a local change. Cached computations never remove the requirement to check inputs.
 
 In one paired run on the same revision, a first `--save-cache` pass took 89.81 s. Rechecking the same inputs with `--reuse-cache` took 65.39 s. The full and brief cached responses cost 60,737 and 755 tokens. All 37 register decisions agreed. A different cache digest was rejected. Other local tests ran concurrently. These are individual observations, not a latency guarantee.
+
+### Offline handoff on the release candidate
+
+A fresh agent selected the working tree and active registers from a private archive. The first proposed scope was blocked. The revised plan transferred 1,441 files into a new workspace. A second agent used the separately retained receipt digest to verify all 1,441 files and continued a document check without repeating migration. Both saw six outstanding review categories and no transfer blockers. The first session took 1,206 s and 2,410,474 total tokens (74,584 excluding cached input). Handoff verification and follow-up took 646 s and 2,108,230 total tokens (77,655 excluding cached input). Concurrent work and agent time are included. These tasks have no skill-only control and are excluded from the 30-claim comparison.
 
 ### First-use overhead
 

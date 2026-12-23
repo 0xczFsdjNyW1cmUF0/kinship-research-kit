@@ -44,13 +44,15 @@ Two ways to save time and context on 100 known IDs, with the same 947 matches.
 
 **A first visit to a real archive.** Kit selected 1,441 files from a copy of a 46,540-file project. All 1,441 matched the originals byte for byte. Of 89 source entries, 45 matched single files and seven matched sets. Ten files were missing, ten locators needed review and 17 entries were external references. A file match alone cannot establish kinship.
 
-**Several cases in one folder.** The same trial kept 24 groups separate. All 92 CSV files matched the originals. Seven complete cases and five templates received their own stores. Eight incomplete and four nonstandard groups stayed available as exact copies for review. A historical recovery pass staged 46 distinct files separately. No live links changed.
+**Ready for local work?** After migration, check `transfer_verified` and `local_work_ready`. You can work on the verified subset while `optional_review` lists outstanding items. Keep both folders and the original receipt until review is complete. A successful import refreshes an existing index. If that step fails after the write, keep the reported revision and check the index before continuing.
+
+**Several cases in one folder.** A separate run isolated 22 discovered groups and two explicitly included groups. All 92 CSV files matched the originals. Seven complete cases and five templates received their own stores. Eight incomplete and four nonstandard groups stayed available as exact copies for review. A historical recovery pass staged 46 distinct files separately. No live links changed.
 
 ## Results on real data
 
 **Five separate Kit queries took 59.49 s. One grouped review took 12.31 s** and returned 732 response tokens instead of 3,563. Medians of three runs on an open case. The compact report omits detailed histories.
 
-**30 linked claims, one blind trial per setup.** With a current index the agent using Kit took 129 s and 267,608 total tokens. The skill alone took 155 s and 428,853 tokens. With an index awaiting refresh the Kit agent took 274 s and 584,962 tokens. All found the same four reused sources and 13 matching primary files. Use `--ids-only --rollup` to group checks. [All trials and limitations](examples/research-benchmark.md).
+**30 linked claims in a blind review.** The skill alone took 232 s and 413,682 total tokens. With Kit the agent took 162 s and 262,706 tokens on a current index, or 176 s and 367,653 tokens with a refresh pending. All three identified 23 forward-only and three reverse-only pairs. Use `--ids-only --rollup` for the combined counts. One run per setup. [Scope and limitations](examples/research-benchmark.md).
 
 **Budget for the first visit.** In an earlier blind trial with skill 1.80.0, an agent using Kit took 14 min 31 s and 62,833 tokens excluding cached input. The agent using the skill alone took 4 min 07 s and 38,227 tokens. The Kit run also migrated and checked the case. The savings below apply to specific lookups once the case is ready.
 
@@ -82,9 +84,9 @@ On an Intel Mac, we measured two known terms in one pass and five successive que
 
 | Files | Full files | Lines | Kit | Scan | Kit batch | 5 scans | Kit session |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 260 | 484 | 1237 | 501 |
-| 10000 | 5071 | 717 | 889 | 798 | 1215 | 3987 | 1417 |
-| 50000 | 5071 | 717 | 889 | 3391 | 4628 | 17579 | 5510 |
+| 1000 | 4951 | 711 | 877 | 278 | 501 | 1269 | 539 |
+| 10000 | 5071 | 717 | 889 | 778 | 1189 | 4017 | 1412 |
+| 50000 | 5071 | 717 | 889 | 3278 | 4198 | 16295 | 4956 |
 
 <!-- KRK benchmark 0.1.0-rc.2 -->
 
