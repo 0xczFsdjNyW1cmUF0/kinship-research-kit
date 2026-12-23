@@ -111,6 +111,29 @@ def question(item,plan,check,scans,r,offset,limit):
     return result
 
 
+def restrict_ids(report):
+    """For private local triage. No source excerpts, free-form status or arbitrary IDs."""
+    def check(value):
+        require(isinstance(value,str) and re.fullmatch(r"[A-Z]{1,4}-?[0-9]{1,12}",value))
+    statuses = {"hypothesis","contradicted","rejected","confirmed","supported","disputed",
+                "unverified","verified","probable","possible","unknown","open","unresolved"}
+    for claim in report["claims"]:
+        check(claim["id"])
+        for field in ("subjects","support","against"):
+            for value in claim[field]:
+                check(value)
+        if claim["status"] not in statuses:
+            claim["status"] = "other"
+    log = report["log"]
+    for pid,ids in log["by_person"].items():
+        check(pid)
+        for sid in ids:
+            check(sid)
+    if "last_by_row" in log:
+        check(log["last_by_row"])
+    report["ids_only"] = True
+
+
 def connected_item(item):
     # Discard potentially long, repeated search bodies before the next claim.
     keys = {h["key"] for h in item.pop("scan_holds")}

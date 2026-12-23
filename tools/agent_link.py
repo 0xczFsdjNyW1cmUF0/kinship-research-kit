@@ -18,6 +18,7 @@ LAUNCHERS = frozenset(base + suffix for base in ("ledger", "krk")
 TOKEN = b"krk-agent-link"
 # Historical managed bodies shipped by this codebase. Never trust a self-hash alone.
 PRIOR_BODIES = {
+    "274d1a1eec1ef097cfa3f1147e3b07736b4429b1673fa4a21bada0a2965d6ddc",
     "b0bf93d1ef798812c88c229f7580770138ff2e067fd2212d6f0d84cf6315f1d1",
     "191f3ed632fb63ac4a050b21aad4ce7e4defb9ac4e204d3e08c0cc502794b8e1",
     "13302d045b11c9c37312532f18627ca0b7ca371276cc0890f9519f2e8f42ab6e",
@@ -40,10 +41,14 @@ Only within approved scope, use one external --workspace or --profile.
 Start with project open --json. Review the installed skill, revision, drift and blockers.
 For one known claim in a compatible open case, with registered files authorized,
 use investigate --registered and one stdin JSON object {"claim":"C1"}.
-For related claims in an established case with registered-file access, a single
+For related claims with previously reviewed rules and registered-file access, a single
 command performs the required doctor self-test, project open, verified batch
 and project close preview. Prefer it at entry after reviewing the skill and rules:
-python3 -IB -X utf8 toolkit.py --workspace ROOT investigate --visit --registered --claims C1 C2
+python3 -IB -X utf8 toolkit.py --workspace ROOT investigate --visit --registered --ids-only --claims C1 C2
+Use this directly for a private ID-only report. It filters free text, accepts
+only short letter-number IDs and returns fixed states and counts. Keep it
+private. Keep --ids-only and verify ids_only=true on every page. IDs can
+identify people. No custom scripts or separate counts needed. Never print raw data.
 Review visit, gaps and holds. Stop on errors. Do not duplicate successful checks.
 If already open, omit --visit. The compact report includes only IDs and states,
 reused documents, log.by_person, total and unassigned counts, last row and ties.

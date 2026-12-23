@@ -444,6 +444,7 @@ def main():
                           {"tree":"tree.ged","tree_sha256":"SHA256","family":"F1"}],
                 connected=dict(example={"claims":["C1","C2"]},requires="--registered",
                     shortcut="investigate --registered --claims C1 C2",
+                    private_summary="--ids-only rejects nonstandard IDs and suppresses free-form statuses",
                     visit="add --visit for doctor, project open and close preview in an established case",
                     returns="claims, documents, reused, log.by_person, log.total, log.unassigned, scan_holds",
                     page="log.next_offset, limit 1..100, applies to matching CSV rows only",

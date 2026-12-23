@@ -330,6 +330,8 @@ def visit(raw,options,r,app,db,retired,header,guard):
 def investigation_request(raw,options,r,app,db,retired,header,guard):
     q = json.loads(raw.decode("utf-8"),object_pairs_hook=r.unique_object)
     api = app.load("investigate",r.ROOT)
+    if getattr(options,"ids_only",False):
+        require(isinstance(q,dict) and "claims" in q)
     if not isinstance(q,dict) or not ({"claim","claims"} & q.keys()):
         return api.investigate(raw,options,r,app,db,retired,header,guard)
     require(len(raw)<=65536 and options.registered and not options.catalog)
@@ -366,6 +368,8 @@ def investigation_request(raw,options,r,app,db,retired,header,guard):
             if multi:
                 result.update(api.connected(rows,params.log_tables,r,scans,offset,limit))
                 result.update(header,order=[params.claims.index(key) for key in ids])
+                if getattr(options,"ids_only",False):
+                    api.restrict_ids(result)
                 if getattr(options,"check_close",None):
                     result["visit"] = options.check_close()
             else:
@@ -386,6 +390,7 @@ def main(args,r,app,*,investigation=False):
     p.add_argument("--registered",action="store_true")
     if investigation:
         p.add_argument("--claims",nargs="+")
+        p.add_argument("--ids-only",action="store_true")
         require(not any(a.split("=",1)[0]=="--file" for a in args))
     if args==["--schema"]:
         print(r.search_json(dict(schema=1,example=EXAMPLE,repeat={"registered":True,"claims":["C1"]},

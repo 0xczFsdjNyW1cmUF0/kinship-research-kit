@@ -49,6 +49,25 @@ class LocalFirst(unittest.TestCase):
         self.assertNotIn("claims",ask(1,claims=["C1"],claim="C1"))
         self.cli("investigate",data='{"claims":["C1"]}',rc=1)
 
+    def test_connected_id_projection(self):
+        src = self.home/"source"
+        path = src/"claims-register.csv"
+        path.write_bytes(path.read_bytes().replace(b"hypothesis",b"SensitiveLabel"))
+        self.work = self.home/"ids"
+        pin = json.loads(self.cli("case","inspect",src,"--json"))["sha256"]
+        self.cli("case","import",src,pin)
+        cmd = ("investigate","--registered","--ids-only")
+        raw = self.cli(*cmd,"--claims","C1")
+        self.assertNotIn("SensitiveLabel",raw)
+        self.assertEqual(json.loads(raw)["claims"][0]["status"],"other")
+        self.cli(*cmd,data='{"claim":"C1"}',rc=1)
+        log = src/"search-log.csv"
+        log.write_bytes(log.read_bytes().replace(b"S1,",b"SensitiveLabel,"))
+        self.work = self.home/"invalid"
+        pin = json.loads(self.cli("case","inspect",src,"--json"))["sha256"]
+        self.cli("case","import",src,pin)
+        self.assertNotIn("SensitiveLabel",self.cli(*cmd,"--claims","C1",rc=1))
+
     def test_connected_visit(self):
         def visit(*ids,profile=True,rc=0):
             return json.loads(self.cli("investigate","--visit","--registered","--claims",*ids,
