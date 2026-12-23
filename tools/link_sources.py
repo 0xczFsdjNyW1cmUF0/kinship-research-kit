@@ -376,6 +376,10 @@ def fragments(artifacts, documents, reader, unsafe):
         hits[aid] = []
     vocab = set().union(*(q["terms"] for q in queries.values()))
     wanted = set().union(*(q["posts"] for q in queries.values()))
+    priority = {"post_anchor":0,"log_scope_date_pages":0,"log_scope_partial_dates":1,
+                "screenshot_prefix":1,"post_mention":2,"query_terms":3}
+    def rank(hit):
+        return (priority[hit["basis"]],-hit.get("shared_terms",0),hit["file"].casefold(),hit["file"])
     pdf_seconds = 90
     budget = 2000000
     for path, raw in documents:
@@ -474,12 +478,19 @@ def fragments(artifacts, documents, reader, unsafe):
                         stats["limits_reached"] = True
                         break
                     common = q["terms"] & terms
-                    if len(common)>=2:
+                    threshold = min(5,max(2,len(q["terms"])//4))
+                    if len(common)>=threshold:
                         detail = dict(basis="query_terms", line=line, page=page, shared_terms=len(common))
                         break
             if detail:
-                if len(hits[aid])<16:
-                    hits[aid].append(dict(file=key, sha256=digest, **detail))
-                else:
+                candidates = hits[aid]
+                candidate = dict(file=key, sha256=digest, **detail)
+                if digest and detail["basis"]=="query_terms" and any(
+                        prev["sha256"]==digest for prev in candidates):
+                    continue
+                candidates.append(candidate)
+                candidates.sort(key=rank)
+                if len(candidates)>16:
+                    candidates.pop()
                     stats["limits_reached"] = True
     return hits, stats

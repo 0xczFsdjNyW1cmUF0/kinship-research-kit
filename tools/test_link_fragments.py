@@ -64,6 +64,25 @@ class Fragments(unittest.TestCase):
         hit, = self.discover(row,[("q.txt",b"#post123"),("other.html",b'<div style="display:none"><div>x</div><p id="post123">test</p></div>')])
         self.assertEqual(hit["basis"],"post_mention")
 
+    def test_precise_log_beats_weak_text(self):
+        row = dict(query="Alderstone Rosewood",source_title="Крапивное 1890–1891 дело № 71",
+                   source_url_or_path="старое имя (3 строки)")
+        raw = b"\n".join(json.dumps(dict(yr=year, part="birth", n=i, month=3, hits=[])).encode()
+                        for i,year in enumerate((1890,1891,"?")))
+        docs = [(f"{i}.txt",b"Alderstone Rosewood") for i in range(20)]+[("71.jsonl",raw)]
+        hits = self.discover(row,docs)
+        self.assertEqual(hits[0]["basis"],"log_scope_partial_dates")
+        self.assertEqual(hits[0]["unknown_years"],1)
+        self.assertEqual(len(hits),2)
+
+    def test_anchor_outranks_mentions(self):
+        row = dict(source_url_or_path="https://example.invalid/#post123")
+        docs = [(f"a{i}.txt",f"Mention {i} #post123".encode()) for i in range(20)]
+        docs.append(("z.html",b'<div id="post123">Original</div>'))
+        hits = self.discover(row,docs)
+        self.assertEqual(len(hits),16)
+        self.assertEqual(hits[0]["basis"],"post_anchor")
+
     def test_exact_anchor(self):
         raw = (b'<a href="#post123">other</a><p id="post1234">wrong</p>'
                b'<script>post123</script><div hidden id="post123">hidden</div>\n'

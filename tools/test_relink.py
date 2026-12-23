@@ -278,6 +278,8 @@ class MigrationPins(unittest.TestCase):
         for value in ("https://example.invalid/x + scans/y.webp","agent-capture: папка/лог.tsv",
                       "agent-capture: см. фото.tif","agent-capture: screen…png"):
             self.assertNotEqual(relink.resolve(dict(source_url_or_path=value),paths,hashes)[0],"external")
+        remote = dict(source_url_or_path="https://example.invalid/x (скан: viewer.example.org/doc/23?page=4)")
+        self.assertEqual(relink.resolve(remote,paths,hashes)[0],"external")
         for value in ("","https://example.invalid/x"):
             self.assertEqual(relink.resolve(dict(source_url_or_path=value,sha256="0"*64),paths,hashes)[0],"missing")
         row = dict(artifact_id="A",source_url_or_path="../image.png (copy)",sha256=b)

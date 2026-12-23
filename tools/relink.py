@@ -102,7 +102,7 @@ def reference_only(row):
         return False
     rest = re.sub(r"(?i)https?://\S+","",value)
     rest = re.sub(r"(?i)\binfo\.htm\?id=\d+\b|\bcatalog/[a-f0-9-]{36}/\d+\b","",rest)
-    rest = re.sub(r"(?i)\b[\w.-]+\.(?:com|org|ru|net)/[\w/-]+(?=[: ),]|$)","",rest)
+    rest = re.sub(r"(?i)\b[\w.-]+\.(?:com|org|ru|net)/[\w/-]+(?:\?page=\d+)?(?=[: ),]|$)","",rest)
     return not (file_locator(rest) or re.search(r"(?:^|[\s(])(?:[.~]*[/\\]|[a-zA-Z]:|file:)|…\w+",rest))
 
 
