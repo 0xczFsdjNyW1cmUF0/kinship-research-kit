@@ -31,6 +31,10 @@ Reuse the absolute Python path that passed doctor (3.11+ on POSIX, 3.13+ on Wind
 
 For related claims in a previously reviewed case, use the same trusted interpreter with `investigate --visit --registered --ids-only --claims C1 C2`. Confirm `ids_only=true` on every page and follow [the paging instructions](AGENT-SETUP.md). Keep IDs private. For `archived_profile_required`, select the original trusted external profile with its archived-path digest. Do not derive a replacement digest from the store.
 
+For longer reviews add `--rollup` to `--ids-only`. Read `rows` using `claim_columns`. Join the states in `claim_checks` and `file_checks` by ID. Count `selected_backlink_gaps` only within the listed documents. Review `unlisted_sources_per_claim` separately. It counts additional unchecked documents per claim. One document may appear under several claims. A null result means the backlink field was unavailable. `unassigned_mentions` counts unassigned log rows per document, without assigning them to a person.
+
+After a reviewed instruction update and store import, check `project open --brief --json`. If it requests `refresh_index`, the authorized writer can run `index refresh` on an existing index and confirm `index_verified` on reopening. A read-only agent must report the gap. A verified primary file can still have a conflicting reference. Keep both findings.
+
 ```sh
 "$PYTHON" -IB -X utf8 toolkit.py --workspace "$CASE" lookup --session --visit --registered --catalog "$CAT" "$SHA" < question.json
 ```

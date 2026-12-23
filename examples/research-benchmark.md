@@ -87,6 +87,26 @@ The 11 references pointed to three distinct files. Full SQL rows with a byte-mat
 
 We compared `investigate --registered` with a single claim object and `local-first --claim ID --registered --limit 10 --json` on the same revision. Both returned the same two subjects, one supporting ID, no opposing IDs and all seven unconfirmed search IDs. With the default limit of five for the second command, two IDs would have required another page. The short response omits details and flags withheld text and locators. It used 699 response tokens versus 1,008. On one read-only Intel Mac run, times were 13.70 s and 10.81 s respectively, with other local work running. These observations compare two Kit commands, exclude agent reasoning and are insufficient to predict total cost. No search plan was supplied, so repeat detection remained unchecked.
 
+### Blind review of 30 related claims
+
+Fresh Astra High agents worked offline on separate copies. Each received the same 30-claim assignment without command hints or an answer key. The control used the installed skill, Python and the original registers. The other agents had access to the trusted toolkit and the local instructions of the respective build. All five standard CSV files matched byte for byte. The internal search register and the installed instructions differed. Each agent had permission to verify primary files. Total tokens include cached input and output. Commands count shell invocations. Each row is a single session.
+
+| Setup | Seconds | Commands | Total tokens | Cached input | Total less cached input |
+|---|---:|---:|---:|---:|---:|
+| Skill alone | 155.2 | 15 | 428,853 | 390,548 | 38,305 |
+| Earlier batch, refresh pending | 162.0 | 10 | 426,594 | 397,224 | 29,370 |
+| Grouped report, refresh pending | 273.7 | 15 | 584,962 | 543,930 | 41,032 |
+| Earlier batch, current index | 224.9 | 19 | 547,989 | 508,660 | 39,329 |
+| Grouped report, current index | 129.3 | 6 | 267,608 | 232,923 | 34,685 |
+
+All five identified 21 people, 22 sources, four reused sources, a contradiction without a listed opposing source, 13 matching primary files, nine missing pins, seven partial searches and 41 unassigned entries. No page coverage follows from the CSV. The last agent flagged a conflicting reference despite a matching primary file. Its answer mentioned one reverse-only link inside the direct set but omitted two outside it. Check both `selected_backlink_gaps` and `unlisted_sources_per_claim`. Neither is evidence of a relationship.
+
+The current-index pair ran grouped first. The pending pair ran earlier batch first. The skill and earlier pending run overlapped briefly. The indexed runs used different trusted installation paths. Migration and index maintenance were outside the timer. Separately, refreshing the pending index took 1.08 s and reopening the case to check it took 19.0 s at the same revision. Agent behaviour varied, including extra CSV reads when a refresh was pending. These observations cannot isolate the effect of the index, predict costs or guarantee an improvement.
+
+Three exploratory sessions are excluded from the matched pairs. An intermediate instruction block differed from the tested build and the agent used Python alone (196.7 s, 496,407 tokens). Two intermediate grouped workflows took 341.1 s and 956,349 tokens, then 271.0 s and 557,658 tokens. One used an unsuitable interpreter first. The other repeated startup checks. These trials informed the final instructions.
+
+For a command-only comparison, alternate `investigate --registered --ids-only --claims` with the same call adding `--rollup` on an open case. Use the same 30 IDs. Check that joining rows with grouped states reproduces every claim, file state, review flag and log result. The ordinary output used 3,112 tokens and took 14.06, 11.93 and 11.89 s. The grouped output used 2,438 tokens and took 12.58, 11.98 and 11.98 s. This saves response space at similar latency.
+
 ### Five linked claims
 
 On one migrated case, compare five separate single-claim `investigate --registered` requests with one `investigate --registered --claims` request for the same five IDs. Alternate batch first, last, first. Check revision, subject IDs, support and opposition IDs, reuse and log counts. Separate commands took 59.01, 59.53 and 59.49 s in total per round. Batches took 13.72, 12.11 and 12.31 s respectively. Responses took 3,563 versus 732 tokens in every round. The batch summarizes shared history and omits detail. These timings exclude visit startup and agent reasoning.

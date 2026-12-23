@@ -94,7 +94,8 @@ class LocalFirst(unittest.TestCase):
                       documents={"A1":{"primary":"verified","hash_state":"conflict"}},
                       log=dict(by_person={"P1":["S1"]},next_offset=1),status_code=2)
         registers = dict(artifacts=[("",1,1,dict(artifact_id="A1",related_claim_ids="C2;Private")),
-                                    ("",1,2,dict(artifact_id="Private",related_claim_ids="C1;C1;C2;C3"))],
+                                    ("",1,2,dict(artifact_id="Private",related_claim_ids="C1;C1;C2;C3")),
+                                    ("",1,3,dict(artifact_id="Private2",related_claim_ids="C1"))],
                          log=[("",1,1,dict(artifact_ids="A1;A1;Private")),
                               ("",1,2,dict(artifact_ids="A1",target_person_ids="P2"))])
         investigate.restrict_ids(report)
@@ -103,7 +104,7 @@ class LocalFirst(unittest.TestCase):
         self.assertEqual(report["contradicted_without_opposition"],["C1"])
         self.assertEqual(report["selected_backlink_gaps"],{"A1":dict(forward_only=["C1"],reverse_only=[])})
         self.assertEqual(report["unassigned_mentions"],{"A1":1})
-        self.assertEqual(report["unlisted_sources_per_claim"],{"C1":1,"C2":1})
+        self.assertEqual(report["unlisted_sources_per_claim"],{"C1":2,"C2":1})
         self.assertEqual(report["file_checks"][0]["state"]["hash_state"],"conflict")
         self.assertEqual(report["claim_checks"][0]["state"]["gaps"],["human_scan_review"])
         self.assertEqual((report["status_code"],report["log"]["next_offset"]),(2,1))

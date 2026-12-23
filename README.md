@@ -50,7 +50,7 @@ Two ways to save time and context on 100 known IDs, with the same 947 matches.
 
 **Five separate Kit queries took 59.49 s. One grouped review took 12.31 s** and returned 732 response tokens instead of 3,563. Medians of three runs on an open case. The compact report omits detailed histories.
 
-**Five linked claims in a blind trial.** Both agents identified the same shared source and gaps in the log. The skill alone finished in 150 s with 276,760 total tokens. Kit with `--ids-only` also checked three registered files and took 202 s with 546,556 total tokens. Excluding cached input the counts were 39,656 and 36,064 respectively. One run per workflow. [All four trials](examples/research-benchmark.md).
+**30 linked claims, one blind trial per setup.** With a current index the agent using Kit took 129 s and 267,608 total tokens. The skill alone took 155 s and 428,853 tokens. With an index awaiting refresh the Kit agent took 274 s and 584,962 tokens. All found the same four reused sources and 13 matching primary files. Use `--ids-only --rollup` to group checks. [All trials and limitations](examples/research-benchmark.md).
 
 **Budget for the first visit.** In an earlier blind trial with skill 1.80.0, an agent using Kit took 14 min 31 s and 62,833 tokens excluding cached input. The agent using the skill alone took 4 min 07 s and 38,227 tokens. The Kit run also migrated and checked the case. The savings below apply to specific lookups once the case is ready.
 
@@ -82,9 +82,9 @@ On an Intel Mac, we measured two known terms in one pass and five successive que
 
 | Files | Full files | Lines | Kit | Scan | Kit batch | 5 scans | Kit session |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 256 | 470 | 1382 | 525 |
-| 10000 | 5071 | 717 | 889 | 848 | 1285 | 3999 | 1384 |
-| 50000 | 5071 | 717 | 889 | 3759 | 4850 | 20045 | 7532 |
+| 1000 | 4951 | 711 | 877 | 260 | 484 | 1237 | 501 |
+| 10000 | 5071 | 717 | 889 | 798 | 1215 | 3987 | 1417 |
+| 50000 | 5071 | 717 | 889 | 3391 | 4628 | 17579 | 5510 |
 
 <!-- KRK benchmark 0.1.0-rc.2 -->
 
