@@ -26,6 +26,20 @@ class Relink(unittest.TestCase):
     def relink(self,*args,profile=False):
         return json.loads(self.cli("project","relink","--json",*args,profile=profile))
 
+    def test_component_primary(self):
+        a,b = [sha256(body).hexdigest() for body in (b"example",b"fragment")]
+        (self.src/"artifact-register.csv").write_text(
+            "artifact_id,source_title,archival_reference,record_date,person_ids,status,local_path,sha256,source_url_or_path,access_notes\n"
+            f"A1,Synthetic,Book 25,1900,P1,ok,a.jpg,{a},a.jpg + b.jpg,a.jpg [{a}] | b.jpg [{b}]\n",
+            encoding="utf-8")
+        self.create()
+        (self.w/"a.jpg").write_bytes(b"example")
+        (self.w/"b.jpg").write_bytes(b"fragment")
+        row, = self.relink("--registered")["rows"]
+        self.assertEqual((row["state"],row["file_review"],row["conflicts"]),("exact","verified_bytes",[]))
+        (self.w/"b.jpg").write_bytes(b"different")
+        self.assertEqual(self.relink("--registered")["rows"][0]["state"],"conflict")
+
     def test_recovery_brief_session(self):
         digest = sha256(b"missing").hexdigest()
         self.start(("missing.txt",digest),("other.txt",digest))
@@ -168,7 +182,8 @@ class Relink(unittest.TestCase):
         (folder/"page.untracked").rename(folder/"page.jpg")
         (self.w/"copy.jpg").write_bytes(b"example")
         page = self.relink("--limit","1")
-        self.assertEqual(page["counts"]["ambiguous"],2)
+        self.assertEqual(page["counts"]["ambiguous"],0)
+        self.assertTrue(page["rows"][0]["multiple_hash_matches"])
         self.assertEqual(len(page["rows"][0]["matches"]),2)
         self.assertEqual(page["next_offset"],1)
         self.assertEqual(self.relink("--offset","1")["rows"][0]["state"],"conflict")
@@ -234,3 +249,38 @@ class Compound(unittest.TestCase):
         self.assertNotIn("a.jpg",relink.references("../a.jpg (2).jpg"))
         self.assertNotIn("a.jpg",relink.references("../a.jpg (front) / ../b.jpg"))
         self.assertEqual(relink.references("../../secret.jpg"),[None])
+
+
+class MigrationPins(unittest.TestCase):
+    def test_precedence_and_conflicts(self):
+        import relink
+        a,b = (sha256(x).hexdigest() for x in (b'a',b'b'))
+        hashes = {'actual.jpg':a,'copy.jpg':a,'other.jpg':b}
+        paths = relink.aliases(hashes)
+        def resolve(value,parts=(),pin=a):
+            row = dict(local_path="actual.jpg",sha256=pin,source_url_or_path=value)
+            return relink.binding(row,paths,hashes,parts,hashes)
+        self.assertEqual(resolve("C:/archive/old.jpg")[0],"registered")
+        self.assertEqual(resolve("other.jpg")[0],"digest_review")
+        self.assertNotEqual(resolve("lost.jpg",pin=b)[0],"registered")
+        self.assertEqual(resolve("actual.jpg + other.jpg",[("actual.jpg",a),("other.jpg",b)])[0],"components")
+        self.assertEqual(resolve("actual.jpg + lost.jpg")[0],"partial")
+        self.assertNotEqual(resolve("actual.jpg + lost.jpg",[("actual.jpg",a),("other.jpg",a)])[0],"components")
+        self.assertNotEqual(resolve("lost.jpg",None)[0],"registered")
+        self.assertEqual(relink.resolve(dict(source_url_or_path="lost.jpg",sha256=a),paths,hashes),
+                         ("by_digest",["actual.jpg","copy.jpg"]))
+
+    def test_hash_reuse_and_remote_references(self):
+        import relink
+        a,b = (sha256(x).hexdigest() for x in (b'a',b'b'))
+        hashes = {"nested/image.png":a,"other.png":b}
+        paths = relink.aliases(hashes)
+        for value in ("https://example.invalid/x + scans/y.webp","agent-capture: папка/лог.tsv",
+                      "agent-capture: см. фото.tif","agent-capture: screen…png"):
+            self.assertNotEqual(relink.resolve(dict(source_url_or_path=value),paths,hashes)[0],"external")
+        for value in ("","https://example.invalid/x"):
+            self.assertEqual(relink.resolve(dict(source_url_or_path=value,sha256="0"*64),paths,hashes)[0],"missing")
+        row = dict(artifact_id="A",source_url_or_path="../image.png (copy)",sha256=b)
+        report = relink.digest_diagnostics([row],hashes)["A"]
+        self.assertEqual(report["reason"],"different_file_has_digest")
+        self.assertEqual(report["digest_files"],["other.png"])

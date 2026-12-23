@@ -40,6 +40,9 @@ tools/image_compare.swift
 tools/helper_skills.py
 tools/relink.py
 tools/test_relink.py
+tools/test_link_semantics.py
+tools/test_link_fragments.py
+tools/pdf_text.swift
 tools/skill_contract.json
 tools/skill_changes.py
 tools/test_skill_changes.py

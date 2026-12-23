@@ -92,11 +92,31 @@ def aliases(hashes):
     return result
 
 
+def reference_only(row):
+    """Distinguish a narrative or viewer identifier from a promised local file."""
+    if row.get("local_path") or row.get("sha256","").strip():
+        return False
+    value = row.get("source_url_or_path","").strip()
+    if not re.match(r"(?i)^(?:agent-capture:|сообщение (?:владельца|пользователя)\b|"
+                    r"(?:[\w-]+[.])+(?:ru|org|com|net)\s+вьювер\b|https?://)",value):
+        return False
+    rest = re.sub(r"(?i)https?://\S+","",value)
+    rest = re.sub(r"(?i)\binfo\.htm\?id=\d+\b|\bcatalog/[a-f0-9-]{36}/\d+\b","",rest)
+    rest = re.sub(r"(?i)\b[\w.-]+\.(?:com|org|ru|net)/[\w/-]+(?=[: ),]|$)","",rest)
+    return not (file_locator(rest) or re.search(r"(?:^|[\s(])(?:[.~]*[/\\]|[a-zA-Z]:|file:)|…\w+",rest))
+
+
 def resolve(row,paths,hashes):
     value = row.get("source_url_or_path","")
+    if value not in hashes and reference_only(row):
+        return "external",[]
     keys = [value] if value in hashes else references(value)
     if not keys:
-        return ("missing" if file_locator(value) else "external"),[]
+        digest = row.get("sha256","").strip().lower()
+        if digest and not row.get("local_path"):
+            same = paths.get(("digest",digest),())
+            return ("by_digest",sorted(same)) if same else ("missing",[])
+        return ("missing" if file_locator(value) or file_locator(re.sub(r"(?i)https?://\S+","",value)) else "external"),[]
     digest = row.get("sha256","").strip().lower()
     files = []
     incomplete = ambiguous = False
@@ -116,16 +136,82 @@ def resolve(row,paths,hashes):
         if (keys[0] and digest
                 and re.fullmatch("[0-9a-f]{64}",digest)):
             matches = paths.get(("digest",digest),())
-            if len(matches)==1:
-                return "by_digest",list(matches)
             if matches:
-                return "ambiguous",sorted(matches)
+                return "by_digest",sorted(matches)
         if not digest and not file_locator(value):
             return "review_locator",[]
         return "missing",[]
     if digest and (len(files)!=1 or hashes[files[0]]!=digest):
         return "digest_review",files
     return ("verified" if digest else "path_only"),files
+
+
+def binding(row,paths,hashes,parts,verified):
+    """Treat stale provenance as history only after verifying every declared pin."""
+    prior = resolve(row,paths,hashes)
+    local = row.get("local_path","")
+    digest = row.get("sha256","").strip().lower()
+    if parts is None or any(verified.get(p)!=h for p,h in parts):
+        return prior
+    if local and (not re.fullmatch("[0-9a-f]{64}",digest) or verified.get(local)!=digest):
+        return prior
+    if not local and (not parts or digest):
+        return prior
+    pins = dict(parts)
+    if local:
+        if local in pins and pins[local]!=digest:
+            return prior
+        pins[local] = digest
+    value = row.get("source_url_or_path","")
+    refs = [value] if value in hashes else references(value)
+    actual = {p for key in refs for p in paths.get(key,())}
+    if any(hashes[p] not in pins.values() for p in actual):
+        return "digest_review",sorted(actual)
+    if len(refs)>1:
+        # One good pin must not conceal an additional missing local component.
+        names = Counter(previous_name(p).rsplit("/",1)[-1] for p in pins)
+        for ref in refs:
+            if ref is None:
+                return prior
+            if file_locator(ref):
+                name = ref.rsplit("/",1)[-1]
+                names[name] -= 1
+                if names[name]<0:
+                    return prior
+    return ("components" if parts else "registered"),sorted(pins)
+
+
+def digest_diagnostics(rows,hashes):
+    """Distinguish a displaced copy from a pin pointing to another named document."""
+    names = defaultdict(set)
+    by_hash = defaultdict(set)
+    for path,digest in hashes.items():
+        names[normalized(previous_name(path).rsplit("/",1)[-1])].add(path)
+        by_hash[digest].add(path)
+    reports = {}
+    for row in rows:
+        digest = row.get("sha256","").strip().lower()
+        if not digest:
+            continue
+        name = row.get("local_path","")
+        if not name:
+            refs = references(row.get("source_url_or_path",""))
+            if len(refs)!=1 or not refs[0]:
+                continue
+            name = refs[0]
+        paths = {name} if name in hashes else names.get(normalized(name.rsplit("/",1)[-1]),set())
+        if paths and not paths & by_hash[digest]:
+            reports[row["artifact_id"].strip()] = dict(
+                reason="different_file_has_digest" if by_hash[digest] else "named_file_changed",
+                named_files=sorted(paths),digest_files=sorted(by_hash[digest]))
+    return reports
+
+
+def duplicate_groups(hashes):
+    groups = defaultdict(list)
+    for path,digest in hashes.items():
+        groups[digest].append(path)
+    return {digest:sorted(paths) for digest,paths in groups.items() if len(paths)>1}
 
 
 def indices(hashes,receipts):
@@ -187,8 +273,6 @@ def evaluate(row,hashes,index,details):
     elif resolution=="digest_review" or conflicts:
         state = "conflict"
     elif resolution in {"partial","ambiguous"}:
-        state = "ambiguous"
-    elif len(matches)>1:
         state = "ambiguous"
     elif matches:
         state = "exact" if named else "relocated" if local else "by_hash"
@@ -267,6 +351,7 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
             if tree:
                 catalog["trees"] = {tree[0]:tree[1]}
             index = indices(hashes,receipts)
+            diagnostics = digest_diagnostics([v for _,v in records],hashes)
             counts = dict.fromkeys(STATES,0)
             counts.update(artifacts=0,documents=len(hashes),redacted=catalog["redacted"],
                           foreign_cases=catalog["foreign_cases"])
@@ -287,6 +372,12 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
             categories = {}
             for line,row in records:
                 state,item = evaluate(row,hashes,index,not investigate and offset<=counts["artifacts"]<offset+limit)
+                diagnostic = diagnostics.get(row["artifact_id"].strip())
+                if diagnostic:
+                    if state=="relocated":
+                        state = "conflict"
+                    if item is not None:
+                        item.update(digest_diagnostics=diagnostic,state=state)
                 ok = False
                 pin_issue = False
                 local = row.get("local_path")
@@ -345,6 +436,21 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                         item.update(components=details,state=state)
                 if registered:
                     complete = bool(parts) and verified==len(parts)
+                    bound = None
+                    if not pin_issue and (ok or complete):
+                        bound,files_bound = binding(row,index["paths"],hashes,parts,selected)
+                        if bound=="digest_review":
+                            state = "conflict"
+                        elif bound in {"registered","components"}:
+                            # Never clear a conflicting capture receipt with an older register.
+                            captured = index.get(("receipt",row["artifact_id"].strip()),())
+                            if all(path in files_bound and hashes.get(path)==selected.get(path)
+                                   for path in captured):
+                                state = "exact"
+                                if item is not None:
+                                    item["conflicts"] = []
+                        if item is not None:
+                            item.update(state=state,binding=bound,bound_files=files_bound)
                     category = ("primary_and_components" if ok and complete else "primary_only" if ok else
                                 "components_only" if complete else "no_complete_pins")
                     categories[row["artifact_id"].strip()] = category
@@ -353,6 +459,8 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                     aid = row["artifact_id"].strip()
                     if pin_issue or state in ("conflict","invalid_digest"):
                         status = "broken_pin_or_conflict"
+                    elif bound in {"partial","ambiguous","missing"}:
+                        status = "review_local_reference"
                     elif ok or complete:
                         status = "verified_bytes"
                     else:
@@ -402,6 +510,12 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
             if registered:
                 result.update(byte_coverage=dict(coverage),without_complete_pins_by_reference=dict(unresolved_kinds),
                               file_review=dict(Counter(file_review.values())))
+            if registered and rows:
+                semantics = app.load("link_origins",r.ROOT).semantics(
+                    [row for _,row in records],{entry["artifact_id"] for entry in rows},
+                    media=app.load("link_media",r.ROOT),bio=app.load("biography",r.ROOT))
+                for entry in rows:
+                    entry["interpretation"] = semantics[entry["artifact_id"]]
             if investigate:
                 if recover:
                     media = app.load("link_media",r.ROOT)

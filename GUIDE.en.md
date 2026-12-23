@@ -98,6 +98,10 @@ Run `research prepare --claim C1 --plan-stdin --json < plan.json` with the same 
 
 For a flat folder, `project open --json --into NEW` detects five CSV registers by headers and relationships. Kit proposes one consistent set when the choice is unambiguous. Review the plan and digest before writing and verify provenance afterwards. Original CSV and GEDCOM bytes are preserved.
 
+Review `link_audit.records` in the private migration receipt by artifact ID. `registered` and `components` mean the declared bytes passed verification. Old paths remain provenance. `duplicate_files` keeps all paths for identical content. `shared_digests` and `digest_diagnostics` flag potential mistakes without rewriting hashes. Use `project relink --registered --json` to recheck the live pins and see related records. Keep testimony, hypotheses, extracts, documents, review results and negative searches distinct.
+
+Treat `matches` and `fragments` as leads only. A matching frame, HTML anchor, screenshot prefix or renamed search log does not establish a fact or full search coverage. Inspect the original and request human reading of uncertain scans. On macOS Kit can read a PDF text layer under network isolation. Scans without text, missing isolation and over-budget inputs leave gaps. Check `link_audit.scan`. A separate case stays outside the search, except for explicitly selected pinned files.
+
 Check `link_summary` and `project relink --json`. Both `verified` and `by_digest` indicate a match to a registered SHA-256. A `path_only` match requires content review. Compound references are checked component by component. Ambiguous descriptions, missing files and conflicts remain open. The receipt records mappings. Kit recomputes live links from the local inventory. Leave original register and tree paths intact.
 
 Search covers safe excerpts of JSON and HTML. Originals stay separate. Check `metadata_only` for files with no searchable text. Text coverage can be partial even with `unindexed=0`.

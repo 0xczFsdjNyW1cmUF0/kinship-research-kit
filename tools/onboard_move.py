@@ -315,7 +315,7 @@ def check_links(app,new,copied,complete,verified):
     names = {path for path,_ in catalog.inventory(index,gate,new)}
     assets = set(dict(catalog_assets(app,new,copied))) & names
     return unresolved_links(app,new,copied,complete,assets,verified,
-                            lambda row:new.read(row["destination"],exact=True))
+                            lambda row:new.read(row["destination"],exact=True,limit=row["bytes"]),details=True)
 
 
 def predict_links(app,r,routing):
@@ -328,7 +328,7 @@ def predict_links(app,r,routing):
                                 lambda row:checked_bytes(r,row))[0])
 
 
-def unresolved_links(app,new,copied,complete,assets,verified,read_row):
+def unresolved_links(app,new,copied,complete,assets,verified,read_row,*,details=False):
     links = app.load("relink",new.ROOT)
     intake = app.load("intake",new.ROOT)
     allowed = intake.document_filter(new,app,app.load("local_index",new.ROOT),
@@ -345,6 +345,10 @@ def unresolved_links(app,new,copied,complete,assets,verified,read_row):
                 continue
             documents[key] = item["sha256"]
     paths = links.aliases(documents)
+    eligible = dict(documents)
+    eligible.update({p:verified[p] for p in registered_trees if p in verified})
+    audit = {}
+    records = []
     summary = {}
     mapped = []
     unresolved = []
@@ -364,7 +368,12 @@ def unresolved_links(app,new,copied,complete,assets,verified,read_row):
                 if tag=="FILE":
                     check(key,line,value)
         if complete and key=="registers/artifact-register.csv":
-            for line,item in new.boundary["register_records"]("artifacts",read_row(row)):
+            records = list(new.boundary["register_records"]("artifacts",read_row(row)))
+            diagnostics = links.digest_diagnostics([v for _,v in records],documents)
+            for line,item in records:
+                aid = item["artifact_id"].strip()
+                start = len(unresolved)
+                state = "unspecified"
                 parts = intake.components(item)
                 if parts is None:
                     unresolved.append(dict(path=key,line=line,field="access_notes",reason="review_component_list"))
@@ -374,18 +383,71 @@ def unresolved_links(app,new,copied,complete,assets,verified,read_row):
                                                reason="missing_or_changed_component"))
                 for field in ("local_path","source_url_or_path"):
                     value = item.get(field,"")
-                    if not value:
+                    if not value and not (field=="source_url_or_path" and item.get("sha256","").strip()
+                                          and not item.get("local_path")):
                         continue
                     if field=="local_path":
                         check(key,line,value,field,item.get("sha256"))
                         continue
-                    state,locations = links.resolve(item,paths,documents)
+                    state,locations = links.binding(item,paths,documents,parts,eligible)
+                    if aid in diagnostics and state=="by_digest":
+                        state = "digest_review"
                     summary[state] = summary.get(state,0)+1
-                    if state in {"verified","path_only","by_digest"}:
+                    if state in {"verified","path_only","by_digest","registered","components"}:
                         mapped.append(dict(line=line,files=locations,state=state))
                     elif state not in {"external","review_locator"}:
                         unresolved.append(dict(path=key,line=line,field=field,reason=state))
-    return unresolved,summary,mapped
+                if details:
+                    audit[aid] = dict(line=line,locator=state,needs_review=len(unresolved)>start)
+                    if aid in diagnostics:
+                        audit[aid]["digest_diagnostics"] = diagnostics[aid]
+    if not details:
+        return unresolved,summary,mapped
+    report = link_report(app,new,links,records,audit,copied,documents,eligible,read_row)
+    return unresolved,summary,mapped,report
+
+
+def link_report(app,r,links,records,audit,copied,documents,eligible,read_row):
+    """Derived hints only. Never read a path supplied in a register."""
+    rows = [item for _,item in records]
+    semantics = app.load("link_origins",r.ROOT).semantics(
+        rows,media=app.load("link_media",r.ROOT),bio=app.load("biography",r.ROOT))
+    shared = app.load("link_repair",r.ROOT).shared(records)
+    for group in shared:
+        if group["review_source"]:
+            for aid in group["artifact_ids"]:
+                audit[aid]["review_shared_digest"] = True
+    targets = [row for row in rows if audit[row["artifact_id"].strip()]["locator"] not in {"registered","components","verified","by_digest"}]
+    reader = app.load("onboard_text",r.ROOT)
+    module = app.load("link_sources",r.ROOT)
+    def inputs():
+        remaining = module.MAX_INPUT
+        for item in sorted(copied,key=lambda x:(x["bytes"],x["destination"])):
+            key = item["destination"]
+            if key not in documents:
+                continue
+            ext = Path(reader.original_path(key)).suffix.casefold()
+            if ext in {".png",".jpg",".jpeg"}:
+                yield key,None
+            elif ext in reader.PLAIN | {".html",".htm",".log",".jsonl",".pdf"}:
+                if item["bytes"]>min(remaining,32*1024**2):
+                    omitted.append(key)
+                    continue
+                raw = read_row(item)
+                require(len(raw)==item["bytes"] and r.sha(raw)==documents[key],"changed fragment input")
+                remaining -= len(raw)
+                yield key,raw
+    omitted = []
+    hits,stats = module.fragments(targets,inputs() if targets else (),reader,r.UNSAFE_CARD)
+    stats["outside_budget"] = len(omitted)
+    for aid,entry in audit.items():
+        entry.update(semantics[aid])
+        entry["file_review_required"] = entry["needs_review"] or entry.get("review_shared_digest",False)
+        entry["fragments"] = hits.get(aid,[])
+        for hit in entry["fragments"]:
+            hit["sha256"] = documents[hit["file"]]
+    return dict(records=audit,shared_digests=shared,duplicate_files=links.duplicate_groups(eligible),
+                scan=stats,coverage_complete=False,register_modified=False)
 
 
 def migrate(r,app,report,destination,review_sha256,rescan,*,review=None):
@@ -474,14 +536,14 @@ def migrate(r,app,report,destination,review_sha256,rescan,*,review=None):
         expected.update(generated)
         verified = new.verified_digests(expected)
         require(verified==expected,"pending: migration copy mismatch")
-        unresolved,link_counts,mapped = check_links(app,new,copied,complete,verified)
+        unresolved,link_counts,mapped,link_audit = check_links(app,new,copied,complete,verified)
         result = receipt(report,review_sha256,copied,excluded,complete,revision,index_revision,
                          unindexed,unresolved,summary if review else {})
         if "selection" in report:
             result["selection"] = report["selection"]
         if "biography" in report:
             result["biography"] = report["biography"]["summary"]
-        result.update(link_summary=link_counts,local_references=mapped,
+        result.update(link_summary=link_counts,local_references=mapped,link_audit=link_audit,
                       text_summary=app.load("onboard_text",r.ROOT).text_summary(details),
                       metadata_only=sum(bool(x.get("metadata_only")) for x in details))
         if any(x["kind"]=="archived_tree" for x in copied):

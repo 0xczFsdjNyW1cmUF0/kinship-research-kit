@@ -253,6 +253,10 @@ class Intake(unittest.TestCase):
         self.assertEqual(result["unresolved_links"],2)
         self.assertEqual(result["metadata_only"],1)
         receipt = json.loads((self.w/".krk-migration.json").read_bytes())
+        report = receipt["link_audit"]
+        self.assertEqual(report["records"]["A3"]["locator"],"digest_review")
+        self.assertTrue(report["records"]["A3"]["review_shared_digest"])
+        self.assertFalse(report["register_modified"])
         self.assertIn(("case/broken.json","no_research_signal"),
                       [(row["path"],row["reason"]) for row in receipt["excluded"]])
         self.assertTrue(any(row["path"]=="case/broken.docx" and row.get("metadata_only")

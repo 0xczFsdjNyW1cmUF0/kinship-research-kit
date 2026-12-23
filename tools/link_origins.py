@@ -275,3 +275,144 @@ def recover(r,app,rows,documents,selected,extra,categories,holds,retired,offset,
     end = offset+limit
     return dict(workspace=r.workspace_id(),origin_pins=extra,items=result,total=len(targets),page_counts=dict(counts),metadata=stats,
                 next_offset=end if end<len(targets) else None,links_modified=False)
+
+
+# Prefer the declared type. Descriptions can mention many other documents.
+KINDS = (
+    ("negative_search", r"negative (?:search|result)|no results?|отрицательн\w+ (?:поиск|результат)|не найден\w*"),
+    ("hypothesis", r"hypothesis|hypotheses|гипотез\w*|предположени\w*"),
+    ("review_result", r"review(?: result)?|(?:итог|результат) проверк\w*|рецензи\w*"),
+    ("testimony", r"testimony|oral history|interview|воспоминани\w*|интервью|семейный рассказ|устн\w+ свидетельств\w*"),
+    ("extract", r"extract|excerpt|transcript(?:ion)?|abstract|выписк\w*|расшифровк\w*|транскрипци\w*"),
+    ("document", r"document|record|scan|image|certificate|документ\w*|скан|метрическ\w+ книг\w*|актовая запись"),
+)
+MISSING = {"","?","-","—","unknown","n/a","none","неизвестно","нет данных"}
+SOURCE_KINDS = {"family report":"testimony","archival finding aid":"extract","forum post":"document",
+                "user tree":"document","user tree export":"document","screenshot":"document",
+                "published source":"document"}
+NEGATIVE = re.compile(r"\b(?:no (?:results?|matches?|hits)|not found|не найден[аоы]?|"
+                      r"не обнаружен[аоы]?|(?:совпадений|результатов|записей) нет|"
+                      r"отрицательный (?:результат|поиск)|не зафиксирован[аоы]?)\b",re.I)
+
+
+def classification(row):
+    for field in ("artifact_type","source_type","status","source_title"):
+        text = re.sub(r"[-_\s]+"," ",row.get(field,"")[:4096].casefold()).strip()
+        if field in {"artifact_type","source_type"}:
+            if text in SOURCE_KINDS:
+                return SOURCE_KINDS[text],field
+            if text=="search log":
+                if NEGATIVE.search(row.get("summary","")[:16384]):
+                    return "negative_search","summary"
+                return "review_result",field
+        for kind,pattern in KINDS:
+            if re.search(r"\b(?:"+pattern+r")\b",text):
+                return kind,field
+    return "unknown",None
+
+
+def frame_keys(media,ref,path,archive):
+    """Translate locator spellings only for suggestions. Never resolve a supplied path."""
+    text = (ref+" "+path).casefold()
+    labels = set(re.findall(r"(?<!\w)(цгамо|цамо|camo)(?!\w)",text+" "+archive))
+    labels = {"цамо" if name=="camo" else name for name in labels}
+    if len(labels)>1:
+        return {},archive,True
+    if labels:
+        archive = next(iter(labels))
+    elif "архивы московской области" in archive:
+        archive = "цгамо"
+    # Keep the file convention scoped to a labelled archival triple. An isolated
+    # lNNN can be a sheet number, so it must never authorize a file repair.
+    text = re.sub(r"\bcamo-([0-9]{1,9}-[0-9]{1,9}-[0-9]{1,9})-l([0-9]{1,7})\b",
+                  r"camo-\1-frame\2",text)
+    text = re.sub(r"\b(?:скан|изобр(?:ажение)?)\b\.?\s*0*(?=[0-9])","frame ",text)
+    codes,frames,many = media.coordinates(text)
+    if many or len(codes)>1 or len(frames)>1:
+        return {},archive,True
+    keys = {}
+    if codes and frames:
+        keys["archive_case"] = codes
+        keys["frame"] = {(next(iter(codes)),next(iter(frames)))}
+    elif ref and not frames and codes:
+        keys["archival_reference"] = {ref}
+    return keys,archive,False
+
+
+def signals(row,media,bio):
+    """Produce typed comparison keys, never use a bare frame number as a key."""
+    clipped = False
+    def read(field):
+        nonlocal clipped
+        value = row.get(field,"")
+        if len(value)>16384:
+            clipped = True
+            return ""
+        return "" if value.strip().casefold() in MISSING else value.strip()
+
+    values = {}
+    for field in ("person_ids","related_claim_ids"):
+        values[field] = {i for i in bio.ids({field:read(field)},field) if i.casefold() not in MISSING}
+    values["names_as_written"] = {g for g in bio.name_groups(read("names_as_written")) if len(g)>=2}
+    values["place_as_written"] = bio.places(read("place_as_written"))
+    date = read("record_date") or read("event_date")
+    exact = bio.exact_date(date)
+    values["record_date"] = {exact} if exact else set()
+    values["record_year"] = bio.years(date) if not exact else set()
+    values["event_type"] = (bio.event_codes(read("event_type")) or
+                            bio.events(read("source_title")+" "+read("summary")))
+    archive = " ".join(read("repository_or_archive").casefold().split())
+    paths = read("source_url_or_path")+" "+read("local_path")
+    keys,archive,many = frame_keys(media,read("archival_reference"),paths,archive)
+    values.update(keys)
+    for key,items in values.items():
+        if len(items)>128:
+            clipped = True
+            values[key] = set()
+    return values,archive,clipped or many
+
+
+def semantics(rows, targets=None, *, media, bio):
+    """Compare validated rows of one register. Output contains no copied excerpts."""
+    records = {}
+    index = defaultdict(list)
+    anchors = ("person_ids","names_as_written","frame","archival_reference","record_date")
+    for row in rows:
+        aid = row["artifact_id"].strip()
+        if not aid or aid in records:
+            raise ValueError("expected unique artifact identifiers")
+        values,archive,partial = signals(row,media,bio)
+        records[aid] = row,values,archive,partial
+        for field in anchors:
+            for value in values.get(field,()):
+                index[field,value].append(aid)
+
+    result = {}
+    for aid,(row,values,archive,partial) in records.items():
+        if targets is not None and aid not in targets:
+            continue
+        kind,basis = classification(row)
+        candidates = set()
+        for field in anchors:
+            for value in values.get(field,()):
+                bucket = index[field,value]
+                # Bound work for common dates and prolific people.
+                if len(bucket)>1024:
+                    partial = True
+                    continue
+                candidates.update(bucket)
+        matches = []
+        for other in candidates-{aid}:
+            _,peer,label,limited = records[other]
+            shared = {k for k in values.keys() & peer.keys() if values[k] & peer[k]}
+            if archive and label and archive!=label:
+                shared -= {"archive_case","frame","archival_reference"}
+            contextual = {"record_date","place_as_written","event_type"} <= shared
+            personal = shared & {"person_ids","names_as_written"} and len(shared)>=2
+            if contextual or personal or shared & {"frame","archival_reference"}:
+                matches.append(dict(artifact_id=other,shared_fields=sorted(shared),incomplete=limited))
+        matches.sort(key=lambda hit:("frame" not in hit["shared_fields"],-len(hit["shared_fields"]),hit["artifact_id"]))
+        result[aid] = dict(kind=kind,kind_basis=basis,matches=matches[:MAX_LINKS],
+                           incomplete=partial or len(matches)>MAX_LINKS,human_review_required=True,
+                           original_verified=False,independence_verified=False)
+    return result
