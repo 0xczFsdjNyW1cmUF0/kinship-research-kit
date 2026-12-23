@@ -62,6 +62,28 @@ class Drift(unittest.TestCase):
         self.assertIn("clean", self.cli("store", "status", "--live", profile=True))
         self.cli("store", "verify", "--live")
 
+    def test_import_damaged_index(self):
+        from contextlib import closing
+        import sqlite3
+        self.cli("index","refresh","--initialize")
+        path = self.work/".local-index/catalog.sqlite"
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("delete from entry_seal")
+            db.commit()
+        damaged = path.read_bytes()
+        (self.work/"new.md").write_bytes(b"synthetic")
+        args = self.manifest(self.report())
+        preview = json.loads(self.cli(*args,"--preview"))
+        self.assertFalse(preview["written"])
+        self.assertIn("imported",self.cli(*args,profile=True,rc=2))
+        error = self.stderr
+        status = self.report()
+        self.assertEqual(status["state"],"clean")
+        self.assertGreater(status["revision"],preview["revision"])
+        self.assertIn("written=true revision="+str(status["revision"]),error)
+        self.assertIn("index_verified=false next_action=check_index",error)
+        self.assertEqual(path.read_bytes(),damaged)
+
     def test_manifest_rejections(self):
         for name in ("a.md", "b.md"):
             (self.work/name).write_bytes(b"candidate")

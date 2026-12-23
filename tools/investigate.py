@@ -178,6 +178,16 @@ def rollup(report,reg,r):
     report["selected_backlink_gaps"] = discrepancies
     report["backlinks_available"] = any("related_claim_ids" in row for _,_,_,row in reg["artifacts"])
     report["unlisted_sources_per_claim"] = dict(outside) if report["backlinks_available"] else None
+    # Count distinct claim/document pairs, including reverse-only references
+    # whose documents are outside the authorized file selection.
+    report["backlink_pairs"] = None
+    if report["backlinks_available"]:
+        reverse_only = outside.copy()
+        for gap in discrepancies.values():
+            reverse_only.update(gap["reverse_only"])
+        report["backlink_pairs"] = dict(
+            forward_only=sum(len(gap["forward_only"]) for gap in discrepancies.values()),
+            reverse_only=sum(reverse_only.values()),reverse_only_by_claim=dict(reverse_only))
     mentions = Counter()
     for _,_,_,row in reg["log"]:
         if not split(row,"target_person_ids"):

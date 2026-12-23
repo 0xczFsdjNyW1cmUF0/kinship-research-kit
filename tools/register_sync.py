@@ -182,7 +182,7 @@ def main(args, r, app, recheck, policy_sha256=None, discovery=None):
     with redirect_stdout(io.StringIO()):
         if active:
             with closing(r.connect(r.DB, write=True)) as db:
-                r.ingest(db, opt.author, report["revision"], approved)
+                committed = r.ingest(db, opt.author, report["revision"], approved)
         else:
             r = app.load("research", target)
             if csv_only:
@@ -196,6 +196,12 @@ def main(args, r, app, recheck, policy_sha256=None, discovery=None):
     with redirect_stdout(io.StringIO()) as out:
         fmt["run"](["audit", "--json"], r, app)
     report.update(json.loads(out.getvalue()), registers_ready=True, ready=report["cards_v2"])
+    if active:
+        if report["revision"]!=committed:
+            report.update(ready=False,revision=committed)
+            return finish("revision_changed")
+        if not app.load("project_flow",root).after_write(r,app,recheck,report):
+            return finish("check_index")
     if not report["ready"]:
         return finish("backup_then_restore_cards_v2")
     return finish("store_context", 0)

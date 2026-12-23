@@ -163,22 +163,31 @@ def history_floor(db):
     if digest!=sha(f'{floor}:{history_digest(db)}'.encode()):return None
     return floor
 
-def entries_valid(db):
+def entries_valid(db,*,previous=False):
     if not db.execute("select 1 from sqlite_master where type='table' and name='entry_seal'").fetchone():
         return False
     # Bind source hashes to the file stamps already covered by the history seal.
     sources=dict(db.execute("select kind,digest from sources"))
-    if sources.keys()!=DOCS.keys():return False
-    for kind,name in DOCS.items():
+    docs=DOCS
+    if previous:
+        # A newly approved optional register is absent from the sealed inventory.
+        docs={k:v for k,v in DOCS.items() if k not in OPTIONAL}
+        for kind,name in OPTIONAL.items():
+            if db.execute("select 1 from files where path=?",(CASE+name,)).fetchone():
+                docs[kind]=CASE+name
+    if sources.keys()!=docs.keys():return False
+    for kind,name in docs.items():
         row=db.execute("select stamp from files where path=?",(name,)).fetchone()
         if not row or row[0].rsplit(':',1)[-1]!=sources[kind]:return False
     return db.execute("select rev,digest from entry_seal").fetchall()==[(revision(db),entry_digest(db))]
 
-def sealed(db):
-    return history_floor(db) is not None and entries_valid(db)
+def sealed(db,*,previous=False):
+    return history_floor(db) is not None and entries_valid(db,previous=previous)
 
-def refresh(db,*,adopt=None,initialize=False):
+def refresh(db,*,adopt=None,initialize=False,check_sources=None):
     db.execute("begin immediate")
+    if check_sources and (db.execute("pragma integrity_check").fetchall()!=[("ok",)] or not sealed(db,previous=True)):
+        raise ValueError("review damaged catalog before refresh")
     existing={name for name, in db.execute("select name from sqlite_master where type='table'")}
     floor=1
     if initialize:
@@ -267,6 +276,15 @@ def refresh(db,*,adopt=None,initialize=False):
     db.execute("insert into entry_seal values(?,?)",(revision(db),digest))
     db.execute("delete from history_seal")
     db.execute("insert into history_seal values(?,?)",(floor,sha(f'{floor}:{history_digest(db)}'.encode())))
+    if check_sources:
+        # Bind the bytes used for entries to the approved primary revision before publishing.
+        inputs=set(DOCS.values())
+        inputs.update(k for k in new if k.startswith("reports/") and k.endswith(("/README.md","/result.md")))
+        check_sources({name:new[name].rsplit(":",1)[1] for name in inputs})
+        for name in sorted(inputs):
+            if new[name]!=fingerprint(local(name).stat())+":"+sha(read(name)):
+                raise ValueError("index source changed before commit")
+        db.check_paths()
     db.commit()
     print("rev",revision(db),"files",len(new),"changes",len(changes),counts)
 

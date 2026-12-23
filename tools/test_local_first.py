@@ -105,9 +105,27 @@ class LocalFirst(unittest.TestCase):
         self.assertEqual(report["selected_backlink_gaps"],{"A1":dict(forward_only=["C1"],reverse_only=[])})
         self.assertEqual(report["unassigned_mentions"],{"A1":1})
         self.assertEqual(report["unlisted_sources_per_claim"],{"C1":2,"C2":1})
+        self.assertEqual(report["backlink_pairs"],dict(forward_only=1,reverse_only=3,
+                         reverse_only_by_claim={"C1":2,"C2":1}))
         self.assertEqual(report["file_checks"][0]["state"]["hash_state"],"conflict")
         self.assertEqual(report["claim_checks"][0]["state"]["gaps"],["human_scan_review"])
         self.assertEqual((report["status_code"],report["log"]["next_offset"]),(2,1))
+
+    def test_reverse_links_across_selection(self):
+        import investigate
+        import search_review
+        from types import SimpleNamespace
+        def summarize(fields):
+            report = dict(claims=[dict(id="C1",subjects=[],support=["A1"],against=[],status="open"),
+                                  dict(id="C2",subjects=[],support=[],against=[],status="open")],
+                          documents={"A1":{}},log=dict(by_person={}),ids_only=True)
+            registers = dict(artifacts=[("",1,1,dict(artifact_id="A1",**fields)),
+                                        ("",1,2,dict(artifact_id="A2",**fields))],log=[])
+            investigate.rollup(report,registers,SimpleNamespace(review=vars(search_review)))
+            return report["backlink_pairs"]
+        self.assertIsNone(summarize({}))
+        self.assertEqual(summarize({"related_claim_ids":"C2;C2;C3"}),
+                         dict(forward_only=1,reverse_only=2,reverse_only_by_claim={"C2":2}))
 
     def test_connected_visit(self):
         def visit(*ids,profile=True,rc=0):

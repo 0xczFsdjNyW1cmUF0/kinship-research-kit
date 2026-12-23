@@ -91,6 +91,91 @@ class AgentLink(unittest.TestCase):
         self.assertIsNotNone(pin)
         return self.link(*args, "--apply", pin)
 
+    def indexed_case(self):
+        self.create()
+        self.cli("index","refresh","--initialize")
+        return self.w/".local-index/catalog.sqlite"
+
+    def test_index_after_agent_link(self):
+        index = self.indexed_case()
+        before = index.read_bytes()
+        old = agent_link.block(self.r,"0.1.0-rc.1")
+        (self.w/"AGENTS.md").write_bytes(old)
+        rev = self.cli("store","status").split()[1]
+        self.cli("store","import","--author","tester","--base",rev,"--file","AGENTS.md",sha256(old).hexdigest())
+        self.assertNotEqual(index.read_bytes(),before)
+        before = index.read_bytes()
+        args = ("project","link","--json")
+        pin = json.loads(self.cli(*args))["plan_sha256"]
+        link = json.loads(self.cli(*args,"--apply",pin))
+        self.assertEqual(link["operation"],"update")
+        review = link["import_preview_argv"]
+        self.assertFalse(json.loads(self.cli(*review))["written"])
+        self.assertEqual(index.read_bytes(),before)
+        review.remove("--preview")
+        self.assertEqual(len(self.cli(*review,profile=True).splitlines()),1)
+        self.assertTrue(json.loads(self.cli("project","open","--json"))["index_verified"])
+
+    def repair_request(self):
+        page = self.w/"folio.pdf"
+        page.write_bytes(b"synthetic page")
+        item = dict(artifact_id="A1",file=page.name,sha256=sha256(page.read_bytes()).hexdigest(),
+                    basis="reviewed_source")
+        plan = dict(schema=1,author="tester",revision=int(self.cli("store","status").split()[1]),changes=[item])
+        request = self.home/"request.json"
+        request.write_bytes(json.dumps(plan).encode())
+        return ("--request",str(request),sha256(request.read_bytes()).hexdigest())
+
+    def test_repair_resume_after_exchange(self):
+        index = self.indexed_case()
+        saved = index.read_bytes()
+        args = ("project","repair","--json")
+        request = self.repair_request()
+        review = json.loads(self.cli(*args,*request))
+        pin = review["operation_sha256"]
+        self.select(self.w)
+        repair = self.app.load("link_repair",self.w)
+        replace = repair.replace
+        def interrupt(*params):
+            replace(*params)
+            raise OSError("interrupted after exchange")
+        with patch.object(repair,"replace",side_effect=interrupt):
+            with self.assertRaisesRegex(OSError,"interrupted after exchange"):
+                repair.main(["--json",*request,"--apply",review["plan_sha256"]],self.r,self.app,lambda: None)
+        register = self.w/repair.KEY
+        self.assertEqual(sha256(register.read_bytes()).hexdigest(),review["after_sha256"])
+        self.assertEqual(index.read_bytes(),saved)
+        self.assertEqual(int(self.cli("store","status").split()[1]),review["revision"])
+        blocked = json.loads(self.cli("project","open","--json",ok=False))
+        self.assertEqual(blocked["next_action"],"resume_or_rollback_with_saved_repair_pin")
+        resumed = json.loads(self.cli(*args,"--resume",pin,profile=True))
+        self.assertEqual(resumed["state"],"applied")
+        self.assertTrue(resumed["written"] and resumed["backup_verified"] and resumed["index_verified"])
+        self.assertEqual(resumed["revision"],review["revision"]+1)
+        self.cli("store","verify","--live")
+        current = json.loads(self.cli("project","open","--json"))
+        self.assertEqual(current["revision"],resumed["revision"])
+        self.assertTrue(current["index_verified"])
+        self.assertEqual(current["links"]["registered_bytes_verified"],1)
+
+    def test_index_after_repair_and_rollback(self):
+        self.indexed_case()
+        request = self.repair_request()
+        def apply(*options):
+            args = ("project","repair","--json",*options)
+            review = json.loads(self.cli(*args))
+            self.assertFalse(review["written"])
+            result = json.loads(self.cli(*args,"--apply",review["plan_sha256"],profile=True))
+            self.assertTrue(result["written"] and result["index_verified"])
+            return result
+        before = self.cli("index","find","folio.pdf").split()[1]
+        result = apply(*request)
+        delta = self.cli("index","delta",before)
+        self.assertIn("~ registers/artifact-register.csv",delta)
+        self.assertIn("+ folio.pdf",delta)
+        apply("--rollback",result["operation_sha256"])
+        self.assertIn("~ registers/artifact-register.csv",self.cli("index","delta",delta.split()[1]))
+
     def test_roundtrip(self):
         raw = "\ufeff# Правила\r\nСохранить".encode()
         self.path.write_bytes(raw)

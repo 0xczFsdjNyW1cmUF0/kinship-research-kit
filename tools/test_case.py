@@ -373,6 +373,45 @@ class Exchange(unittest.TestCase):
         self.assertFalse((target/"photos/private.jpg").exists())
         self.assertFalse((target/"search-register.csv").exists())
 
+    def test_registered_materials_roundtrip(self):
+        files = {"листы/лист 1.jpg":b"synthetic\x00\xff", "листы/лист 2.png":b"second\r\n"}
+        expected = [dict(path=key,sha256=sha256(body).hexdigest(),bytes=len(body))
+                    for key,body in sorted(files.items())]
+        parts = " | ".join(f"{row['path']} [{row['sha256']}]" for row in expected)
+        register = self.src/"artifact-register.csv"
+        register.write_text(
+            "artifact_id,source_title,archival_reference,record_date,person_ids,status,local_path,sha256,access_notes\n"
+            f"A1,Doc,X,1900,P1;P2,ok,{expected[0]['path']},{expected[0]['sha256']},{parts}\n",
+            encoding="utf-8")
+        self.create()
+        (self.w/"листы").mkdir()
+        for key,body in files.items():
+            (self.w/key).write_bytes(body)
+        (self.w/"листы/extra.jpg").write_bytes(b"unregistered")
+        package = self.home/"package"
+        args = ("case","export",package,"--with-materials","--registered","--json")
+        plan = json.loads(self.cli(*args))
+        self.assertFalse(plan["published"] or package.exists())
+        self.assertEqual(plan["materials"],expected)
+        self.assertEqual(plan["gaps"],[])
+        self.assertIn("digest not approved",self.cli(*args,"--approve","0"*64,ok=False))
+        self.assertFalse(package.exists())
+        published = json.loads(self.cli(*args,"--approve",plan["sha256"],profile=True))
+        self.assertTrue(published["published"])
+        restored = self.home/"restored"
+        inspect = json.loads(self.cli("case","inspect",package,"--with-materials","--json",root=restored))
+        self.assertEqual(inspect["materials"],expected)
+        result = json.loads(self.cli("case","import",package,inspect["sha256"],"--with-materials","--json",
+                                     root=restored,profile=True))
+        self.assertTrue(result["published"])
+        for folder in (package,restored):
+            self.assertFalse((folder/"листы/extra.jpg").exists())
+            for key,body in files.items():
+                self.assertEqual((folder/key).read_bytes(),body)
+        self.assertEqual((restored/"registers/artifact-register.csv").read_bytes(),register.read_bytes())
+        self.cli("case","audit","--json",root=restored)
+        self.cli("store","verify","--live",root=restored)
+
     def test_empty_templates_and_extra_columns(self):
         for p in self.src.iterdir():
             p.write_bytes(p.read_bytes().splitlines(keepends=True)[0])

@@ -1,5 +1,7 @@
 """Orchestrate one offline workspace using the same verified operations as the CLI."""
 import argparse
+import csv
+import sqlite3
 from contextlib import closing, redirect_stdout
 import io
 import json
@@ -76,12 +78,12 @@ def options(action,args,app):
     return opt
 
 
-def refresh_index(r,app):
+def refresh_index(r,app,*,check_sources=None):
     idx = app.load("local_index",r.ROOT)
     idx.check_disk()
     path = idx.CACHE/"catalog.sqlite"
     with redirect_stdout(io.StringIO()):
-        if not os.path.lexists(idx.CACHE):
+        if check_sources is None and not os.path.lexists(idx.CACHE):
             idx.private(idx.CACHE)
             idx.initialize_catalog(path,None)
         else:
@@ -89,8 +91,37 @@ def refresh_index(r,app):
             if not path.is_file() or path.is_symlink() or path.stat().st_nlink!=1:
                 raise ValueError("review missing or unsafe index")
             with closing(idx.open_private_db(path,"rw")) as db:
-                idx.refresh(db)
+                idx.refresh(db,check_sources=check_sources)
     return app.load("onboard_check",r.ROOT).index_status(r,app)["verified"]
+
+
+def after_write(r,app,recheck,report):
+    """The primary write is committed. Never create or repair a missing catalog here."""
+    if not os.path.lexists(r.ROOT/".local-index"):
+        return True
+    def stable(db):
+        recheck()
+        if r.revision(db)!=report["revision"]:
+            raise ValueError("revision changed after write")
+    try:
+        with closing(r.connect(r.DB,write=True)) as db:
+            # Keep the primary revision fixed through the secondary commit.
+            db.execute("begin immediate")
+            stable(db)
+            def check_sources(inputs):
+                stable(db)
+                current = r.verify_documents(db,set(),live=False)
+                if (any(current.get(key)!=digest for key,digest in inputs.items())
+                        or (current.keys() & r.REGISTERS.keys()) - inputs.keys()):
+                    raise ValueError("unapproved index source")
+            verified = refresh_index(r,app,check_sources=check_sources)
+            stable(db)
+    except (OSError,ValueError,sqlite3.Error,csv.Error,KeyError,TypeError):
+        verified = False
+    report["index_verified"] = verified
+    if not verified:
+        report.update(ready=False,next_action="check_index")
+    return verified
 
 
 def review_plan(r,claim,revision,brief):
@@ -256,10 +287,12 @@ def lifecycle(action,args,r,app,recheck):
             raise ValueError("baseline changed")
     if action=="resume":
         state = app.load("onboard_check",r.ROOT).check(r,app,*a.receipt)
+        compatible = info["mode"] in ("compatible","standalone")
         report.update(text_summary=state["text_summary"],text_coverage=state["text_coverage"])
         report.update(status=state["status"],progress=state["progress"],manual_review=len(state["manual_review"]) if a.brief else state["manual_review"],
-                      ready=state["ready"] and info["mode"] in ("compatible","standalone"),
-                      local_ready=state["case_imported"] and state["store"]["verified"] and state["index"]["verified"],
+                      ready=state["ready"] and compatible,local_ready=state["local_ready"],
+                      local_work_ready=state["local_work_ready"] and compatible,
+                      optional_review=state["optional_review"],
                       attention=state["attention"],transfer_verified=state["transfer_verified"],
                       exclusion_summary=state["exclusion_summary"],
                       recovery_plan=state["plan"],receipt_verified=state["ready"],
@@ -345,6 +378,10 @@ def lifecycle(action,args,r,app,recheck):
         sync_args.extend(["--apply",a.apply])
     discovery = (scan,existing,groups) if action=="open" and not a.apply else None
     code,state = capture(sync.main,sync_args,r,app,check,policy["review_sha256"] if action=="open" else None,discovery)
+    if state["written"]:
+        report.update(written=True,revision=state["revision"])
+        if "index_verified" in state:
+            report["index_verified"] = state["index_verified"]
     if code or not state["ready"]:
         report["sync"] = {k:state[k] for k in ("next_action","plan_sha256","revision","drift") if k in state}
         if state["plan_sha256"] and not code:

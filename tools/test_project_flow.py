@@ -131,12 +131,19 @@ class Flow(unittest.TestCase):
     def test_transfer_scope(self):
         for file in ("tool.py","note.md.bak-0150","unknown.xyz"):
             (self.src/file).write_bytes(b"synthetic")
+        (self.src/"tree.ged").write_bytes(
+            b"0 HEAD\n0 @I1@ INDI\n1 NAME One\n1 BIRT\n2 OBJE\n3 FILE missing.jpg\n0 TRLR\n")
         test_onboard_check.MigrationCheck.migrate(self)
         args = ["resume","--brief","--receipt",*self.args[2:5]]
         state = self.project(*args,root=self.src,ok=False)
         self.assertTrue(state["transfer_verified"])
         self.assertFalse(state["attention"]["blockers"])
         self.assertIn("review_exclusions",state["attention"]["deferred"])
+        self.assertTrue(state["local_work_ready"])
+        self.assertEqual(state["optional_review"],state["attention"]["deferred"])
+        self.assertIn("unresolved_local_links",state["optional_review"])
+        self.assertEqual(state["attention"]["unresolved_links"]["target"],1)
+        self.assertFalse(state["coverage_complete"] or state["network_authorized"])
         self.assertFalse(state["attention"]["transfer_blocked"])
         self.assertFalse(state["ready"] or state["receipt_verified"])
         self.assertEqual(state["exclusion_summary"],{"software":1,"backup":1,"unknown":1})
@@ -144,6 +151,8 @@ class Flow(unittest.TestCase):
         (self.src/"later.txt").write_bytes(b"synthetic")
         drift = self.project(*args,root=self.src,ok=False)
         self.assertFalse(drift["transfer_verified"])
+        self.assertTrue(drift["local_ready"])
+        self.assertFalse(drift["local_work_ready"])
         self.assertTrue(drift["attention"]["blockers"])
         self.assertTrue(drift["attention"]["transfer_blocked"])
 
@@ -152,6 +161,15 @@ class Flow(unittest.TestCase):
         args = ["resume","--brief","--receipt",*self.args[2:5]]
         state = self.project(*args,root=self.src,profile=True)
         self.assertTrue(state["ready"] and state["local_ready"])
+        self.assertTrue(state["local_work_ready"])
+        self.assertEqual(state["optional_review"],[])
+        skill = self.home/"external skill"
+        skill.mkdir()
+        (skill/"SKILL.md").write_bytes(b"---\nmetadata:\n  version: '9.0.0'\n---\n")
+        disabled = self.project("resume","--receipt",*self.args[2:5],"--skill-root",skill,
+                                root=self.src,ok=False)
+        self.assertTrue(disabled["local_ready"] and disabled["transfer_verified"])
+        self.assertFalse(disabled["local_work_ready"] or disabled["ready"])
         (self.src/"later.txt").write_bytes(b"synthetic")
         state = self.project(*args,root=self.src,ok=False)
         self.assertFalse(state["ready"])
@@ -165,6 +183,7 @@ class Flow(unittest.TestCase):
         test_onboard_check.MigrationCheck.migrate(self)
         state = self.project("resume","--brief","--receipt",*self.args[2:5],root=self.src,ok=False)
         self.assertFalse(state["local_ready"] or state["ready"])
+        self.assertFalse(state["local_work_ready"])
 
     def test_conflict(self):
         test_relink.Relink.start(self,("page.jpg","1"*64))

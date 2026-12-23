@@ -76,6 +76,9 @@ class MigrationCheck(unittest.TestCase):
         report = self.verify(False)
         self.assertEqual(report["status"],"partial")
         self.assertTrue(report["manual_review"])
+        self.assertTrue(report["transfer_verified"] and report["local_work_ready"])
+        self.assertEqual(report["optional_review"],["review_exclusions"])
+        self.assertFalse(report["ready"] or report["coverage_complete"])
         old = report["store"]["revision"]
         path = self.w/"WORKLOG.md"
         data = path.read_bytes()+b"\nMore work\n"
@@ -84,6 +87,8 @@ class MigrationCheck(unittest.TestCase):
         report = self.verify(False)
         self.assertGreater(report["store"]["revision"],old)
         self.assertIn("preserve_newer_versions",report["manual_review"])
+        self.assertFalse(report["local_work_ready"])
+        self.assertEqual(report["optional_review"],["review_exclusions"])
         self.assertEqual(path.read_bytes(),data)
         self.assertNotEqual(report["next_action"],"complete")
 
@@ -93,6 +98,8 @@ class MigrationCheck(unittest.TestCase):
         index.rename(self.home/"preserved.sqlite")
         report = self.verify(False)
         self.assertFalse(report["index"]["verified"])
+        self.assertFalse(report["local_work_ready"])
+        self.assertEqual(report["optional_review"],[])
         self.assertFalse(index.exists())
         self.receipt.write_bytes(self.receipt.read_bytes()+b" ")
         self.assertIn("STOP",self.cli(*self.args,root=self.src,ok=False))

@@ -64,6 +64,110 @@ class RegisterSync(unittest.TestCase):
         path.unlink()
         self.assertFalse(self.sync(ok=False)["ready"])
 
+    def indexed_case(self):
+        self.create()
+        self.cli("index","refresh","--initialize")
+        return self.w/".local-index/catalog.sqlite"
+
+    def test_existing_index(self):
+        index = self.indexed_case()
+        before = index.read_bytes()
+        path = self.w/"registers/person-register.csv"
+        path.write_bytes(path.read_bytes().replace(b"One", b"Updated"))
+        args = ("project","open","--json")
+        preview = json.loads(self.cli(*args,ok=False))
+        self.cli(*args,"--apply","0"*64,ok=False)
+        self.assertEqual(index.read_bytes(),before)
+        report = json.loads(self.cli(*args,*preview["append_argv"],profile=True))
+        self.assertTrue(report["index_verified"] and report["written"])
+        self.assertTrue(json.loads(self.cli(*args))["index_verified"])
+        self.assertIn("Updated",self.cli("index","card","Updated"))
+
+    def test_index_first_optional_history(self):
+        index = self.indexed_case()
+        args = ("project","open","--json")
+        before = json.loads(self.cli(*args))
+        self.assertTrue(before["index_verified"])
+        saved = index.read_bytes()
+        (self.w/"registers/claims-history.csv").write_bytes(b"claim_id,seq,text\nC1,1,prior\n")
+        preview = json.loads(self.cli(*args,ok=False))
+        self.assertEqual(index.read_bytes(),saved)
+        result = json.loads(self.cli(*args,*preview["append_argv"],profile=True))
+        self.assertTrue(result["written"] and result["index_verified"])
+        self.assertGreater(result["revision"],before["revision"])
+        self.assertTrue(json.loads(self.cli(*args))["index_verified"])
+        self.assertIn("claims-history.csv",self.cli("index","find","claims-history.csv"))
+
+    def test_index_missing_optional_source(self):
+        from contextlib import closing
+        import sqlite3
+        index = self.indexed_case()
+        with closing(sqlite3.connect(index)) as db:
+            self.assertEqual(db.execute("delete from sources where kind='people'").rowcount,1)
+            db.commit()
+        damaged = index.read_bytes()
+        (self.w/"registers/claims-history.csv").write_bytes(b"claim_id,seq,text\nC1,1,prior\n")
+        args = ("project","open","--json")
+        preview = json.loads(self.cli(*args,ok=False))
+        result = json.loads(self.cli(*args,*preview["append_argv"],ok=False))
+        self.assertTrue(result["written"])
+        self.assertFalse(result["index_verified"] or result["ready"])
+        self.assertEqual(result["next_action"],"check_index")
+        self.assertEqual(index.read_bytes(),damaged)
+
+    def test_index_preserves_unapproved_register(self):
+        from hashlib import sha256
+        index = self.indexed_case()
+        saved = index.read_bytes()
+        path = self.w/"registers/person-register.csv"
+        path.write_bytes(path.read_bytes().replace(b"One", b"NotYetApproved"))
+        note = self.w/"reviewed.md"
+        note.write_bytes(b"First")
+        def file_args(file):
+            return ("--file",file.relative_to(self.w).as_posix(),sha256(file.read_bytes()).hexdigest())
+        def command():
+            return ("store","import","--author","tester","--base",self.cli("store","status").split()[1])
+        message = self.cli(*command(),*file_args(note),ok=False)
+        self.assertIn("written=true",message)
+        self.assertIn("index_verified=false",message)
+        self.assertEqual(index.read_bytes(),saved)
+        self.assertIn("stale registry",self.cli("index","card","NotYetApproved",ok=False))
+        note.write_bytes(b"Second")
+        self.cli(*command(),*file_args(note),*file_args(path),profile=True)
+        self.cli("store","verify","--live")
+        self.assertIn("NotYetApproved",self.cli("index","card","NotYetApproved"))
+
+    def test_index_late_edit_rolls_back(self):
+        from contextlib import closing
+        import runpy
+        path = self.indexed_case()
+        saved = path.read_bytes()
+        idx = runpy.run_path(str(test_case.CODE/"toolkit.py"))["load"]("local_index",self.w)
+        key = "registers/person-register.csv"
+        person = self.w/key
+        def edit_after_check(inputs):
+            data = person.read_bytes()
+            self.assertEqual(inputs[key],idx.sha(data))
+            person.write_bytes(data.replace(b"One",b"LateEdit"))
+        with closing(idx.open_private_db(path,"rw")) as db:
+            with self.assertRaisesRegex(ValueError,"changed before commit"):
+                idx.refresh(db,check_sources=edit_after_check)
+        self.assertEqual(path.read_bytes(),saved)
+
+    def test_partial_sync_missing_catalog(self):
+        index = self.indexed_case()
+        index.rename(self.home/"preserved.sqlite")
+        path = self.w/"registers/person-register.csv"
+        path.write_bytes(path.read_bytes().replace(b"One", b"Updated"))
+        args = ("project","open","--json")
+        preview = json.loads(self.cli(*args,ok=False))
+        report = json.loads(self.cli(*args,*preview["append_argv"],ok=False))
+        self.assertTrue(report["written"])
+        self.assertFalse(report["ready"] or report["index_verified"])
+        self.assertEqual(report["next_action"],"check_index")
+        self.assertEqual(report["revision"],self.sync()["revision"])
+        self.assertFalse(index.exists())
+
     def test_loss(self):
         self.create()
         path = self.w/"registers/artifact-register.csv"

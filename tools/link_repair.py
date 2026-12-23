@@ -486,4 +486,7 @@ def main(args, r, app, recheck):
         with r._sqlite_guard["directory_lock"](r.ROOT / "evidence-v1", root):
             require(os.path.samestat(root, r.ROOT.lstat()))
             report = run(a, r, app, recheck, db)
+    if report["written"] and not app.load("project_flow",r.ROOT).after_write(r,app,recheck,report):
+        print(json.dumps(report, sort_keys=True))
+        return 2
     print(json.dumps(report, sort_keys=True))

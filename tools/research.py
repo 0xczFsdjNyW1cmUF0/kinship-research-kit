@@ -680,6 +680,7 @@ def ingest(db, author, expected, approved=None, *, preview=False, confirm_loss=N
                               loss_sha256=loss, references_checked=checked, written=False)))
     else:
         print('imported',versions)
+        return versions[-1][1] if versions else None
 
 
 def revision(db):
@@ -982,7 +983,7 @@ def import_manifest(db, author, path, digest, **options):
                 or not isinstance(row["sha256"], str) or not re.fullmatch("[a-f0-9]{64}",row["sha256"])):
             raise ValueError("invalid manifest entry")
         approved.append((row["path"], row["sha256"]))
-    ingest(db, author, plan["base"], approved, **options)
+    return ingest(db, author, plan["base"], approved, **options)
 
 
 def reference(db, a):
@@ -1982,9 +1983,17 @@ def main(scan=None, *, recheck=None, app=None):
             options = dict(preview=a.preview, confirm_loss=a.confirm_loss)
             if a.manifest:
                 if a.base is not None:parser.error("--manifest includes its own base")
-                return import_manifest(db,a.author,*a.manifest,**options)
-            if a.base is None:parser.error("--file requires --base")
-            ingest(db,a.author,a.base,a.file,**options)
+                committed = import_manifest(db,a.author,*a.manifest,**options)
+            else:
+                if a.base is None:parser.error("--file requires --base")
+                committed = ingest(db,a.author,a.base,a.file,**options)
+            if committed is not None and app is not None:
+                from types import SimpleNamespace
+                report = dict(written=True,revision=committed)
+                if not app.load("project_flow",ROOT).after_write(SimpleNamespace(**globals()),app,recheck,report):
+                    print(f"STOP: written=true revision={committed} index_verified=false next_action=check_index",
+                          file=sys.stderr)
+                    return 2
         elif a.cmd=="record":
             if bool(a.jsonl) != (a.revision is not None):
                 parser.error("--jsonl and --revision must be used together")

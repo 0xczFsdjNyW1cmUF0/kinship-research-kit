@@ -329,6 +329,7 @@ def outside_trees(r,app,scan,included):
 def brief(report,local):
     """Allowlist operational totals. Never echo input strings or paths."""
     result = {k:report[k] for k in ("schema","ready","local_ready","cards_v2","revision","next_action",
+              "local_work_ready","transfer_verified","optional_review",
               "network_authorized","coverage_complete","kinship_verified","selection_reason","plan_sha256",
               "source_has_store","catalog_documents","catalog_records","catalog_trees","tree_review") if k in report}
     if "candidates" not in report:
@@ -519,5 +520,7 @@ def main(args,r,app,recheck,policy_sha256=None):
     probe = app.load("local_first",a.into).run(
         SimpleNamespace(claim=None,limit=5,offset=0),target,SimpleNamespace(load=app.load,recheck=check))
     report.update(local_ready=state["ready"],ready=status["ready"] and state["ready"],
+                  local_work_ready=bool(state["ready"] and status["local_work_ready"]),
+                  transfer_verified=status["transfer_verified"],optional_review=status["optional_review"],
                   local_evidence=probe)
     return finish("review_local_evidence",settings+["local-first","--with-document","--json"],code)

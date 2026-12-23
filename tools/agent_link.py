@@ -18,6 +18,7 @@ LAUNCHERS = frozenset(base + suffix for base in ("ledger", "krk")
 TOKEN = b"krk-agent-link"
 # Historical managed bodies shipped by this codebase. Never trust a self-hash alone.
 PRIOR_BODIES = {
+    "e8d74be491c6016375e877445ac1e58b66d720702503f58955dcc72e138a64d2",
     "2584d385cc1321f053c7cc95a6ed28343d1ba732cb9df3fbc60d704189848cba",
     "274d1a1eec1ef097cfa3f1147e3b07736b4429b1673fa4a21bada0a2965d6ddc",
     "b0bf93d1ef798812c88c229f7580770138ff2e067fd2212d6f0d84cf6315f1d1",
@@ -52,6 +53,10 @@ Join rows (claim_columns), claim_checks and file_checks by ID. primary=verified
 only confirms primary bytes. With hash_state=conflict keep the verified primary
 and flag the wider reference for review. Do not silently clear the conflict or
 repeat the same primary check. Review reused, log.by_person and timestamp ties.
+Report backlink_pairs in both directions and reverse_only_by_claim. These
+totals already include unlisted_sources_per_claim. Null means unknown.
+If the index needs refresh, flag it. This report uses verified registers
+directly. Do not recount CSV solely because the secondary index is stale.
 For log.next_offset keep --registered --ids-only --rollup, omit --visit and
 --claims, send {"claims":["C1","C2"],"offset":10,"limit":100} on stdin.
 Require same revision, ids_only=true and rollup=true on every page.

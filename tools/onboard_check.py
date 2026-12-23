@@ -375,12 +375,17 @@ def check(r,app,receipt_path,digest,destination):
                                            initial=receipt.get("inventory_unresolved_links",0),
                                            current=fresh["unresolved_links"]),
                      transfer_blocked=not transfer_verified)
+    # Deferred items are optional only for work independent of those materials.
+    # Keep every gap in manual_review and the original completion decision.
+    local_ready = receipt["case_imported"] and store["verified"] and index["verified"]
     plan = [] if ready else ["preserve_both_folders_and_back_up_destination",
                              "review_exclusions_and_reconcile_newer_versions",
                              "inspect_reconciled_source_and_review_new_digest",
                              "migrate_only_to_a_new_directory","verify_new_receipt"]
     return dict(schema=1,selected_set=receipt.get("selected_set"),case_imported=receipt["case_imported"],
                 status="verified" if ready else "partial",ready=ready,
+                local_ready=local_ready,local_work_ready=local_ready and transfer_verified and not blockers,
+                optional_review=attention["deferred"],
                 next_action="complete" if ready else plan[0],plan=plan,
                 progress=dict(copied=len(copied),matched=matched,excluded=len(excluded)),
                 transfer_verified=transfer_verified,attention=attention,exclusion_summary=exclusion_summary(excluded),
