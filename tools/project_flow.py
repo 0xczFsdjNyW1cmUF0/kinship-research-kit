@@ -260,7 +260,8 @@ def lifecycle(action,args,r,app,recheck):
         report.update(status=state["status"],progress=state["progress"],manual_review=len(state["manual_review"]) if a.brief else state["manual_review"],
                       ready=state["ready"] and info["mode"] in ("compatible","standalone"),
                       local_ready=state["case_imported"] and state["store"]["verified"] and state["index"]["verified"],
-                      transfer_verified=state["transfer_verified"],exclusion_summary=state["exclusion_summary"],
+                      attention=state["attention"],transfer_verified=state["transfer_verified"],
+                      exclusion_summary=state["exclusion_summary"],
                       recovery_plan=state["plan"],receipt_verified=state["ready"],
                       receipt_digest_verified=True,all_copies_matched=(
                           state["progress"]["matched"]==state["progress"]["copied"]

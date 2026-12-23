@@ -1155,24 +1155,71 @@ def structured_search(db,a,rev,retired,*,batch=False,checked=None):
             print("INCOMPLETE next --offset",more)
 
 
+def readonly_digest(identity):
+    # Closing another fd in this process could release the SQLite connection's
+    # POSIX locks. A separate reader hashes a pinned, owner-only regular file.
+    import subprocess
+    reader = """
+import hashlib,os,stat,sys
+path = sys.stdin.buffer.read()
+with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as stream:
+    def check():
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or
+                info.st_mode&0o077 or info.st_nlink!=1 or
+                (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
+                !=tuple(map(int,sys.argv[1:]))):
+            sys.exit(1)
+    check()
+    digest = hashlib.file_digest(stream,"sha256").digest()
+    check()
+    sys.stdout.buffer.write(digest)
+"""
+    result = subprocess.run([sys.executable,"-ISB","-c",reader,*map(str,identity)],
+                            input=os.fsencode(DB),capture_output=True)
+    if result.returncode or len(result.stdout)!=32:
+        raise ValueError("read-only source verification failed")
+    return result.stdout
+
+
 def session_stamp(source):
     # These detect changes, never authorize reading unverified database pages.
     # data_version is comparable only on this same open, idle connection.
     if source.in_transaction:
         raise ValueError("unexpected transaction between queries")
     version = source.execute("pragma data_version").fetchone()[0]
-    stamp = [version]
-    for path in (DB, Path(str(DB)+"-wal")):
-        try:
-            s = path.lstat()
-        except FileNotFoundError:
-            if path == DB:
-                raise
-            stamp.append(None)
-        else:
-            stamp.append((s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns))
-    source.check_paths()
-    return stamp
+    paths = (DB,Path(str(DB)+"-wal"))
+
+    def identities():
+        source.check_paths()
+        result = []
+        for path in paths:
+            try:
+                s = path.lstat()
+            except FileNotFoundError:
+                if path == DB:
+                    raise
+                result.append(None)
+            else:
+                result.append((s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns))
+        source.check_paths()
+        return result
+
+    initial = identities()
+    # Read-only macOS sandboxes can rebuild a private WAL index on each
+    # read transaction. Require reproducible counter drift, an empty WAL
+    # and identical pinned bytes instead of accepting arbitrary drift.
+    if (sys.platform=="darwin" and initial[1] and initial[1][2]==0
+            and not any(os.access(p,os.W_OK) for p in (*paths,Path(str(DB)+"-shm")))):
+        counters = [source.execute("pragma data_version").fetchone()[0] for _ in range(2)]
+        if counters==[version+1,version+2]:
+            digest = readonly_digest(initial[0])
+            if identities()!=initial:
+                raise ValueError("source changed during read-only verification")
+            return [("readonly_bytes",digest),*initial]
+        if counters!=[version,version]:
+            raise ValueError("unstable source version")
+    return [version,*initial]
 
 
 def search_json(value,*,compact=True,sort_keys=False):

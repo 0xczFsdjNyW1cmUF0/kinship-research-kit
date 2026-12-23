@@ -210,6 +210,36 @@ class FTS(unittest.TestCase):
             with self.assertRaises(sqlite3.ProgrammingError):
                 source.backup.call_args.args[0].execute("select 1")
 
+    @unittest.skipUnless(os.name=="posix","macOS read-only WAL behavior")
+    def test_session_readonly_wal_counter(self):
+        class Source:
+            def __init__(inner,counters):
+                inner.counters = iter(counters)
+                inner.in_transaction = False
+                inner.check_paths = self.db.check_paths
+            def execute(inner,sql):
+                self.assertEqual(sql,"pragma data_version")
+                return SimpleNamespace(fetchone=lambda: (next(inner.counters),))
+        self.db.commit()
+        self.db.execute("pragma wal_checkpoint(truncate)").fetchall()
+        with patch.object(r.sys,"platform","darwin"),patch.object(os,"access",return_value=False):
+            with patch.object(os,"access",return_value=True):
+                self.assertEqual(r.session_stamp(Source([4]))[0],4)
+            with patch("subprocess.run",return_value=SimpleNamespace(returncode=1,stdout=b"")):
+                with self.assertRaisesRegex(ValueError,"read-only source verification"):
+                    r.session_stamp(Source([4,5,6]))
+            source = Source([4,5,6,9,10,11,12,13,14])
+            first = r.session_stamp(source)
+            self.assertEqual(first[0][0],"readonly_bytes")
+            self.assertEqual(first,r.session_stamp(source))
+            with self.assertRaises(ValueError):
+                r.session_stamp(Source([4,5,7]))
+            self.db.execute("delete from lines")
+            self.db.commit()
+            self.assertEqual(r.session_stamp(source)[0],12)
+            self.db.execute("pragma wal_checkpoint(truncate)").fetchall()
+            self.assertNotEqual(first[0],r.session_stamp(Source([15,16,17]))[0])
+
     def test_session_concurrent_commit_before_first_request(self):
         rows = r.check_rows
         def compare(copy, verify_digests=False):

@@ -135,11 +135,17 @@ class Flow(unittest.TestCase):
         args = ["resume","--brief","--receipt",*self.args[2:5]]
         state = self.project(*args,root=self.src,ok=False)
         self.assertTrue(state["transfer_verified"])
+        self.assertFalse(state["attention"]["blockers"])
+        self.assertIn("review_exclusions",state["attention"]["deferred"])
+        self.assertFalse(state["attention"]["transfer_blocked"])
         self.assertFalse(state["ready"] or state["receipt_verified"])
         self.assertEqual(state["exclusion_summary"],{"software":1,"backup":1,"unknown":1})
         self.assertNotIn("note.md",str(state))
         (self.src/"later.txt").write_bytes(b"synthetic")
-        self.assertFalse(self.project(*args,root=self.src,ok=False)["transfer_verified"])
+        drift = self.project(*args,root=self.src,ok=False)
+        self.assertFalse(drift["transfer_verified"])
+        self.assertTrue(drift["attention"]["blockers"])
+        self.assertTrue(drift["attention"]["transfer_blocked"])
 
     def test_resume(self):
         test_onboard_check.MigrationCheck.migrate(self)
