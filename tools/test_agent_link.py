@@ -38,7 +38,10 @@ class PortableInstructions(unittest.TestCase):
         r = app.load("research",self.src)
         guide = agent_link.GUIDE
         self.assertIn(b"investigate --registered",guide)
-        previous = guide[:guide.index(b"For one known claim")] + guide[guide.index(b"Check doctor.skill_contract"):]
+        previous = (guide[:guide.index(b"After skill and rules review")] +
+                    b"Run python3 -IB -X utf8 toolkit.py doctor --self-test from trusted code.\n" +
+                    guide[guide.index(b"Require schema 1"):guide.index(b"For one known claim")] +
+                    guide[guide.index(b"Check doctor.skill_contract"):])
         with patch.object(agent_link,"GUIDE",previous):
             block = agent_link.block(r,"0.1.0-rc.2")
         (self.src/"AGENTS.md").write_bytes(block)

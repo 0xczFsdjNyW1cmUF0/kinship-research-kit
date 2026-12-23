@@ -68,6 +68,46 @@ class LocalFirst(unittest.TestCase):
         self.cli("case","import",src,pin)
         self.assertNotIn("SensitiveLabel",self.cli(*cmd,"--claims","C1",rc=1))
 
+    def test_rollup(self):
+        cmd = ("investigate","--registered","--ids-only")
+        q = json.loads(self.cli(*cmd,"--rollup","--claims","C1","C1"))
+        full = json.loads(self.cli(*cmd,"--claims","C1","C1"))
+        self.assertTrue(q["ids_only"] and q["rollup"])
+        self.assertEqual(q["order"],[0,0])
+        self.assertEqual((q["people_count"],q["document_count"],q["claim_count"]),(2,1,1))
+        self.assertEqual(dict(zip(q["claim_columns"],q["rows"][0]),**q["claim_checks"][0]["state"]),
+                         full["claims"][0])
+        self.assertEqual({i:g["state"] for g in q["file_checks"] for i in g["ids"]},full["documents"])
+        for key in full.keys()-{"claims","documents"}:
+            self.assertEqual(q[key],full[key])
+        self.cli("investigate","--registered","--rollup","--claims","C1",rc=1)
+        self.cli(*cmd,"--rollup",data='{"claim":"C1"}',rc=1)
+
+    def test_rollup_link_scope(self):
+        import investigate
+        import search_review
+        from types import SimpleNamespace
+        report = dict(claims=[dict(id="C1",subjects=["P1"],support=["A1"],against=[],
+                                  status="contradicted",gaps=["human_scan_review"]),
+                              dict(id="C2",subjects=["P1"],support=[],against=["A1"],
+                                   status="contradicted",gaps=[])],
+                      documents={"A1":{"primary":"verified","hash_state":"conflict"}},
+                      log=dict(by_person={"P1":["S1"]},next_offset=1),status_code=2)
+        registers = dict(artifacts=[("",1,1,dict(artifact_id="A1",related_claim_ids="C2;Private")),
+                                    ("",1,2,dict(artifact_id="Private",related_claim_ids="C1;C1;C2;C3"))],
+                         log=[("",1,1,dict(artifact_ids="A1;A1;Private")),
+                              ("",1,2,dict(artifact_ids="A1",target_person_ids="P2"))])
+        investigate.restrict_ids(report)
+        investigate.rollup(report,registers,SimpleNamespace(review=vars(search_review)))
+        self.assertNotIn("Private",json.dumps(report))
+        self.assertEqual(report["contradicted_without_opposition"],["C1"])
+        self.assertEqual(report["selected_backlink_gaps"],{"A1":dict(forward_only=["C1"],reverse_only=[])})
+        self.assertEqual(report["unassigned_mentions"],{"A1":1})
+        self.assertEqual(report["unlisted_sources_per_claim"],{"C1":1,"C2":1})
+        self.assertEqual(report["file_checks"][0]["state"]["hash_state"],"conflict")
+        self.assertEqual(report["claim_checks"][0]["state"]["gaps"],["human_scan_review"])
+        self.assertEqual((report["status_code"],report["log"]["next_offset"]),(2,1))
+
     def test_connected_visit(self):
         def visit(*ids,profile=True,rc=0):
             return json.loads(self.cli("investigate","--visit","--registered","--claims",*ids,

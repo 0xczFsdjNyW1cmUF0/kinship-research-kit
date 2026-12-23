@@ -354,6 +354,8 @@ def investigation_request(raw,options,r,app,db,retired,header,guard):
         params.question_scans = scans[0]
         if multi:
             tables = {k:v for k,v in r.REGISTERS.items() if v in ("log","search")}
+            if getattr(options,"rollup",False):
+                tables.update({k:v for k,v in r.REGISTERS.items() if v=="artifacts"})
             params.log_tables = r.review["registers"](db,r.boundary,tables)
         check = None
         if "check_search" in q:
@@ -370,6 +372,8 @@ def investigation_request(raw,options,r,app,db,retired,header,guard):
                 result.update(header,order=[params.claims.index(key) for key in ids])
                 if getattr(options,"ids_only",False):
                     api.restrict_ids(result)
+                    if getattr(options,"rollup",False):
+                        api.rollup(result,params.log_tables,r)
                 if getattr(options,"check_close",None):
                     result["visit"] = options.check_close()
             else:
@@ -391,6 +395,7 @@ def main(args,r,app,*,investigation=False):
     if investigation:
         p.add_argument("--claims",nargs="+")
         p.add_argument("--ids-only",action="store_true")
+        p.add_argument("--rollup",action="store_true")
         require(not any(a.split("=",1)[0]=="--file" for a in args))
     if args==["--schema"]:
         print(r.search_json(dict(schema=1,example=EXAMPLE,repeat={"registered":True,"claims":["C1"]},
@@ -403,6 +408,8 @@ def main(args,r,app,*,investigation=False):
               stop="status_code 2 requires human review",authorized=False)))
         return
     options = p.parse_args(args)
+    if investigation and options.rollup:
+        require(options.ids_only and options.registered)
     require(investigation or options.visit==options.registered)
     require(not options.file or (options.catalog and not options.visit))
     compat = app.load("skill_changes",r.ROOT)

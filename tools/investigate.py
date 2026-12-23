@@ -116,7 +116,7 @@ def restrict_ids(report):
     def check(value):
         require(isinstance(value,str) and re.fullmatch(r"[A-Z]{1,4}-?[0-9]{1,12}",value))
     statuses = {"hypothesis","contradicted","rejected","confirmed","supported","disputed",
-                "unverified","verified","probable","possible","unknown","open","unresolved"}
+                "unverified","verified","probable","possible","single-source","unknown","open","unresolved"}
     for claim in report["claims"]:
         check(claim["id"])
         for field in ("subjects","support","against"):
@@ -132,6 +132,58 @@ def restrict_ids(report):
     if "last_by_row" in log:
         check(log["last_by_row"])
     report["ids_only"] = True
+
+
+def rollup(report,reg,r):
+    """Group identical checks without dropping exceptions, order or review gates."""
+    require(report["ids_only"])
+    claims = report.pop("claims")
+    documents = report.pop("documents")
+    report["people_count"] = len(report["log"]["by_person"])
+    report["document_count"] = len(documents)
+    report["claim_count"] = len(claims)
+    report["contradicted_without_opposition"] = [
+        c["id"] for c in claims if c["status"]=="contradicted" and not c["against"]]
+    report["claim_columns"] = ["id","subjects","support","against"]
+    report["rows"] = [[c[key] for key in report["claim_columns"]] for c in claims]
+    def group(entries):
+        groups = {}
+        for identifier,state in entries:
+            key = json.dumps(state,sort_keys=True)
+            groups.setdefault(key,dict(state=state,ids=[]))["ids"].append(identifier)
+        return list(groups.values())
+    report["claim_checks"] = group((c["id"],{k:v for k,v in c.items()
+                                      if k not in report["claim_columns"]}) for c in claims)
+    report["file_checks"] = group(documents.items())
+    # Only IDs already checked by restrict_ids may cross from auxiliary tables.
+    split = r.review["split_ids"]
+    direct = defaultdict(set)
+    selected = {c["id"] for c in claims}
+    for c in claims:
+        for aid in c["support"]+c["against"]:
+            direct[aid].add(c["id"])
+    discrepancies = {}
+    outside = Counter()
+    for _,_,_,row in reg["artifacts"]:
+        aid = row["artifact_id"].strip()
+        if "related_claim_ids" not in row:
+            continue
+        reverse = selected.intersection(split(row,"related_claim_ids"))
+        if aid not in documents:
+            outside.update(reverse)
+            continue
+        if direct[aid]!=reverse:
+            discrepancies[aid] = dict(forward_only=sorted(direct[aid]-reverse),
+                                      reverse_only=sorted(reverse-direct[aid]))
+    report["selected_backlink_gaps"] = discrepancies
+    report["backlinks_available"] = any("related_claim_ids" in row for _,_,_,row in reg["artifacts"])
+    report["unlisted_sources_per_claim"] = dict(outside) if report["backlinks_available"] else None
+    mentions = Counter()
+    for _,_,_,row in reg["log"]:
+        if not split(row,"target_person_ids"):
+            mentions.update(set(split(row,"artifact_ids")).intersection(documents))
+    report["unassigned_mentions"] = dict(mentions)
+    report["rollup"] = True
 
 
 def connected_item(item):
