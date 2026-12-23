@@ -335,6 +335,12 @@ def _validate_contents(db, *, writing=False, history=None):
         raise ValueError("invalid namespace")
     if db.execute("select 1 from baseline b left join versions v on v.id=b.id where b.path is not v.path or v.kind!='markdown' limit 1").fetchone():
         raise ValueError('invalid baseline pointers')
+    if (ARCHIVE_SIGNATURE==sha(b"{}")
+            and db.execute("select 1 from sqlite_master where type='table' and name='archived_paths'").fetchone()
+            and db.execute("select 1 from archived_paths limit 1").fetchone()):
+        error = ValueError("use the original profile with a trusted archived_paths_sha256")
+        error.archived_profile_required = True
+        raise error
     archived = check_document_paths(db, check_eligibility=True)
     if 'WORKSPACE' in globals():
         baseline=dict(db.execute('select b.path,v.digest from baseline b join versions v using(id)'))

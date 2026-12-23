@@ -40,6 +40,18 @@ Plain status leaves disk freshness unchecked. Run `store status --live` before r
 - Only a designated writer may use `store record --author AGENT` with a single UTF-8 JSON object on stdin or the reviewed `--revision REV --jsonl ABS_PATH SHA256` batch procedure. Use [search events](examples/search-card.json) only on an explicitly enabled copy. Use an anonymous local author and local source locator. No URLs or secrets. Use base 0 for a new ID, otherwise the latest card version from `store history @ID`. The workspace revision is separate. On conflict stop, reread and reconcile manually. Never retry automatically.
 - Report revision, evidence, coverage, uncertainty, blockers and next action privately. The coordinator verifies with `store verify --live`, makes a verified backup and refreshes the index at handoff. Preserve original media and tree backups separately. Never edit a tree under onboarding authority. End in STOP.
 
+## Related claims in one read-only visit
+
+For an established case with previously reviewed local rules, skill and controls, and permission to check registered files, one command can run the standard self-test, open, claim checks and close preview. Keep separate steps when a manual checkpoint is required or instructions are unfamiliar. This shortcut never commits a handoff.
+
+```sh
+python3 -IB -X utf8 toolkit.py --profile "$PROFILE" investigate --visit --registered --claims C1 C2
+```
+
+Check `visit.instruction_review`, skill version, revision, index, shared sources, gaps and scan holds before relying on any result. Exit 2 requires review. Stop on any failure. A missing store must stay missing. When already open omit `--visit`. Use the original external profile for `archived_profile_required`. Never reconstruct its digest from the store.
+
+The report counts the full CSV log in `total` and `unassigned`. Only rows explicitly naming selected people contribute to `unique`, `last_by_row` and `same_timestamp`. Row order does not establish chronology. Follow `log.next_offset` with `{"claims":["C1","C2"],"offset":10,"limit":100}` on stdin without `--visit` or `--claims`. Use the returned offset and confirm the same revision. CSV entries do not prove page coverage. Check a concrete proposed search separately.
+
 ## One question about a stored claim
 
 After the visit checks, with permission to verify registered materials, send one JSON object on stdin. This fictional example works for a prepared case containing claim C1. Use the same selector as above.

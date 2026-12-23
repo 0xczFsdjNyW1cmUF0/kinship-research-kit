@@ -334,6 +334,11 @@ class Workspace(unittest.TestCase):
         profile.write_text(json.dumps({"workspace":str(target),"archived_paths_sha256":pin}))
         self.call("restore",snap,h,root=self.home/"denied",ok=False)
         self.invoke("--profile",profile,"restore",snap,h)
+        for args in (["store","drift","--json"],["investigate","--registered"]):
+            error=json.loads(self.call(*args,root=target,ok=False))
+            self.assertEqual(error["error"],"archived_profile_required")
+            self.assertFalse(error["ready"])
+            self.assertNotIn(pin,str(error))
         self.invoke("--profile",profile,"store","verify","--live")
         self.assertFalse((target/"RESEARCH-PLAN.md").exists())
         self.assertFalse((target/".agents/local.md").exists())

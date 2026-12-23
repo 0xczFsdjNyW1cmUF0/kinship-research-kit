@@ -18,6 +18,8 @@ LAUNCHERS = frozenset(base + suffix for base in ("ledger", "krk")
 TOKEN = b"krk-agent-link"
 # Historical managed bodies shipped by this codebase. Never trust a self-hash alone.
 PRIOR_BODIES = {
+    "b0bf93d1ef798812c88c229f7580770138ff2e067fd2212d6f0d84cf6315f1d1",
+    "191f3ed632fb63ac4a050b21aad4ce7e4defb9ac4e204d3e08c0cc502794b8e1",
     "13302d045b11c9c37312532f18627ca0b7ca371276cc0890f9519f2e8f42ab6e",
     "d3430ebe9561a57ee4034c237fdbb34057213008ec079dbf34052387d15296a0",  # shipped RC.1
     "011e1b11731628b66cfa890e1a6318ef2d4eeed78e49037f30e4c9f94898e768",
@@ -37,11 +39,18 @@ Require schema 1, passed self_test, no problems and advertised commands.
 Only within approved scope, use one external --workspace or --profile.
 Start with project open --json. Review the installed skill, revision, drift and blockers.
 For one known claim in a compatible open case, with registered files authorized,
-start with investigate --registered and one stdin JSON object {"claim":"C1"}.
-It returns subjects, evidence IDs, previous searches and human scan holds.
-Use counts and follow next_offset. Do not re-run the same checks to count rows.
-Include check_search when a full plan is known. Without it, repeats are unchecked.
-Use research prepare before external research. Never infer pages read from CSV.
+use investigate --registered and one stdin JSON object {"claim":"C1"}.
+For related claims in an established case with registered-file access, a single
+command performs the required doctor self-test, project open, verified batch
+and project close preview. Prefer it at entry after reviewing the skill and rules:
+python3 -IB -X utf8 toolkit.py --workspace ROOT investigate --visit --registered --claims C1 C2
+Review visit, gaps and holds. Stop on errors. Do not duplicate successful checks.
+If already open, omit --visit. The compact report includes only IDs and states,
+reused documents, log.by_person, total and unassigned counts, last row and ties.
+Follow log.next_offset with stdin {"claims":["C1","C2"],"offset":10,"limit":100}
+without --visit or --claims. No page credit from CSV. No external authority.
+For local triage stop when the report answers the question. For a proposed
+repeat use check_search with one claim. Otherwise repeats are unchecked.
 Check doctor.skill_contract before any Kit initialization. Target the exact required_tag
 and required_revision, never latest. If older, obtain consent, preserve originals,
 stage the pinned skill externally, check project compat --candidate PATH --json,

@@ -442,6 +442,13 @@ def main():
             print(json.dumps(dict(schema=1,stdin="one object or list of up to 100",
                 examples=[{"scope":"relations"},{"scope":"inventory"},
                           {"tree":"tree.ged","tree_sha256":"SHA256","family":"F1"}],
+                connected=dict(example={"claims":["C1","C2"]},requires="--registered",
+                    shortcut="investigate --registered --claims C1 C2",
+                    visit="add --visit for doctor, project open and close preview in an established case",
+                    returns="claims, documents, reused, log.by_person, log.total, log.unassigned, scan_holds",
+                    page="log.next_offset, limit 1..100, applies to matching CSV rows only",
+                    scope="total/unassigned: whole log. unique/last_by_row/same_timestamp: matched subjects. "
+                          "Search counts are context, not proof for a claim."),
                 claim=dict(example={"claim":"C1"},requires="--registered, single object only",
                            optional="check_search, offset, limit (default 10, max 100)",
                            returns="subjects, evidence, searches, scan_queue, repeat_decision, gaps, next_step",
@@ -484,6 +491,16 @@ def main():
         return load({"start":"intake","onboard":"onboard","sync-registers":"register_sync"}[a.command],CODE).main(a.args,None,app,None)
     if not (a.workspace or a.profile):
         parser.error("--workspace or --profile required")
+    connected_visit = investigation and "--visit" in a.args
+    if connected_visit:
+        if "--claims" not in a.args or "--registered" not in a.args:
+            parser.error("--visit requires --registered --claims ID ...")
+        flow = load("project_flow",CODE)
+        code,health = flow.capture(doctor,["--self-test"])
+        if (code or health["schema"]!=1 or health["problems"] or health["self_test"]!="passed"
+                or health["network_authorized"] or not {"project","investigate"}<=set(health["commands"])):
+            print(json.dumps(dict(schema=1,ready=False,network_authorized=False,next_action="check_doctor")))
+            return 2
     root,pin=profile(a.profile) if a.profile else (a.workspace,None)
     scan = None
     if a.command == "store" and (a.args[:1] == ["drift"] or
@@ -611,6 +628,10 @@ def main():
     if a.command=="lookup_session":
         app.KIT_VERSION = KIT_VERSION
         app.MARK = MARK
+        if connected_visit:
+            def preview(action):
+                return flow.capture(flow.lifecycle,action,["--brief","--json"],r,sys.modules[__name__],recheck)
+            app.preview = preview
         return load("lookup_session",root).main(a.args,r,app,investigation=investigation)
     if a.command in ("skill-db","search-once"):
         return load(a.command.replace("-","_"),root).main(a.args,r,app,recheck)
@@ -658,6 +679,11 @@ if __name__ == "__main__":
     except MemoryError:
         sys.exit("STOP: insufficient memory")
     except (OSError, sqlite3.Error, ValueError, zipfile.BadZipFile, KeyError, TypeError) as error:
+        if getattr(error,"archived_profile_required",False) and (private_summary or "--json" in sys.argv):
+            print(json.dumps(dict(schema=1,ready=False,error="archived_profile_required",
+                                  next_action="use_original_profile_with_trusted_archived_paths_sha256",
+                                  network_authorized=False)))
+            sys.exit(1)
         if private_summary:
             print(json.dumps(dict(schema=1,ready=False,error="check_private_inputs_and_permissions")))
             sys.exit(1)

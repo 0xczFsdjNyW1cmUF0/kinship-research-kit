@@ -8,7 +8,7 @@ import os
 import re
 
 
-def searches(db,r,subjects,artifacts,scans,*,include_scans=False):
+def searches(db,r,subjects,artifacts,scans,*,include_scans=False,registers=None):
     """A confirmed person link says nothing about a particular claim."""
     review = r.review
     for key,version,event in review["events"](db):
@@ -25,7 +25,7 @@ def searches(db,r,subjects,artifacts,scans,*,include_scans=False):
                    resource=event["resource"],locator=event["locator"],
                    reviewed=event["reviewed"],human_review=hold,**details)
     tables = {k:v for k,v in r.REGISTERS.items() if v in ("log","search")}
-    reg = review["registers"](db,r.boundary,tables)
+    reg = registers if registers is not None else review["registers"](db,r.boundary,tables)
     for kind,field in (("log","target_person_ids"),("search","relevant_ids")):
         for key,version,line,row in reg.get(kind,[]):
             people = sorted(subjects.intersection(review["split_ids"](row,field)))
@@ -200,7 +200,7 @@ def report(a,r,app,db,hashes,*,index=None):
         gaps.add("unknown_group")
     sections["scan_holds"] = list(holds.values())
     for item in searches(db,r,set(claim["subjects"]),set(claim["support"]+claim["against"]),scans,
-                         include_scans=question):
+                         include_scans=question,registers=getattr(a,"log_tables",None)):
         confirmed = item["link"]=="confirmed"
         sections["confirmed_searches" if confirmed else "unconfirmed_searches"].append(item)
         if item.get("human_review"):
@@ -311,7 +311,7 @@ def verified_claims(a,r,app,db,retired,pin_selection=None,*,project=None,finish=
         results = []
         for key in a.claims:
             item = report(argparse.Namespace(claim=key,limit=a.limit,offset=0,registered=registered,
-                          question_scans=getattr(a,"question_scans",None)),
+                          question_scans=getattr(a,"question_scans",None),log_tables=getattr(a,"log_tables",None)),
                           r,app,db,hashes,index=index)
             item.update(redacted=catalog["redacted"],foreign_cases=catalog["foreign_cases"])
             results.append((project or brief)(item))

@@ -111,6 +111,72 @@ def question(item,plan,check,scans,r,offset,limit):
     return result
 
 
+def connected_item(item):
+    # Discard potentially long, repeated search bodies before the next claim.
+    keys = {h["key"] for h in item.pop("scan_holds")}
+    for section in ("confirmed_searches","unconfirmed_searches"):
+        for event in item.pop(section):
+            keys.update(event.get("scan_keys",[]))
+    item["hold_keys"] = keys
+    return item
+
+
+def connected(items,reg,r,scans,offset,limit):
+    """Project verified claims once, keeping log associations separate from proof."""
+    people, used, states, claims = set(), defaultdict(set), {}, []
+    holds = set()
+    for item in items:
+        cid = item["claim_id"]
+        people.update(item["subjects"])
+        claim = dict(id=cid,status=safe(r,item["status"]),subjects=item["subjects"],
+                     gaps=item["gaps"],next_step=item["next_step"],
+                     confirmed_searches=item["counts"]["confirmed_searches"],
+                     unconfirmed_searches=item["counts"]["unconfirmed_searches"])
+        holds.update(item["hold_keys"])
+        for side in ("support","against"):
+            claim[side] = []
+            for doc in item[side]:
+                aid = doc["artifact_id"]
+                used[aid].add(cid)
+                claim[side].append(aid)
+                states[aid] = dict(primary=doc["registered"]["primary"],reference=doc["reference_state"],
+                                   hash_state=doc["hash_state"],shared=doc.get("shared_source_review",False))
+        claims.append(claim)
+    require("log" in reg)
+    matched,unassigned,seen = [],0,set()
+    by_person = {pid:[] for pid in sorted(people)}
+    for _,_,line,row in reg["log"]:
+        sid = row["search_id"].strip()
+        require(sid and sid not in seen)
+        seen.add(sid)
+        targets = set(r.review["split_ids"](row,"target_person_ids"))
+        unassigned += not targets
+        if targets & people:
+            matched.append((sid,line,row,targets & people))
+    end = offset+limit
+    statuses = defaultdict(list)
+    for sid,line,row,targets in matched[offset:end]:
+        for pid in targets:
+            by_person[pid].append(sid)
+        status = row.get("result_status","").strip().casefold()
+        statuses[status if status in {"partial","found","negative","not_found","unread","blocked"} else "other"].append(sid)
+    log = dict(total=len(seen),unique=len(matched),unassigned=unassigned,by_person=by_person,by_status=dict(statuses),
+               next_offset=end if end<len(matched) else None,page_coverage="unknown")
+    if matched:
+        sid,line,row,_ = matched[-1]
+        stamp = row.get("timestamp","").strip()
+        log.update(last_by_row=sid,last_line=line,chronology_verified=False,
+                   same_timestamp=sum(t[2].get("timestamp","").strip()==stamp for t in matched) if stamp else None)
+    held = bool(holds or scans[1] or any("human_scan_review" in c["gaps"] for c in claims))
+    return dict(scenario="connected_claims",claims=claims,log=log,documents=states,
+                reused={k:sorted(v) for k,v in used.items() if len(v)>1},
+                redacted=items[0]["redacted"],foreign_cases=items[0]["foreign_cases"],
+                scan_holds=len(holds),invalid_scan_cards=len(scans[1]),status_code=2 if held else 0,
+                next_step="human_scan_review" if held else "review_originals_before_repeat",
+                repeat_decision="not_checked",coverage_complete=False,kinship_verified=False,
+                independence_verified=False,details_omitted=True,authorized=False,network_authorized=False)
+
+
 def relations(tables,ids,r):
     output = []
     uses = Counter()

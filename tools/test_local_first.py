@@ -25,6 +25,74 @@ class LocalFirst(unittest.TestCase):
         result = search_review.compare(dict(old,query="Петр Иванов"),old)
         self.assertEqual(result,("repeat_not_found","normalized_query_not_exact_coverage",[]))
 
+    def test_connected_claims(self):
+        self.write(self.card)
+        def ask(rc=0,**kw):
+            return json.loads(self.cli("investigate","--registered",rc=rc,profile=True,
+                              data=json.dumps(kw)))
+        result = ask(claims=["C1","C1"])
+        self.assertEqual(result["order"],[0,0])
+        self.assertEqual(result,json.loads(self.cli("investigate","--registered","--claims","C1","C1")))
+        self.assertEqual(result["claims"][0]["status"],"hypothesis")
+        self.assertEqual(result["log"]["total"],1)
+        self.assertEqual(result["claims"][0]["support"],["A1"])
+        self.assertEqual(result["claims"][0]["subjects"],["P1","P2"])
+        self.assertEqual(result["log"]["by_person"],{"P1":["S1"],"P2":[]})
+        self.assertEqual(result["log"]["unassigned"],0)
+        self.assertEqual(result["log"]["unique"],1)
+        self.assertEqual(result["claims"][0]["confirmed_searches"],1)
+        self.assertFalse(result["coverage_complete"] or result["authorized"])
+        self.assertEqual(result["repeat_decision"],"not_checked")
+        self.assertNotIn("Пётр",json.dumps(result,ensure_ascii=False))
+        for bad in ([],["C1","C99"],"C1",["C1"]*101,[False]):
+            self.assertNotIn("claims",ask(1,claims=bad))
+        self.assertNotIn("claims",ask(1,claims=["C1"],claim="C1"))
+        self.cli("investigate",data='{"claims":["C1"]}',rc=1)
+
+    def test_connected_visit(self):
+        def visit(*ids,profile=True,rc=0):
+            return json.loads(self.cli("investigate","--visit","--registered","--claims",*ids,
+                                      profile=profile,rc=rc))
+        answer = visit("C1")
+        self.assertEqual(answer["visit"]["self_test"],"passed")
+        self.assertFalse(answer["visit"]["instruction_review"]["conflict"])
+        self.assertIn("review_shared_sources",answer["visit"])
+        self.assertEqual(answer["visit"]["close"],"review_close")
+        self.assertEqual(answer["visit"]["revision"],answer["revision"])
+        self.assertFalse(answer["authorized"])
+        self.assertFalse(list((self.work/".research-archive").glob("snapshot-*")))
+        (self.work/"registers/person-register.csv").write_bytes(b"changed")
+        self.assertNotIn("claims",visit("C1",profile=False,rc=1))
+
+    def test_missing_session_store_stays_missing(self):
+        store = self.work/".research-store"
+        store.rename(self.home/"preserved")
+        self.cli("investigate","--registered","--claims","C1",rc=1)
+        self.assertFalse(store.exists())
+
+    def test_connected_distinct_and_paged(self):
+        src = self.home/"source"
+        with (src/"claims-register.csv").open("a") as f:
+            for n in range(2,6):
+                f.write(f"C{n},P2,Test,hypothesis,low,A1,\n")
+        with (src/"search-log.csv").open("a") as f:
+            f.write("S2,0,P1;P2,Demo,partial,\nS3,0,,Demo,blocked,\n")
+        self.work = self.home/"linked"
+        pin = json.loads(self.cli("case","inspect",src,"--json"))["sha256"]
+        self.cli("case","import",src,pin)
+        ids = ["C1","C2","C3","C4","C5"]
+        def page(offset):
+            return json.loads(self.cli("investigate","--registered",
+                data=json.dumps(dict(claims=ids,limit=1,offset=offset))))
+        first = page(0)
+        self.assertEqual(first["reused"],{"A1":ids})
+        second = page(first["log"]["next_offset"])
+        self.assertEqual(second["log"]["by_person"],{"P1":["S2"],"P2":["S2"]})
+        self.assertEqual(second["log"]["unique"],2)
+        self.assertEqual(second["log"]["unassigned"],1)
+        self.assertEqual(second["log"]["same_timestamp"],2)
+        self.assertIsNone(second["log"]["next_offset"])
+
     def test_investigate_claim(self):
         self.write(self.card)
         plan = {k:self.event[k] for k in ("people","resource","locator","query","variants","period","range")}
@@ -98,6 +166,26 @@ class LocalFirst(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"inventory changed"):
             verified(params,r,app,SimpleNamespace(execute=lambda sql:[]),set(),project=dict,
                      finish=lambda rows:pin.write_bytes(b"second"))
+
+        import contextlib
+        api = runpy.run_path(str(Path(__file__).with_name("lookup_session.py")))
+        r.ROOT = self.work
+        r._sqlite_guard = {"directory_lock":lambda *args:contextlib.nullcontext()}
+        r.unique_object = dict
+        r.REGISTERS = {}
+        r.review = {"registers":lambda *a:{"log":[]}}
+        r.verify_documents = lambda *a:None
+        def compose(*args):
+            pin.write_bytes(b"third")
+            return {}
+        modules = dict(local_first=SimpleNamespace(verified_claims=verified),
+                       investigate=SimpleNamespace(connected_item=dict,connected=compose),
+                       fact=SimpleNamespace(scan_snapshot=lambda *a:([],[])),evidence=evidence)
+        app.load = lambda name,root:modules[name]
+        app.recheck = lambda:None
+        with self.assertRaisesRegex(ValueError,"inventory changed"):
+            api["investigation_request"](b'{"claims":["C1"]}',SimpleNamespace(registered=True,catalog=None),
+                r,app,SimpleNamespace(execute=lambda sql:[]),set(),dict(scope="test"),lambda:None)
 
     def test_prefer_cited_match_preserve_fallback(self):
         from pathlib import Path

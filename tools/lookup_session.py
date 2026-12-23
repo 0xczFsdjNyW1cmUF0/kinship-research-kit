@@ -330,11 +330,18 @@ def visit(raw,options,r,app,db,retired,header,guard):
 def investigation_request(raw,options,r,app,db,retired,header,guard):
     q = json.loads(raw.decode("utf-8"),object_pairs_hook=r.unique_object)
     api = app.load("investigate",r.ROOT)
-    if not isinstance(q,dict) or "claim" not in q:
+    if not isinstance(q,dict) or not ({"claim","claims"} & q.keys()):
         return api.investigate(raw,options,r,app,db,retired,header,guard)
     require(len(raw)<=65536 and options.registered and not options.catalog)
-    require(not q.keys()-{"claim","check_search","offset","limit"})
-    params = SimpleNamespace(registered=True,claims=[token(q["claim"])],limit=sys.maxsize)
+    multi = "claims" in q
+    if multi:
+        require(not q.keys()-{"claims","offset","limit"})
+        require(isinstance(q["claims"],list) and 1<=len(q["claims"])<=100)
+        ids = list(map(token,q["claims"]))
+    else:
+        require(not q.keys()-{"claim","check_search","offset","limit"})
+        ids = [token(q["claim"])]
+    params = SimpleNamespace(registered=True,claims=list(dict.fromkeys(ids)),limit=sys.maxsize)
     offset,limit = number(q,"offset",0),number(q,"limit",10,1,100)
     root = r.ROOT.lstat()
     with r._sqlite_guard["directory_lock"](r.ROOT/"evidence-v1",root):
@@ -343,14 +350,29 @@ def investigation_request(raw,options,r,app,db,retired,header,guard):
         fact = app.load("fact",r.ROOT)
         scans = fact.scan_snapshot(db,r)
         params.question_scans = scans[0]
+        if multi:
+            tables = {k:v for k,v in r.REGISTERS.items() if v in ("log","search")}
+            params.log_tables = r.review["registers"](db,r.boundary,tables)
         check = None
         if "check_search" in q:
             check = json.loads(request(json.dumps({"check_search":q["check_search"]}),options,r,app,db,retired,header))
             require(check["decision"]!="invalid")
+        result = {}
         def project(item):
+            if multi:
+                return api.connected_item(item)
             return api.question(item,q.get("check_search"),check,scans,r,offset,limit)
-        result, = app.load("local_first",r.ROOT).verified_claims(
-            params,r,app,db,retired,project=project,finish=lambda _:guard())
+        def finish(rows):
+            if multi:
+                result.update(api.connected(rows,params.log_tables,r,scans,offset,limit))
+                result.update(header,order=[params.claims.index(key) for key in ids])
+                if getattr(options,"check_close",None):
+                    result["visit"] = options.check_close()
+            else:
+                result.update(rows[0])
+            guard()
+        app.load("local_first",r.ROOT).verified_claims(
+            params,r,app,db,retired,project=project,finish=finish)
         r.verify_documents(db,retired,True)
         require(fact.scan_snapshot(db,r)==scans)
         return dict(result,scope=header["scope"])
@@ -363,7 +385,8 @@ def main(args,r,app,*,investigation=False):
     p.add_argument("--visit",action="store_true")
     p.add_argument("--registered",action="store_true")
     if investigation:
-        require(not any(a.split("=",1)[0] in ("--file","--visit") for a in args))
+        p.add_argument("--claims",nargs="+")
+        require(not any(a.split("=",1)[0]=="--file" for a in args))
     if args==["--schema"]:
         print(r.search_json(dict(schema=1,example=EXAMPLE,repeat={"registered":True,"claims":["C1"]},
               investigations=["relations","inventory","family","history"],
@@ -383,7 +406,28 @@ def main(args,r,app,*,investigation=False):
     instructions = policy.inspect_instructions(r,app)
     require(skill["mode"] in ("compatible","standalone") and not instructions["conflict"])
     workspace = r.workspace_id()
-    r.private(r.HOME)
+    app.check_folder(r.HOME)
+    visit_summary = None
+    if investigation and options.visit:
+        require(options.claims and options.registered and not options.catalog)
+        code,opened = app.preview("open")
+        if (code or not opened["local_ready"] or opened["compatibility"]!=skill
+                or opened["next_action"] not in ("prepare_research","refresh_index","review_document_links")):
+            print(r.search_json(dict(schema=1,ready=False,network_authorized=False,
+                                     next_action=opened["next_action"],stage="open")))
+            return 2
+        visit_summary = dict(self_test="passed",skill=skill["mode"],revision=opened["revision"],
+                     open=opened["next_action"],index_verified=opened["index_verified"],
+                     file_review=opened["file_review"],local_ready=True,
+                     instruction_review=opened["instruction_review"],
+                     skill_version=skill.get("version"),review_shared_sources=opened["review_shared_sources"])
+        def check_close():
+            code,closed = app.preview("close")
+            require(not code and closed["next_action"]=="review_close" and closed["local_ready"]
+                    and closed["revision"]==visit_summary["revision"] and closed["compatibility"]==skill)
+            visit_summary["close"] = "review_close"
+            return visit_summary
+        options.check_close = check_close
     with closing(r.connect(r.DB)) as source:
         initial = r.session_stamp(source)
 
@@ -397,10 +441,14 @@ def main(args,r,app,*,investigation=False):
             require(db.execute("pragma integrity_check").fetchall()==[("ok",)])
             require(not db.execute("pragma foreign_key_check").fetchall())
             header = dict(schema=1,revision=r.revision(db),scope="verified memory snapshot")
+            require(visit_summary is None or header["revision"]==visit_summary["revision"])
             guard()
             if options.visit or investigation:
                 try:
-                    raw = sys.stdin.buffer.read(65537)
+                    if investigation and options.claims is not None:
+                        raw = json.dumps({"claims":options.claims}).encode()
+                    else:
+                        raw = sys.stdin.buffer.read(65537)
                     guard()
                     with redirect_stdout(io.StringIO()) as noise:
                         run = investigation_request if investigation else visit
