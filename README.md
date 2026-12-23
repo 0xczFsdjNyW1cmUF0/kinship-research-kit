@@ -6,7 +6,7 @@
 
 Use Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research). The skill guides the investigation and already provides CSV registers, SQLite views and evidence checks. Kit connects them to your local files, GEDCOM citations and search history. Your agent can bring back the relevant page, flag a doubtful reading and leave previously reviewed pages out of the next assignment.
 
-**Agent shortcut for an open case.** `toolkit.py --workspace "$CASE" investigate < question.json` accepts up to 100 questions about families, relationships, prior searches or inventory in one call. [Input and output](GUIDE.en.md) · `investigate --schema`
+**One question before another archive visit.** Send `{"claim":"C1"}` to `investigate --registered` in a prepared case. See who is involved, what supports or contradicts the claim, which searches mention them and which scans need human eyes. Add `check_search` to check a proposed repeat. [Worked example](AGENT-SETUP.md) · `investigate --schema`
 
 Two ways to save time and context on 100 known IDs, with the same 947 matches.
 
@@ -40,11 +40,15 @@ Two ways to save time and context on 100 known IDs, with the same 947 matches.
 
 **Old exports and notes.** On first use, Kit skips software and models, screens logs and JSON for research leads and checks backup contents for duplicates. It can repair unambiguous child–family backlinks in a separate copy. Earlier exports stay in history. Kit keeps them out of the selected tree and does not ask you to reconsider old hypotheses.
 
-**First visit on a real project.** An agent working from the project folder verified all 1,874 transferred files byte for byte. Of 89 source entries, 52 had complete verified files, 13 needed local review and 24 were references only. The case was usable locally with gaps clearly marked. A file match alone cannot establish kinship.
+**A first visit to a real archive.** Kit selected 1,441 files from a copy of a 46,540-file project. All 1,441 matched the originals byte for byte. Of 89 source entries, 45 matched single files and seven matched sets. Ten files were missing, ten locators needed review and 17 entries were external references. A file match alone cannot establish kinship.
+
+**Several cases in one folder.** The same trial kept 24 groups separate. All 92 CSV files matched the originals. Seven complete cases and five templates received their own stores. Eight incomplete and four nonstandard groups stayed available as exact copies for review. A historical recovery pass staged 46 distinct files separately. No live links changed.
 
 ## Results on real data
 
-**Budget for the first visit.** In a blind trial with skill 1.80.0, an agent using Kit took 14 min 31 s and 62,833 tokens excluding cached input. The agent using the skill alone took 4 min 07 s and 38,227 tokens. The Kit run also migrated and checked the case. The savings below apply to specific lookups once the case is ready.
+**One claim, seven prior searches.** The compact response used 699 tokens versus 1,008 for the detailed Kit command. Both returned the same IDs. In a separate blind trial the skill alone took 2 min 26 s and the agent with Kit took 7 min 52 s including startup and file checks. Both advised against a repeat. Only the Kit run checked the registered file and flagged the repeat through its review workflow. [Scope and limitations](examples/research-benchmark.md).
+
+**Budget for the first visit.** In an earlier blind trial with skill 1.80.0, an agent using Kit took 14 min 31 s and 62,833 tokens excluding cached input. The agent using the skill alone took 4 min 07 s and 38,227 tokens. The Kit run also migrated and checked the case. The savings below apply to specific lookups once the case is ready.
 
 **Four checks in one call.** On a migrated case, `lookup --session --visit --registered` checked a person’s log, a GEDCOM citation and ten claims, then rechecked the files by ID. Across three pairs of fresh agents using skill 1.81.0, total tool calls fell from 33 to 22 and time from 295.8 to 211.1 seconds. **39.3% fewer total tokens** (942,838 → 572,103), or **10.6% fewer** excluding cached input. All seven answer checks matched. Agents knew the required tools and used the same Python 3.13 path. Reference answers were hidden. These results exclude migration and indexing. [Trial details and failed pilot](examples/research-benchmark.md).
 
@@ -74,9 +78,9 @@ On an Intel Mac, we measured two known terms in one pass and five successive que
 
 | Files | Full files | Lines | Kit | Scan | Kit batch | 5 scans | Kit session |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 245 | 462 | 1221 | 516 |
-| 10000 | 5071 | 717 | 889 | 777 | 1162 | 4206 | 1400 |
-| 50000 | 5071 | 717 | 889 | 3597 | 4619 | 18688 | 5476 |
+| 1000 | 4951 | 711 | 877 | 280 | 575 | 1391 | 574 |
+| 10000 | 5071 | 717 | 889 | 822 | 1203 | 4117 | 1379 |
+| 50000 | 5071 | 717 | 889 | 3612 | 4667 | 18023 | 5708 |
 
 <!-- KRK benchmark 0.1.0-rc.2 -->
 
@@ -95,6 +99,8 @@ Ask your agent to follow [setup](AGENT-SETUP.md), run `project open --json` and 
 | Check two spellings together | `lookup Ivanov Ivakov --locators` | `"locators_only":true` |
 | Let one answer guide the next | `lookup --follow` and send `{"term":"Ivanov"}` | `"scope":"verified memory snapshot"` |
 | Ask about a person and their log in one session | `lookup --session`, then `{"person":"P1"}` and `{"person":"P1","logs":true}` on separate lines | `"scope":"verified memory snapshot"` |
+| Review a claim and its search history | `investigate --registered`, stdin `{"claim":"C1"}` | `"repeat_decision":"not_checked"` |
+| Check a historical copy separately | `sync-registers --all --recover-from OLD --into NEW --json` | `"written":false` |
 | Check one claim’s files | `lookup --claim C1 --registered` | `"primary_verified":1` |
 | Open an event citation | `fact CAT HASH I1 BIRT --json` | `"verified_fact":false` |
 | Check for earlier work | `store check-search --brief --json < plan.json` | `"gaps":[[21,25]]` |

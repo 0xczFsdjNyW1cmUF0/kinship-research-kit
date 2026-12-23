@@ -83,9 +83,21 @@ Build the skill database with `build_register_db.py` from the same five register
 
 The 11 references pointed to three distinct files. Full SQL rows with a byte-match flag took 5,277 tokens. Grouping by claim and counting references and matching hashes took 151 tokens and about 4 ms. That is a good choice for a narrow count. A single `lookup --claim ID1 --claim ID2 … --registered` returned 1,868 tokens. It checked the same 11 primary references, one composite set, the current store and local search context. One composite locator was only partially resolved despite matching file bytes. Compare `byte_matches` with `hash_matches` and inspect `local-first --claim ID --registered --json` for each `reference_state`. No kinship or independent corroboration was inferred.
 
+### A claim on a migrated project
+
+We compared `investigate --registered` with a single claim object and `local-first --claim ID --registered --limit 10 --json` on the same revision. Both returned the same two subjects, one supporting ID, no opposing IDs and all seven unconfirmed search IDs. With the default limit of five for the second command, two IDs would have required another page. The short response omits details and flags withheld text and locators. It used 699 response tokens versus 1,008. On one read-only Intel Mac run, times were 13.70 s and 10.81 s respectively, with other local work running. These observations compare two Kit commands, exclude agent reasoning and are insufficient to predict total cost. No search plan was supplied, so repeat detection remained unchecked.
+
+### Blind follow-up on one claim
+
+Independent agents using skill 1.80.0 received the same question about subjects, evidence, searches and whether to repeat the last search. No Kit command was suggested in the prompt. The baseline used the original registers on a private copy. The Kit agents used a migrated copy with registered file access. The baseline took 145.6 s. A first Kit run hit a read-only SQLite counter problem and completed through another command in 342.0 s. A second agent used the existing workflow in 342.1 s. With revised project instructions, a fresh agent chose `investigate`, verified the file, checked a proposed search and finished in 472.0 s. All answers agreed on IDs, the timestamp tie and lack of confirmed page coverage. The wall times include different setup and verification work, with other local activity. Full agent token counts were unavailable. This trial demonstrates discovery and repeat warnings, not an end-to-end speedup.
+
+### Register isolation
+
+On a fresh copy Kit transferred seven complete cases and five templates into separate stores and kept eight incomplete and four nonstandard groups as inert data. All 92 CSV files matched the source SHA-256 values after independent verification. A separate recovery pass on a selected historical case checked 27,445 files and staged 46 distinct files for review. Some matched existing files. Protected paths, links, unsafe names, size limits and ambiguous references restrict coverage. No register edits or new kinship decisions followed from these matches.
+
 ### First visit and recovery
 
-A separate agent first saw the project folder, skill and locally supplied software without a development history. It matched 1,874 transferred files byte for byte. The original, migrated and restored standard exports matched across all five registers. Material backups have a separate scope.
+In an earlier trial, a separate agent first saw the project folder, skill and locally supplied software without a development history. It matched 1,874 transferred files byte for byte. The original, migrated and restored standard exports matched across all five registers. Material backups have a separate scope.
 
 On the complete working copy, a single recovery comparison used `project relink --recover --limit 100 --json` and the same reviewed selections of local materials, backups and print images with `--brief`. Compare decisions by register line, warning categories, scan review counts, incomplete work and the continuation offset. The summary skips underlying documents and candidate details. Open them before making a decision. A session can request individual rows or archive coordinates and refresh after a local change. Cached computations never remove the requirement to check inputs.
 
