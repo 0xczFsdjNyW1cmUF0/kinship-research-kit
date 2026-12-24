@@ -2,6 +2,8 @@
 
 [Русский](README.ru.md) · [Connect an agent](AGENT-SETUP.md) · [Guide](GUIDE.en.md)
 
+**[Use Kit without a skill or an AI agent](MANUAL.md)** · From your first note to a tested restore.
+
 **Find the record you already have before your agent spends another hour looking for it.**
 
 Use Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research). The skill guides the investigation and already provides CSV registers, SQLite views and evidence checks. Kit connects them to your local files, GEDCOM citations and search history. Your agent can bring back the relevant page, flag a doubtful reading and leave previously reviewed pages out of the next assignment.

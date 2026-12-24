@@ -34,7 +34,7 @@ class Release(unittest.TestCase):
     def test_readme_local_links(self):
         import re
         root = Path(__file__).resolve().parents[1]
-        for name in ("README.md", "README.ru.md", "GUIDE.md", "GUIDE.en.md"):
+        for name in ("README.md", "README.ru.md", "MANUAL.md", "MANUAL.ru.md", "GUIDE.md", "GUIDE.en.md"):
             doc = (root/name).read_text(encoding="utf-8")
             links = re.findall(r"\]\(([^)]+)\)", doc)
             for url in links:

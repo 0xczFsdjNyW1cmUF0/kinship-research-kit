@@ -2,6 +2,8 @@
 
 [Overview and results](README.md) · [Agent setup](AGENT-SETUP.md) · [Русский](GUIDE.md)
 
+**[Use Kit without a skill or an AI agent](MANUAL.md)** · From your first note to a tested restore.
+
 ## Agent quick reference
 
 **GEDCOM families.** `catalog find` takes an individual XREF. For family IDs use `investigate` once with a JSON list of `tree`, `tree_sha256`, `family` objects. It returns events, direct citations and shared people. No catalog is required.
