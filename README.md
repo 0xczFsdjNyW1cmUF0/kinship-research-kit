@@ -75,7 +75,7 @@ The skill returned more context, including other events and 41 unassigned log en
 
 **When the IDs are known in advance**, four groups of 25 took 5.75 s and 13,527 tokens. Sending each ID separately took 41.62 s and 30,314 tokens. Both used location-only replies in one session and returned all 947 matches.
 
-**Review 37 incomplete file links.** With a verified cache, the full report used 60,737 tokens. The short summary used 755 and retained every decision, warning category and the count of eight human reviews. Open the relevant details before acting. [Method, limits and SQL comparison](examples/research-benchmark.md).
+**Review the 31 remaining links.** After six repairs, the full Kit response used 15,822 tokens and the summary used 583. All row decisions matched. Seven items still required human reading. Check the details before writing. These counts cover Kit responses only. [Method, limits and SQL comparison](examples/research-benchmark.md).
 
 <details>
 <summary>Reproduce the file search comparison on 1,000 to 50,000 documents</summary>

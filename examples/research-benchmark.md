@@ -136,7 +136,9 @@ In an earlier trial, a separate agent first saw the project folder, skill and lo
 
 On the complete working copy, a single recovery comparison used `project relink --recover --limit 100 --json` and the same reviewed selections of local materials, backups and print images with `--brief`. Compare decisions by register line, warning categories, scan review counts, incomplete work and the continuation offset. The summary skips underlying documents and candidate details. Open them before making a decision. A session can request individual rows or archive coordinates and refresh after a local change. Cached computations never remove the requirement to check inputs.
 
-In one paired run on the same revision, a first `--save-cache` pass took 89.81 s. Rechecking the same inputs with `--reuse-cache` took 65.39 s. The full and brief cached responses cost 60,737 and 755 tokens. All 37 register decisions agreed. A different cache digest was rejected. Other local tests ran concurrently. These are individual observations, not a latency guarantee.
+Before the six repairs, in one paired run on the same revision, a first `--save-cache` pass took 89.81 s. Rechecking the same inputs with `--reuse-cache` took 65.39 s. The full and brief cached responses cost 60,737 and 755 tokens. All 37 register decisions agreed. A different cache digest was rejected. Other local tests ran concurrently. These are individual observations, not a latency guarantee.
+
+After six agent-reviewed repairs, we compared two calls to `project relink --registered --recover --limit 100 --json` on one unchanged revision with the same eight authorized directories selected through `--evidence-dir` and `--evidence-group`. The second call added `--brief`. We counted complete UTF-8 stdout with `o200k_base` including the trailing newline. The full response used 15,822 tokens and the summary used 583. The decision for each of the 31 register lines agreed, including seven human readings. These response sizes exclude agent prompts, reasoning and follow-up work.
 
 ### Offline handoff on the release candidate
 
