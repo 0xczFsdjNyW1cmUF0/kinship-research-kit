@@ -1,6 +1,8 @@
 """Migrate register sets without merging cases, guessing missing data or copying scripts."""
 from collections import Counter
 from contextlib import closing, redirect_stdout
+import csv
+from datetime import datetime
 import io
 import json
 import os
@@ -34,6 +36,194 @@ def read_group(r, directory, names):
         remaining -= len(raw)
         files[name] = raw
     return files
+
+
+LOG = "search-log.csv"
+DATED = ("search_id","date","query","result_status","artifact_ids","notes")
+RESULTS = ("query","returned_count","urls","assessment")
+DOWNLOAD = ("timestamp","lang","url","file")
+ACTION = ("timestamp","action_id","action","operator","lang","url","query","method")
+ARCHIVED = re.compile(r"(?:^|[_. -])(?:backups?|before)(?:$|[_. -])",re.I)
+
+
+def dated_value(value):
+    """Recognize ISO dates and partial calendar dates without filling missing fields."""
+    if not re.fullmatch(r"[0-9]{4}(?:-[0-9]{2}(?:-[0-9]{2}(?:[T ][0-9:.+Z-]+)?)?)?",value):
+        return False
+    try:
+        datetime.fromisoformat(value + {4:"-01-01",7:"-01"}.get(len(value),""))
+    except ValueError:
+        return False
+    return True
+
+
+def convert_search(r, raw):
+    """Project recognized records only. Never infer people, outcomes or search coverage."""
+    try:
+        source = raw.decode("utf-8-sig")
+        stream = io.StringIO(source,newline="")
+    except UnicodeError:
+        return None
+    canonical = tuple(r.boundary["FIELDS"]["log"].split())
+    layouts = {DATED:"dated", RESULTS:"results", DOWNLOAD:"download", ACTION:"action", canonical:"standard"}
+    columns = list(dict.fromkeys((*canonical,*DATED,*RESULTS,*DOWNLOAD,*ACTION,"legacy_format","legacy_line")))
+    output = io.StringIO(newline="")
+    writer = csv.DictWriter(output,fieldnames=columns)
+    writer.writeheader()
+    reader = csv.reader(stream,strict=True)
+    layout = None
+    counts, unparsed = Counter(), []
+    remaining = MAX_GROUP
+    while True:
+        start = stream.tell()
+        try:
+            row = next(reader)
+            text = source[start:stream.tell()]
+            r.boundary["check_quotes"](text)
+        except StopIteration:
+            break
+        except (csv.Error, ValueError):
+            text = source[start:stream.tell()]
+            row = None
+        if row == []:
+            continue
+        if row and tuple(row) in layouts:
+            layout = tuple(row)
+            continue
+        fields = layout
+        # Headerless actions and downloads are activity, not evidence of a search result.
+        activity = None
+        if row and len(row) in (4,8) and dated_value(row[0]) and re.fullmatch(r"\d{4}-\d\d-\d\d(?:[T ][0-9:.+Z-]+)?",row[0]):
+            offset = 1 if len(row)==4 else 4
+            if (re.fullmatch(r"[a-zA-Z]{2,3}(?:[-_][a-zA-Z]+)*",row[offset])
+                    and re.fullmatch(r"https?://[^\s]+",row[offset+1],re.I)):
+                if len(row)==4:
+                    activity = DOWNLOAD
+                elif all(x.strip() for x in row[1:4]) and re.fullmatch("[A-Z]+",row[7]):
+                    activity = ACTION
+        if activity:
+            fields = activity
+            layout = None
+        if (not row or not fields or len(row)!=len(fields) or "\0" in text
+                or fields==DATED and not dated_value(row[1])
+                or fields==canonical and not (dated_value(row[1]) or re.fullmatch("[0-9]+",row[1]))
+                or fields==RESULTS and not re.fullmatch("[0-9]+",row[1])
+                or fields in (DOWNLOAD,ACTION) and not activity):
+            # After a schema break, require a new known header or a self-describing activity.
+            layout = None
+            unknown = encode(dict(line=reader.line_num,raw=text))+b"\n"
+            remaining -= len(unknown)
+            require(remaining>=0,"legacy review file too large")
+            unparsed.append(unknown)
+            continue
+        item = dict(zip(fields,row))
+        if fields==DATED:
+            item["timestamp"] = item["date"]
+        if fields in (DATED,RESULTS):
+            item["research_goal"] = item["query"]
+        item.setdefault("search_id","legacy-%d" % reader.line_num)
+        writer.writerow(dict(item,legacy_format=layouts[fields],legacy_line=reader.line_num))
+        require(output.tell()<=MAX_GROUP,"converted log too large")
+        counts[layouts[fields]] += 1
+    if not counts and layout is None and not unparsed:
+        return None
+    converted = output.getvalue().encode()
+    require(len(converted)<=MAX_GROUP,"converted log too large")
+    report = dict(converted=sum(counts.values()),formats=dict(counts),unparsed=len(unparsed),
+                  coverage_complete=False,importable=False)
+    return report,converted,b"".join(unparsed)
+
+
+def baseline_for(group, entries):
+    """Stop at the nearest case boundary, including missing or ambiguous layouts."""
+    path = Path(group["directory"])
+    for ancestor in path.parents:
+        candidates = [e for e in entries if Path(e["directory"]) in (ancestor,ancestor/"registers")
+                      and e is not group]
+        if ancestor.name.casefold()=="coordination" and path==ancestor/"before":
+            candidates += [e for e in entries if Path(e["directory"]) in
+                           (ancestor/"stage",ancestor/"stage/registers")]
+        if candidates:
+            return candidates[0] if len(candidates)==1 and candidates[0]["mode"]=="case" else None
+        child = path.relative_to(ancestor).parts[0]
+        if ARCHIVED.search(child) or child.casefold()=="coordination":
+            if not ARCHIVED.search(ancestor.name) and ancestor.name.casefold()!="coordination":
+                return None
+    return None
+
+
+def checked_files(r, group):
+    files = read_group(r, group["directory"], group["files"])
+    require({k:r.sha(v) for k,v in files.items()}==group["files"])
+    return files
+
+
+def historical_rows(r, files, group, baseline):
+    previous = checked_files(r,baseline) if baseline else {}
+    unique = {}
+    seen = shared = 0
+    remaining = MAX_GROUP
+    for name,raw in files.items():
+        if name in group["invalid"]:
+            continue
+        kind = r.case_format["TABLES"][name]
+        records = r.boundary["register_records"]
+        current = {r.sha(encode(row)) for _,row in records(kind,previous[name])} if name in previous else set()
+        for line,row in records(kind,raw):
+            seen += 1
+            if not baseline:
+                continue
+            digest = r.sha(encode(row))
+            if digest in current:
+                shared += 1
+                continue
+            if (name,digest) not in unique:
+                item = dict(file=name,lines=[],row=row)
+                remaining -= len(encode(item))+1
+                unique[name,digest] = item
+            remaining -= len(str(line))+1
+            require(remaining>=0,"historical review file too large")
+            unique[name,digest]["lines"].append(line)
+    unreadable = [name for name in group["invalid"] if files[name].removeprefix(b"\xef\xbb\xbf").strip()]
+    classification = ("partial" if unreadable else "empty" if not seen else
+                      "uncompared" if not baseline else "unique" if unique else "predecessor")
+    report = dict(classification=classification,baseline=baseline["directory"] if baseline else None,
+                  rows=seen,matched=shared if baseline else None,unique=len(unique) if baseline else None,
+                  coverage_complete=False)
+    return report,b"".join(encode(item)+b"\n" for item in unique.values())
+
+
+def derive(r, group, entries, files):
+    details,outputs = {},{}
+    if LOG in group["invalid"]:
+        result = convert_search(r,files[LOG])
+        if result:
+            conversion,converted,unparsed = result
+            details["search_conversion"] = conversion
+            if unparsed:
+                outputs["search-log.unparsed.jsonl"] = unparsed
+            candidate = {**files,LOG:converted}
+            try:
+                if "action" in conversion["formats"] or not conversion["converted"] and unparsed:
+                    raise ValueError("activity history or unparsed rows only")
+                conversion["rows"] = r.case_format["audit"](candidate,r.boundary)
+            except ValueError:
+                if conversion["converted"] or not unparsed:
+                    outputs["search-log.converted.csv"] = converted
+            else:
+                conversion["importable"] = True
+                outputs.update({"converted/"+name:data for name,data in candidate.items()})
+    if group["missing"] and any(ARCHIVED.search(p) for p in Path(group["directory"]).parts):
+        baseline = baseline_for(group,entries)
+        if "historical" in group and group["historical"]["baseline"] is None:
+            # Excluded folders are boundaries during discovery, never inputs during staging.
+            baseline = None
+        details["historical"],unique = historical_rows(r,files,group,baseline)
+        if unique:
+            outputs["historical-unique.jsonl"] = unique
+    if outputs:
+        details["derived"] = {name:r.sha(data) for name,data in outputs.items()}
+    return details,outputs
 
 
 def historical(r, app, scan, entries, directory):
@@ -215,6 +405,13 @@ def inspect(r, app, target, recheck, include, recover_from=None):
                             missing=missing, invalid=invalid, rows=counts, references_valid=valid,
                             files={name:r.sha(raw) for name,raw in files.items()}))
         del files
+    boundaries = entries + [dict(directory=key,mode="excluded") for key in scan["held_groups"]]
+    for group in entries:
+        if not group["references_valid"]:
+            details,outputs = derive(r,group,boundaries,checked_files(r,group))
+            group.update(details)
+            total += sum(map(len,outputs.values()))
+            del outputs
     recheck()
     result = dict(schema=1, source=source, source_revision=revision, bytes=total, groups=entries,
                   skill_sha256=r.sha(encode(skill)), policy_sha256=instructions["review_sha256"],
@@ -245,8 +442,7 @@ def write_groups(r, app, parent, plan):
             app.write_new(folder/name,raw)
     for group in plan["groups"]:
         folder = parent / group["destination"]
-        files = read_group(r, group["directory"], group["files"])
-        require({name:r.sha(raw) for name,raw in files.items()}==group["files"])
+        files = checked_files(r,group)
         require(shutil.disk_usage(parent).free >= RESERVE + sum(map(len, files.values())), "disk reserve")
         if group["references_valid"]:
             target = app.load("research", folder)
@@ -260,6 +456,15 @@ def write_groups(r, app, parent, plan):
             app.check_folder(folder)
             for name, raw in files.items():
                 app.write_new(folder / (name + ".data"), raw)
+            if group.get("derived"):
+                details,outputs = derive(r,group,plan["groups"],files)
+                require(details["derived"]==group["derived"])
+                if group.get("search_conversion",{}).get("importable"):
+                    (folder/"converted").mkdir(mode=0o700)
+                    app.check_folder(folder/"converted")
+                for name,raw in outputs.items():
+                    app.write_new(folder/name,raw)
+                del outputs
         del files
 
 
@@ -322,7 +527,14 @@ def seal(r, app, parent, plan, *, published):
         if group["references_valid"]:
             info.update(workspace_seal(target,app,group))
         else:
-            require(set(os.listdir(folder)) == {k+".data" for k in group["files"]})
+            derived = group.get("derived",{})
+            names_in_group = {k+".data" for k in group["files"]} | {k.split("/")[0] for k in derived}
+            require(set(os.listdir(folder))==names_in_group)
+            if "converted" in names_in_group:
+                app.check_folder(folder/"converted")
+                require(set(os.listdir(folder/"converted"))==set(group["files"]))
+            for name,digest in derived.items():
+                require(r.sha(target.read(name,exact=True,limit=MAX_GROUP))==digest)
             for name, digest in group["files"].items():
                 require(r.sha(target.read(name+".data", exact=True, limit=MAX_GROUP)) == digest)
         require(identity(folder)==before)

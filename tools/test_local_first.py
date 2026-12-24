@@ -49,6 +49,17 @@ class LocalFirst(unittest.TestCase):
         self.assertNotIn("claims",ask(1,claims=["C1"],claim="C1"))
         self.cli("investigate",data='{"claims":["C1"]}',rc=1)
 
+    def test_suffix_ids(self):
+        import investigate
+        r = dict(claims=[dict(id="C1",subjects=["P2"],support=["A-0123b"],against=[],status="open")],
+                 log=dict(by_person={"P2":["L10-A"]},last_by_row="L10-A"))
+        investigate.restrict_ids(r)
+        self.assertTrue(r["ids_only"])
+        for bad in ["L10-Private","P2@note","P2\n","A-0123bb","A-2/1"]:
+            r["log"]["last_by_row"] = bad
+            with self.assertRaises(ValueError):
+                investigate.restrict_ids(r)
+
     def test_connected_id_projection(self):
         src = self.home/"source"
         path = src/"claims-register.csv"

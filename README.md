@@ -42,11 +42,11 @@ Two ways to save time and context on 100 known IDs, with the same 947 matches.
 
 **Old exports and notes.** On first use, Kit skips software and models, screens logs and JSON for research leads and checks backup contents for duplicates. It can repair unambiguous child–family backlinks in a separate copy. Earlier exports stay in history. Kit keeps them out of the selected tree and does not ask you to reconsider old hypotheses.
 
-**A first visit to a real archive.** Kit selected 1,441 files from a copy of a 46,540-file project. All 1,441 matched the originals byte for byte. Of 89 source entries, 45 matched single files and seven matched sets. Ten files were missing, ten locators needed review and 17 entries were external references. A file match alone cannot establish kinship.
+**Recovery on a real project copy.** Of 89 entries, 52 already had verified files. An agent checked the contents and provenance of six more and linked them with `project repair`. Kit verified 58 links and left 31 open, including two flagged hash conflicts. A file match alone cannot establish kinship.
 
 **Ready for local work?** After migration, check `transfer_verified` and `local_work_ready`. You can work on the verified subset while `optional_review` lists outstanding items. Keep both folders and the original receipt until review is complete. A successful import refreshes an existing index. If that step fails after the write, keep the reported revision and check the index before continuing.
 
-**Several cases in one folder.** A separate run isolated 22 discovered groups and two explicitly included groups. All 92 CSV files matched the originals. Seven complete cases and five templates received their own stores. Eight incomplete and four nonstandard groups stayed available as exact copies for review. A historical recovery pass staged 46 distinct files separately. No live links changed.
+**Recover legacy registers.** On a project copy, Kit separated 24 groups and preserved all 92 CSV files byte for byte. It compared eight incomplete snapshots with their local cases and extracted 84 entries from four legacy logs, setting aside seven lines for review. One converted case passed import, audit and export. The other three groups contained only a log.
 
 ## Results on real data
 
@@ -84,13 +84,13 @@ On an Intel Mac, we measured two known terms in one pass and five successive que
 
 | Files | Full files | Lines | Kit | Scan | Kit batch | 5 scans | Kit session |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 278 | 501 | 1269 | 539 |
-| 10000 | 5071 | 717 | 889 | 778 | 1189 | 4017 | 1412 |
-| 50000 | 5071 | 717 | 889 | 3278 | 4198 | 16295 | 4956 |
+| 1000 | 4951 | 711 | 877 | 296 | 548 | 1428 | 593 |
+| 10000 | 5071 | 717 | 889 | 851 | 1308 | 4196 | 1620 |
+| 50000 | 5071 | 717 | 889 | 5865 | 4922 | 16706 | 5212 |
 
-<!-- KRK benchmark 0.1.0-rc.2 -->
+<!-- KRK benchmark 0.1.0-rc.3 -->
 
-The Kit session was faster on all three sizes. A single scan was faster than one batch at all three sizes. A line filter gives the smallest response. Kit adds revision and file checks. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
+The Kit session was faster on all three sizes. A single scan won at 1,000 and 10,000 files. Kit won at 50,000 in this run. Other local checks ran concurrently, so retest on your machine. A line filter gives the smallest response. Kit adds revision and file checks. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
 
 </details>
 
@@ -130,4 +130,4 @@ Run `store status --live`. Review differences privately with the writer using th
 
 </details>
 
-**Local RC.2 candidate** · Reviewed skill versions 1.80.0 and 1.81.0 · Standalone local search · Windows experimental · [Security](SECURITY.md) · [MIT](LICENSE)
+**Local RC.3 candidate** · Reviewed skill versions 1.80.0 and 1.81.0 · Standalone local search · Windows experimental · [Security](SECURITY.md) · [MIT](LICENSE)

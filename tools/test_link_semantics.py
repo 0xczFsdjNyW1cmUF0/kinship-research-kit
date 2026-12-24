@@ -119,3 +119,27 @@ class LinkSemantics(unittest.TestCase):
         result = analyze(source,peer)
         self.assertTrue(result["B"]["incomplete"])
         self.assertFalse(result["A"]["matches"])
+
+class RecoverySignals(unittest.TestCase):
+    def test_scoped_locator(self):
+        row = dict(source_url_or_path="folder (long-one…png; long-two...jpg)",
+                   reliability_notes="stored at folder/file-123.pdf", access_notes="ID 12345678")
+        evidence = link_origins.locator_signals(row)
+        for name,why in [("long-one-1.png","abbreviation"),("long-two-full.jpg","abbreviation"),
+                         ("file-123.pdf","filename"),("scan-12345678.jpg","record_number")]:
+            self.assertIn(why,link_origins.file_reasons(name,evidence))
+        for name in ("long-one.jpg","scan-123456789.jpg","unknown.pdf"):
+            self.assertFalse(link_origins.file_reasons(name,evidence))
+
+    def test_search_log_renamed(self):
+        signals=link_origins.locator_signals(dict(source_url_or_path="/tmp/example-sweep.jsonl (441 records)"))
+        self.assertIn("log_name",link_origins.file_reasons("example-old-sweep-log.jsonl",signals))
+        self.assertFalse(link_origins.file_reasons("another-sweep-log.jsonl",signals))
+
+    def test_exact_filename_and_dates(self):
+        evidence = link_origins.locator_signals(dict(artifact_id="A2",summary="old-note.md.bak 20261021"))
+        for name in ("note.md","old-note.md","scan-20261021.jpg"):
+            self.assertFalse(link_origins.file_reasons(name,evidence))
+        self.assertNotIn("A2",evidence[0].upper())
+        self.assertEqual(link_origins.urls('["https://example.test/a/2", "https://example.test/a/22"]'),
+                         {"https://example.test/a/2","https://example.test/a/22"})

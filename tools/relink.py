@@ -304,7 +304,7 @@ def reference_kind(row):
     return "description" if value else "empty"
 
 
-def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,registered=False,tree=None,document_offset=None,compare=None,candidate_limit=3,recover=False,origins=(),prints=(),archives=(),visuals=(),session=None,cache=None,scan_offset=None,focus=None,window=0):
+def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,registered=False,tree=None,document_offset=None,compare=None,candidate_limit=3,recover=False,origins=(),prints=(),archives=(),visuals=(),session=None,cache=None,scan_offset=None,focus=None,window=0,evidence_dirs=()):
     _,existing,_ = app.load("register_sync",r.ROOT).discover(r,app)
     if not existing:
         raise ValueError("active workspace required")
@@ -510,6 +510,7 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
             if registered:
                 result.update(byte_coverage=dict(coverage),without_complete_pins_by_reference=dict(unresolved_kinds),
                               file_review=dict(Counter(file_review.values())))
+            semantics = {}
             if registered and rows:
                 semantics = app.load("link_origins",r.ROOT).semantics(
                     [row for _,row in records],{entry["artifact_id"] for entry in rows},
@@ -552,6 +553,15 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                             entry["restore_preview"].append("--unassigned")
                         if entry["shared_source_review"] and not entry["scan_review"] and not entry["digest_conflict"]:
                             entry["decision"] = "review_shared_source_digest"
+                    origins_api = app.load("link_origins",r.ROOT)
+                    chosen = origins_api.evidence_files(r,app,evidence_dirs,retired)
+                    app.load("link_archive",r.ROOT).enrich_versions(
+                        r,app,db,recovery["items"],{row["artifact_id"].strip():row for _,row in records})
+                    missing = {i["artifact_id"] for i in recovery["items"]}-semantics.keys()
+                    if missing:
+                        semantics.update(origins_api.semantics([row for _,row in records],missing,
+                            media=media,bio=app.load("biography",r.ROOT)))
+                    origins_api.associate(recovery,records,hashes,selected,{**dict(origins),**chosen},r,app,semantics)
                     recovery["page_counts"] = dict(Counter(e["decision"] for e in recovery["items"]))
                     if prints:
                         result.update(read_only=False,ocr_cache_only=True)
@@ -577,6 +587,8 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                 result["next_action"] = "review_local_candidates"
                 with redirect_stdout(io.StringIO()):
                     r.verify_snapshot(db,True)
+                if recover and chosen!=origins_api.evidence_files(r,app,evidence_dirs,retired):
+                    raise ValueError("selected evidence changed during review")
                 latest,final_pins = inventory()
                 latest_names = set()
                 app.load("local_first",r.ROOT).include_captures(r,app,latest,receipts=latest_names)
@@ -616,6 +628,9 @@ def main(args,r,app,recheck):
     parser.add_argument("--session",action="store_true",help="review a verified recovery page over JSONL")
     parser.add_argument("--reuse-origins",nargs=2,metavar=("REPORT","SHA256"))
     parser.add_argument("--print-image",action="append",default=[],nargs=2,metavar=("PATH","SHA256"))
+    parser.add_argument("--evidence-group",nargs=2,metavar=("GROUP","DIR"),action="append",default=[],
+                        help="include direct documents of one explicitly authorized separate case")
+    parser.add_argument("--evidence-dir",action="append",default=[],help="review direct files in an explicitly authorized folder")
     parser.add_argument("--origin",action="append",default=[],nargs=2,metavar=("PATH","SHA256"))
     parser.add_argument("--archive",action="append",default=[],nargs=2,metavar=("ZIP_OR_SNAPSHOT","SHA256"))
     parser.add_argument("--visual",action="append",default=[],nargs=4,metavar=("FIRST","SHA256","SECOND","SHA256"))
@@ -629,6 +644,9 @@ def main(args,r,app,recheck):
     parser.add_argument("--limit",type=int,default=20)
     parser.add_argument("--offset",type=int,default=0)
     a = parser.parse_args(args)
+    dirs = [(None,k) for k in a.evidence_dir]+[tuple(x) for x in a.evidence_group]
+    if dirs and (not a.recover or a.session or len(dirs)!=len({k for _,k in dirs})):
+        parser.error("select unique evidence directories for standalone recovery")
     if a.visual_scan and (not a.recover or a.visual):
         parser.error("use --visual-scan with --recover and without --visual")
     if a.visual_window is not None and (not a.visual_scan or a.visual_window<0):
@@ -693,7 +711,7 @@ def main(args,r,app,recheck):
     def examine():
         return inspect(r,app,a.offset,0 if a.brief and not a.recover else a.limit,a.investigate,
                        a.artifact,a.candidate_offset,a.registered,a.tree,a.document_offset,a.compare,
-                       a.candidate_limit or 3,a.recover,a.origin,a.print_image,a.archive,a.visual,session,cache,(a.visual_offset or 0) if a.visual_scan else None,a.visual_focus,a.visual_window or 0)
+                       a.candidate_limit or 3,a.recover,a.origin,a.print_image,a.archive,a.visual,session,cache,(a.visual_offset or 0) if a.visual_scan else None,a.visual_focus,a.visual_window or 0,dirs)
     if session:
         return session.run(examine,workspace)
     result = examine()

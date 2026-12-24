@@ -1,5 +1,5 @@
 """Explicit, read-only discovery in closed Kit snapshots and local ZIPs."""
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import closing, contextmanager
 import hashlib
 import io
@@ -22,6 +22,7 @@ SNAPSHOT_LIMIT = 384 * MIB
 TEXT = {".md", ".markdown", ".txt"}
 MEDIA = {".pdf", ".jpg", ".jpeg", ".tif", ".tiff", ".png"}
 HASH = re.compile("[0-9a-f]{64}")
+NAME_START = re.compile(r"(?<![\w.\u0300-\u036f-])")
 
 
 def require(ok, message="invalid or incomplete recovery source"):
@@ -204,6 +205,92 @@ def rescue(r, app, selection, digest):
             candidate = item, raw, extension
     require(candidate is not None, "no matching eligible bytes in archive")
     return candidate
+
+
+def mentioned_names(r, row, names, lengths):
+    """Look up literal basenames in arbitrary CSV prose without opening paths."""
+    for value in row.values():
+        if not value or "." not in value:
+            continue
+        text = r.canonical(value)
+        for end in re.finditer(r"\.(?:md|markdown|txt)(?![\w-]|\.\w)", text):
+            # Include spaces inside names, but never a suffix of old-note.md.
+            for length in lengths:
+                start = end.end()-length
+                if start<0:
+                    continue
+                name = text[start:end.end()]
+                if name in names:
+                    if NAME_START.match(text,start):
+                        yield name
+                    break  # prefer "Report 1.md" over the suffix "1.md"
+
+
+def enrich_versions(r, app, db, items, rows):
+    """Use only the transaction already checked by verify_snapshot, including its ZIP manifest."""
+    if not items:
+        return
+    eligible = allowed_member(r, app)
+    paths = {key:r.canonical(Path(key).name) for key, in db.execute(
+        "select v.path from current c join versions v using(id) where v.kind='markdown'")
+        if eligible(key)}
+    names = set(paths.values())
+    lengths = sorted(set(map(len,names)),reverse=True)
+    page = {item["artifact_id"]:item for item in items}
+    by_name, by_digest = defaultdict(set), defaultdict(set)
+    mentioned = set()
+    pins = {}
+    for aid,item in page.items():
+        item.update(version_matches=[],foreign_digest_conflict=False)
+        digest = rows[aid].get("sha256","").strip().lower()
+        if HASH.fullmatch(digest):
+            pins[aid] = digest
+            by_digest[digest].add(aid)
+    for aid,row in rows.items():
+        if not names:
+            break
+        for name in mentioned_names(r,row,names,lengths):
+            mentioned.add(name)
+            if aid in page:
+                by_name[name].add(aid)
+
+    named, aligned, foreign = set(), set(), set()
+    for vid,key,digest,current,baseline in db.execute("""
+            select v.id,v.path,v.digest,c.id,b.id from versions v
+            left join current c using(id) left join baseline b using(id)
+            where v.kind='markdown' and length(v.body)>0 order by v.id desc"""):
+        name = paths.get(key)
+        if not name:
+            continue
+        owners = by_name.get(name,set())
+        for aid in owners | by_digest.get(digest,set()):
+            item = page[aid]
+            exact = pins[aid]==digest if aid in pins else None
+            elsewhere = aid not in owners and name in mentioned
+            if aid in owners:
+                named.add(aid)
+                if exact:
+                    aligned.add(aid)
+            elif elsewhere:
+                foreign.add(aid)
+            match = dict(path=key,sha256=digest,basis="digest" if exact else "name",
+                         hash_matches=exact,named_by_other_artifact=elsewhere)
+            hits = item["version_matches"]
+            hits.append(dict(match,origin="current" if current else "history",version=vid))
+            if baseline:
+                hits.append(dict(match,origin="markdown-initial.zip"))
+            hits.sort(key=lambda hit: (hit["basis"]!="digest",hit["origin"]!="current"))
+            if len(hits)>16:
+                del hits[16:]
+                item["incomplete"] = True
+    for aid in (foreign | (named & pins.keys()))-aligned:
+        item = page[aid]
+        item.update(foreign_digest_conflict=aid in foreign,digest_conflict=True,state="conflict",
+                    decision="human_scan_review" if item.get("scan_review") else "digest_conflict")
+        for field in ("restore_preview","stored_rescue_argv"):
+            command = item.get(field)
+            if command and "--unassigned" not in command:
+                command.append("--unassigned")
 
 
 def evidence(r, app, page, records, sources, origins, cache):

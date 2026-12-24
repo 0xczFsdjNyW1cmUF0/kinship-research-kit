@@ -114,7 +114,7 @@ def question(item,plan,check,scans,r,offset,limit):
 def restrict_ids(report):
     """For private local triage. No source excerpts, free-form status or arbitrary IDs."""
     def check(value):
-        require(isinstance(value,str) and re.fullmatch(r"[A-Z]{1,4}-?[0-9]{1,12}",value))
+        require(isinstance(value,str) and re.fullmatch(r"[A-Z]{1,4}-?[0-9]{1,12}(?:-?[A-Za-z])?",value))
     statuses = {"hypothesis","contradicted","rejected","confirmed","supported","disputed",
                 "unverified","verified","probable","possible","single-source","unknown","open","unresolved"}
     for claim in report["claims"]:

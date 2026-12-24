@@ -416,3 +416,226 @@ def semantics(rows, targets=None, *, media, bio):
                            incomplete=partial or len(matches)>MAX_LINKS,human_review_required=True,
                            original_verified=False,independence_verified=False)
     return result
+
+
+def locator_signals(row):
+    """Match only against names already in a checked inventory. Never open prose paths."""
+    import unicodedata
+    fields = ("source_url_or_path","local_path","reliability_notes","access_notes","source_title",
+              "summary","archival_reference","notes")
+    text = unicodedata.normalize("NFC","\n".join(row.get(k,"") for k in fields)).casefold()
+    abbreviations = re.findall(r"([\w-]{5,128})(?:…|\.\.\.)(?:\.)?(png|jpg|jpeg|pdf)\b",text)
+    logs = re.findall(r"([\w-]{3,100})[-_]sweep\.jsonl\b",text)
+    numbers = set(re.findall(r"(?<!\d)\d{7,18}(?!\d)",text))
+    numbers = {n for n in numbers if not re.fullmatch(r"(?:19|20)\d\d(?:0[1-9]|1[012])(?:0[1-9]|[12]\d|3[01])",n)}
+    return text,abbreviations,logs,numbers
+
+
+def file_reasons(name,signals):
+    import unicodedata
+    text,short,logs,numbers = signals
+    name = unicodedata.normalize("NFC",name).casefold()
+    reasons = []
+    if len(name)>=6 and name in text and re.search(r"(?<![\w.-])"+re.escape(name)+r"(?![\w-]|\.\w)",text):
+        reasons.append("filename")
+    if any(name.startswith(prefix) and name.endswith("."+ext) for prefix,ext in short):
+        reasons.append("abbreviation")
+    if name.endswith(".jsonl") and "sweep" in name and any(name.startswith(s+"-") for s in logs):
+        reasons.append("log_name")
+    if numbers.intersection(re.findall(r"\d+",name)):
+        reasons.append("record_number")
+    return reasons
+
+
+def evidence_files(r,app,folders,retired):
+    """Explicit, non-recursive selection. No nested case discovery via a locator."""
+    if not folders:
+        return {}
+    intake = app.load("intake",r.ROOT)
+    scan = intake._scan(r)
+    allowed = intake.document_filter(r,app,app.load("local_index",r.ROOT),app.load("onboard_move",r.ROOT))
+    scope = intake.scope(r,app,scan=scan)
+    groups = app.load("register_sync",r.ROOT).groups_from_scan(r,scan)
+    move = app.load("onboard_move",r.ROOT)
+    roots = {k:move.root_of(k) for k in groups if k!="registers"}
+    keys = set()
+    for group,folder in folders:
+        path = Path(folder)
+        if (not path.parts or path.is_absolute() or path.as_posix()!=folder or
+                any(p.startswith(".") for p in path.parts) or "\\" in folder or ":" in folder):
+            raise ValueError("use an exact relative evidence directory")
+        r.events["text"](folder,r.UNSAFE_CARD)
+        owners = [k for k,v in roots.items() if path.is_relative_to(v)]
+        if group:
+            if owners!=[group]:
+                raise ValueError("select the unique owning group for external evidence")
+            inventory = scan["files"]
+        else:
+            inventory = scope["documents"]
+        chosen = {k for k in inventory if Path(k).parent==path and k not in retired
+                  and Path(k).suffix.casefold() in {".jpg",".jpeg",".png",".tif",".tiff",".pdf",".txt",
+                      ".md",".html",".jsonl",".json",".log",".djvu"} and allowed(k)}
+        if not chosen:
+            raise ValueError("no eligible evidence in selected directory")
+        for key in chosen:
+            r.events["text"](key,r.UNSAFE_CARD)
+        keys.update(chosen)
+    return r.verified_digests(keys)
+
+
+def urls(text):
+    return {u.rstrip(".,)") for u in re.findall(r"""https?://[^\s;'"<>\\\[\]{}]+""",text)}
+
+
+def citations(reader,r,extra,queries):
+    """Only explicit selections. A quoted URL identifies a lead, not a document."""
+    matches = defaultdict(set)
+    budget = reader.MAX_INPUT
+    skipped = 0
+    for key,h in sorted(extra.items()):
+        if Path(key).suffix.casefold() not in {".json",".md",".txt",".html"}:
+            continue
+        try:
+            raw = reader.checked(r,key,h,min(8*1024**2,budget))
+            budget -= len(raw)
+            try:
+                text = raw.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                # Match only complete ASCII URLs in legacy HTML, never interpret its prose.
+                if not key.casefold().endswith(".html") or b"\0" in raw or raw.startswith(b"\xef\xbb\xbf"):
+                    raise
+                text = raw.decode("ascii","surrogateescape")
+            for url in queries.intersection(urls(text)):
+                matches[url].add(key)
+        except (reader.Limit,UnicodeError):
+            skipped += 1
+    return matches,skipped
+
+
+def material_conflict(row,digest,inventory,links,versions):
+    """Use the same evidence for direct rescue and the recovery report."""
+    if not digest:
+        return False
+    key = row.get("local_path")
+    if key in inventory and inventory[key]!=digest:
+        return True
+    if links.resolve(row,links.aliases(inventory),inventory)[0]=="digest_review":
+        return True
+    sig = locator_signals(row)
+    history = {m["path"] for m in versions if m["hash_matches"] and not m["named_by_other_artifact"]}
+    return any(h!=digest and path not in history and "filename" in file_reasons(Path(path).name,sig)
+               for path,h in inventory.items())
+
+
+def associate(recovery,records,documents,selected,extra,r,app,interpretations):
+    """Keep local bytes, derivative references and source assertions distinct."""
+    rows = {row["artifact_id"].strip():row for _,row in records}
+    pool = {**documents,**extra}
+    peers = defaultdict(set)
+    parts = app.load("intake",r.ROOT).components
+    for aid,row in rows.items():
+        pins = [(row.get("local_path"),row.get("sha256","").strip().lower()),*(parts(row) or [])]
+        for key,pin in pins:
+            if key and pin and selected.get(key)==pin:
+                peers[pin].add(aid)
+    signals = {i["artifact_id"]:locator_signals(rows[i["artifact_id"]]) for i in recovery["items"]}
+    logs = {}
+    reader = app.load("link_sources",r.ROOT)
+    queries = {k:urls(rows[k].get("source_url_or_path","")) for k in signals}
+    found,skipped = citations(reader,r,extra,set().union(*queries.values()))
+    recovery["citation_files_skipped"] = skipped
+    budget = reader.MAX_INPUT
+    for item in recovery["items"]:
+        aid = item["artifact_id"]
+        row = rows[aid]
+        sig = signals[aid]
+        old = item["registered_sha256"]
+        related = defaultdict(set)
+        info = interpretations[aid]
+        item["interpretation"] = info
+        for match in info["matches"]:
+            other = match["artifact_id"]
+            r.events["text"](other,r.UNSAFE_CARD)
+            shared = set(match["shared_fields"])
+            if shared & {"frame","archival_reference"} or len(shared)>=3:
+                related[other].update(shared)
+        for link in item["same_origin"]:
+            related[link["artifact_id"]].add("shared_origin")
+        for other in set(re.findall(r"(?<![\w-])A-?\d{1,12}(?:-?[A-Za-z])?(?![\w-])"," ".join(row.values()))):
+            if other!=aid and other in rows:
+                related[other].add("explicit_mention")
+        candidates = []
+        cited = set().union(*(found[u] for u in queries[aid]))
+        for key,h in pool.items():
+            name = Path(key).name
+            reasons = file_reasons(name,sig)
+            if key in cited:
+                reasons.append("cited_url")
+            if old==h:
+                reasons.append("digest")
+            if not reasons or h==r.sha(b""):
+                continue
+            hit = dict(file=key,sha256=h,basis=reasons,selected_directory=key not in documents,
+                       hash_matches=h==old if old else None)
+            for other in sorted(peers[h]-{aid}):
+                r.events["text"](other,r.UNSAFE_CARD)
+                related[other].add("same_file" if old==h else "candidate_file")
+            if name.casefold().endswith(".jsonl"):
+                if key not in logs:
+                    try:
+                        raw = reader.checked(r,key,h,min(8*1024**2,budget))
+                        budget -= len(raw)
+                        lines = [line for line in raw.splitlines() if line.strip()]
+                        count = len(lines)
+                        if count>100000 or not all(isinstance(json.loads(line,object_pairs_hook=r.unique_object),dict)
+                                                    for line in lines):
+                            count = None
+                        logs[key] = count
+                    except (reader.Limit,ValueError,RecursionError):
+                        logs[key] = None
+                hit["json_records"] = logs[key]
+                if not logs[key]:
+                    item["incomplete"] = True
+                elif re.search(r"(?<![\w-])"+str(logs[key])+r"\s+(?:records?|lines?|строк\w*|запис\w*)\b",sig[0]):
+                    reasons.append("count_in_notes")
+            candidates.append(hit)
+        candidates.sort(key=lambda hit:("digest" not in hit["basis"],"filename" not in hit["basis"],hit["file"]))
+        item["incomplete"] |= len(candidates)>MAX_LINKS or len(related)>MAX_LINKS
+        item["file_candidates"] = candidates[:MAX_LINKS]
+        item["related_records"] = [dict(artifact_id=k,basis=sorted(related[k])) for k in sorted(related)[:MAX_LINKS]]
+        versions = item["version_matches"]
+        exact = [v for v in versions if v["hash_matches"] and not v["named_by_other_artifact"]]
+        mismatch = material_conflict(row,old,{**pool,**selected},app.load("relink",r.ROOT),versions)
+        if item["foreign_digest_conflict"] or item["digest_conflict"] or mismatch:
+            state = "conflicting_bytes"
+        elif item["invalid_digest"]:
+            state = "invalid_digest"
+        elif exact:
+            state = "stored_bytes"
+        elif any(v["hash_matches"] for v in candidates):
+            state = "matching_bytes"
+        elif versions:
+            state = "stored_reference"
+        elif candidates:
+            state = "file_candidates"
+        elif related or item["source_links"] or item["archive_hints"]:
+            state = "related_sources"
+        elif row.get("source_type","").casefold()=="search-log":
+            state = "search_history"
+        elif item["reference_state"]=="external":
+            state = "external_reference"
+        else:
+            state = "no_local_match"
+        if state=="conflicting_bytes":
+            item.update(digest_conflict=True,state="conflict")
+            if not item["scan_review"]:
+                item["decision"] = "digest_conflict"
+            if item.get("restore_preview") and "--unassigned" not in item["restore_preview"]:
+                item["restore_preview"].append("--unassigned")
+        item["material_state"] = state
+        item["reference_preserved"] = True
+        if state=="stored_bytes" and not item["incomplete"]:
+            item["stored_rescue_argv"] = ["materials","rescue",aid,"NEW","--json"]
+            if item["shared_source_review"]:
+                item["stored_rescue_argv"].append("--unassigned")
+    recovery["material_counts"] = dict(Counter(i["material_state"] for i in recovery["items"]))

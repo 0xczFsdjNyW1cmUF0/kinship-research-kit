@@ -37,7 +37,8 @@ def brief(report):
     ocr = data["ocr"]
     summary["recovery"] = dict(
         total=data["total"],returned=len(data["items"]),next_offset=data["next_offset"],
-        page_counts=data["page_counts"],register_lines=dict(lines),warnings=dict(warnings),
+        page_counts=data["page_counts"],material_counts=data.get("material_counts",{}),register_lines=dict(lines),warnings=dict(warnings),
+        citation_files_skipped=data.get("citation_files_skipped",0),
         metadata=data["metadata"],sources_by_kind=dict(kinds),source_counts=dict(sources),
         origins=len(data["origin_pins"]),archive_groups=len(data["archive_groups"]),
         extract_scan_links=len(data["extract_scan_links"]),

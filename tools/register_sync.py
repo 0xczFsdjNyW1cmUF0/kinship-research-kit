@@ -34,7 +34,8 @@ def discover(r, app, *, include=()):
         raise ValueError("select an exact eligible archived register group")
     # Keep every boundary in the scan, including those not eligible for reading.
     groups = {k:v for k,v in all_groups.items() if not held[k] or k in include}
-    scan["excluded_groups"] = len(all_groups)-len(groups)
+    scan["held_groups"] = sorted(all_groups.keys()-groups.keys())
+    scan["excluded_groups"] = len(scan["held_groups"])
     return scan, existing, groups
 
 
@@ -57,7 +58,7 @@ def main(args, r, app, recheck, policy_sha256=None, discovery=None):
     parser = argparse.ArgumentParser(prog="sync-registers", allow_abbrev=False)
     parser.add_argument("--json", action="store_true", required=True)
     parser.add_argument("--group")
-    parser.add_argument("--all", action="store_true", help="isolate every register group in one new directory")
+    parser.add_argument("--all", action="store_true", help="isolate register groups, convert recognized legacy logs and compare local archived rows")
     parser.add_argument("--include-group", action="append", default=[], metavar="DIRECTORY",
                         help="include one explicitly reviewed register directory under skills/ or before/")
     parser.add_argument("--recover-from", metavar="DIRECTORY",

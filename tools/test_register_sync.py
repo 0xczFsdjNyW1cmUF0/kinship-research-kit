@@ -256,3 +256,180 @@ class RegisterSync(unittest.TestCase):
         self.assertEqual(recovered.read_bytes(),data)
         recovered.write_bytes(b"tamper")
         self.assertIn("STOP",self.cli("sync-registers","--json",*args,"--verify",result["receipt_sha256"],root=self.src,ok=False))
+
+    def test_legacy_search_conversion(self):
+        import csv
+        log = self.src/"search-log.csv"
+        raw = ('search_id,date,query,result_status,artifact_ids,notes\r\n'
+               'L1,1900,"Иван, Пётр",negative,A1,"first\r\nsecond"\r\n'
+               'query,returned_count,urls,assessment\r\n'
+               'Пётр,0,,uncertain\r\n'
+               '2024-01-02T03:04:05Z,ru,https://example.invalid/,a.txt\r\n'
+               'opaque,row\r\n').encode("utf-8-sig")
+        log.write_bytes(raw)
+        args = ("--all","--into",self.w)
+        preview = self.sync(*args,root=self.src)
+        group, = preview["groups"]
+        conversion = group["search_conversion"]
+        self.assertEqual((conversion["converted"],conversion["unparsed"]), (3,1))
+        self.assertFalse(conversion["coverage_complete"])
+        self.assertTrue(conversion["importable"])
+        log.write_bytes(raw.replace(b",A1,",b",A9,"))
+        self.assertFalse(self.sync(*args,root=self.src)["groups"][0]["search_conversion"]["importable"])
+        self.cli("sync-registers","--json",*args,"--apply",preview["plan_sha256"],root=self.src,ok=False)
+        self.assertFalse(self.w.exists())
+        log.write_bytes(raw)
+        report = self.sync(*args,"--apply",preview["plan_sha256"],root=self.src,profile=True,ok=False)
+        verify = (*args,"--verify",report["receipt_sha256"])
+        self.assertTrue(self.sync(*verify,root=self.src,ok=False)["registers_verified"])
+        folder = self.w/group["destination"]
+        self.assertEqual((folder/"search-log.csv.data").read_bytes(),raw)
+        self.assertEqual(json.loads((folder/"search-log.unparsed.jsonl").read_bytes())["raw"],"opaque,row\r\n")
+        converted = folder/"converted"/log.name
+        with converted.open(encoding="utf-8",newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual(rows[0]["notes"],"first\r\nsecond")
+        self.assertEqual(rows[0]["research_goal"],"Иван, Пётр")
+        self.assertEqual(rows[1]["result_status"],"")
+        self.assertEqual(rows[2]["file"],"a.txt")
+        self.cli("case","inspect",converted.parent,"--json",root=self.src)
+        converted.write_bytes(raw)
+        self.assertIn("STOP",self.cli("sync-registers","--json",*verify,root=self.src,ok=False))
+
+    def test_historical_rows(self):
+        name = "person-register.csv"
+        active = self.src/"other"/"registers"
+        active.mkdir(parents=True)
+        for table in test_case.TABLES:
+            shutil.copyfile(self.src/table,active/table)
+        data = (active/name).read_bytes().replace(b"One",b"Local")
+        (active/name).write_bytes(data)
+        for leaf,source in (("before",data),("backup-1",data.splitlines(True)[0]),
+                            ("backups/v2",data.replace(b"Two",b"Prior")+b"P3,Three,A1\r\nP3,Three,A1\r\n")):
+            folder = active.parent/leaf
+            folder.mkdir(parents=True)
+            (folder/name).write_bytes(source)
+        args = ("--all","--into",self.w,"--include-group","other/before")
+        preview = self.sync(*args,root=self.src)
+        groups = {g["directory"]:g for g in preview["groups"]}
+        self.assertEqual(groups["other/before"]["historical"]["classification"],"predecessor")
+        self.assertEqual(groups["other/backup-1"]["historical"]["classification"],"empty")
+        group = groups["other/backups/v2"]
+        self.assertEqual(group["historical"]["baseline"],"other/registers")
+        self.assertEqual(group["historical"]["unique"],2)
+        report = self.sync(*args,"--apply",preview["plan_sha256"],root=self.src,ok=False)
+        path = self.w/group["destination"]/"historical-unique.jsonl"
+        rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+        self.assertEqual([x["row"]["preferred_label"] for x in rows],["Prior","Three"])
+        self.assertEqual(rows[1]["lines"],[4,5])
+        verify = (*args,"--verify",report["receipt_sha256"])
+        self.assertTrue(self.sync(*verify,root=self.src,ok=False)["registers_verified"])
+        path.write_bytes(b"")
+        self.assertIn("STOP",self.cli("sync-registers","--json",*verify,root=self.src,ok=False))
+
+    def test_isolated_legacy_and_ambiguous_baseline(self):
+        # A flat and a nested active layout at the same boundary are ambiguous.
+        active = self.src/"registers"
+        active.mkdir()
+        for table in test_case.TABLES:
+            shutil.copyfile(self.src/table,active/table)
+        old = self.src/"backup"
+        old.mkdir()
+        (old/"person-register.csv").write_bytes(b"person_id,preferred_label\nP1,Old\n")
+        log = old/"search-log.csv"
+        log.write_bytes(b"2024-01-02T03:04:05Z,ru,https://example.invalid/,a.txt\n"
+                        b"unknown,shape,here,too\n" b'"unclosed\n')
+        args = ("--all","--into",self.w)
+        preview = self.sync(*args,root=self.src)
+        group = next(g for g in preview["groups"] if g["directory"]=="backup")
+        self.assertIsNone(group["historical"]["baseline"])
+        self.assertIsNone(group["historical"]["unique"])
+        self.assertEqual(group["historical"]["classification"],"partial")
+        self.assertEqual(group["search_conversion"]["formats"],{"download":1})
+        self.assertEqual(group["search_conversion"]["unparsed"],2)
+        self.assertEqual(set(group["derived"]),{"search-log.converted.csv","search-log.unparsed.jsonl"})
+
+    def test_action_history_without_header(self):
+        import csv
+        log = self.src/"search-log.csv"
+        action = '2026-12-17T01:32:11+02:00,R2-0131,open,Codex,ru,https://example.test/abc/,"query, x",GET\n'
+        unknown = 'fragment,of,unknown,size\n'
+        log.write_bytes((action+unknown+action).encode())
+        args = ("--all","--into",self.w)
+        preview = self.sync(*args,root=self.src)
+        group, = preview["groups"]
+        conversion = group["search_conversion"]
+        self.assertEqual(conversion["formats"],{"action":2})
+        self.assertFalse(conversion["coverage_complete"] or conversion["importable"])
+        self.assertEqual(conversion["unparsed"],1)
+        self.sync(*args,"--apply",preview["plan_sha256"],root=self.src,ok=False)
+        folder = self.w/group["destination"]
+        with (folder/"search-log.converted.csv").open(newline="",encoding="utf-8") as stream:
+            first,second = csv.DictReader(stream)
+        self.assertEqual(first["action_id"],"R2-0131")
+        self.assertEqual(first["query"],"query, x")
+        self.assertEqual(first["result_status"],"")
+        self.assertNotEqual(first["search_id"],second["search_id"])
+        self.assertEqual(json.loads((folder/"search-log.unparsed.jsonl").read_bytes())["raw"],unknown)
+        log.write_bytes(unknown.encode())
+        self.assertEqual(self.sync(*args[:-1],self.home/"other",root=self.src)["groups"][0]
+                         ["search_conversion"]["unparsed"],1)
+
+    def test_nearest_archived_case(self):
+        name = "person-register.csv"
+        local = self.src/"backup/family2"
+        active = local/"registers"
+        active.mkdir(parents=True)
+        for table in test_case.TABLES:
+            shutil.copyfile(self.src/table,active/table)
+        (active/name).write_bytes((active/name).read_bytes().replace(b"One",b"Local"))
+        for path in (local/"snapshot", self.src/"coordination/before"):
+            path.mkdir(parents=True)
+            shutil.copyfile(active/name,path/name)
+        args = ("--all","--into",self.w,"--include-group","coordination/before")
+        def plan():
+            return {g["directory"]:g.get("historical") for g in self.sync(*args,root=self.src)["groups"]}
+        groups = plan()
+        self.assertEqual(groups["backup/family2/snapshot"]["baseline"],"backup/family2/registers")
+        self.assertEqual(groups["backup/family2/snapshot"]["classification"],"predecessor")
+        self.assertEqual(groups["coordination/before"]["baseline"],".")
+        staging = self.src/"coordination/stage"
+        shutil.copytree(active,staging)
+        self.assertEqual(plan()["coordination/before"]["baseline"],"coordination/stage")
+        shutil.copyfile(active/name,local/name)
+        self.assertEqual(plan()["backup/family2/snapshot"]["classification"],"uncompared")
+
+    def test_unknown_search_layout_resets_header(self):
+        log = self.src/"search-log.csv"
+        header = "search_id,date,query,result_status,artifact_ids,notes\n"
+        unknown = ("item_id,name,country,target,,comment\n"
+                   "X1,Bob,UK,London,,unknown\n"
+                   "X2,2024-01-01,UK,London,,unknown\n")
+        log.write_text(header+"L1,2024-01-01,One,negative,,ok\n"+unknown+header+
+                       "L2,2024-02-30,Two,negative,,invalid\n"+header+"L3,1900,Three,negative,,ok\n")
+        args = ("--all","--into",self.w)
+        preview = self.sync(*args,root=self.src)
+        group, = preview["groups"]
+        conversion = group["search_conversion"]
+        self.assertEqual((conversion["converted"],conversion["unparsed"]), (2,4))
+        self.sync(*args,"--apply",preview["plan_sha256"],root=self.src,ok=False)
+        path = self.w/group["destination"]/"search-log.unparsed.jsonl"
+        rows = [json.loads(line)["raw"] for line in path.read_bytes().splitlines()]
+        self.assertEqual("".join(rows[:3]),unknown)
+
+    def test_excluded_case_still_bounds_history(self):
+        name = "person-register.csv"
+        local = self.src/"before/family2"
+        active = local/"registers"
+        active.mkdir(parents=True)
+        for table in test_case.TABLES:
+            shutil.copyfile(self.src/table,active/table)
+        args = ["--all","--into",self.w]
+        for path in (local/"snapshot", self.src/"unidentified/coordination/before"):
+            path.mkdir(parents=True)
+            shutil.copyfile(self.src/name,path/name)
+            args.extend(["--include-group",path.relative_to(self.src).as_posix()])
+        plan = self.sync(*args,root=self.src)
+        self.assertEqual(plan["excluded_groups"],1)
+        states = [g["historical"]["classification"] for g in plan["groups"] if "historical" in g]
+        self.assertEqual(states,["uncompared","uncompared"])

@@ -300,9 +300,20 @@ def rescue(a,r,app):
         require(re.fullmatch(HASH,digest),"registered digest required")
         conflicts = app.load("link_repair",r.ROOT).shared(rows)
         disputed = any(x["sha256"]==digest and x["review_source"] for x in conflicts)
-        require(not disputed or a.unassigned,"conflicting sources, use --unassigned for a neutral review copy")
+        history = app.load("link_archive",r.ROOT)
+        review = dict(artifact_id=a.artifact)
+        history.enrich_versions(r,app,db,[review],{row["artifact_id"].strip():row for _,row in rows})
+        foreign = review["foreign_digest_conflict"]
+        def conflict():
+            if disputed or review.get("digest_conflict"):
+                return True
+            inventory,pins = app.load("intake",r.ROOT).catalog_and_pins(r,app,rows)
+            return app.load("link_origins",r.ROOT).material_conflict(
+                selected[0],digest,{**inventory["documents"],**pins},app.load("relink",r.ROOT),review["version_matches"])
+        mismatch = conflict()
+        require(a.unassigned or not mismatch,
+                "conflicting sources, use --unassigned for a neutral review copy")
         if a.archive:
-            history = app.load("link_archive", r.ROOT)
             item,body,extension = history.rescue(r,app,a.archive,digest)
         elif a.package:
             api = Materials(r,app)
@@ -332,7 +343,8 @@ def rescue(a,r,app):
             extension = ".txt"
         shared = sum(row.get("sha256","").strip().lower()==digest for _,row in rows)
         result = dict(schema=1,workspace=workspace,revision=r.revision(db),artifact_id=None if a.unassigned else a.artifact,
-                      unassigned=a.unassigned,shared_source_review=disputed,
+                      unassigned=a.unassigned,shared_source_review=disputed,foreign_digest_conflict=foreign,
+                      digest_conflict=mismatch,
                       sha256=digest,source=item,shared_digest_rows=shared,output=digest+extension,
                       human_review_required=True,original_verified=False,register_changed=False)
         plan = r.sha(app.load("dispatch",r.ROOT).encode([result,str(target),a.package,a.archive,a.artifact]))
@@ -353,6 +365,7 @@ def rescue(a,r,app):
                 if a.archive:
                     require(history.rescue(r,app,a.archive,digest)==(item,body,extension),
                             "archive changed during rescue")
+                require(conflict()==mismatch,"material conflict changed")
                 external(a.target,r,app,new=True)
                 app.recheck()
                 require(workspace==r.workspace_id() and os.path.samestat(parent,target.parent.lstat()))

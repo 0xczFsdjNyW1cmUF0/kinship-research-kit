@@ -40,6 +40,94 @@ class Relink(unittest.TestCase):
         (self.w/"b.jpg").write_bytes(b"different")
         self.assertEqual(self.relink("--registered")["rows"][0]["state"],"conflict")
 
+    def test_evidence_directory_boundary(self):
+        (self.src/"artifact-register.csv").write_text(
+            "artifact_id,source_title,archival_reference,record_date,person_ids,status,source_url_or_path\n"
+            "A1,Synthetic,Book,1900,P1,ok,https://example.test/1\n",encoding="utf-8")
+        self.create()
+        side = self.w/"sibling"
+        shutil.copytree(self.src,side/"registers")
+        (side/"catalog.txt").write_text("See https://example.test/1 here",encoding="utf-8")
+        (side/"other.txt").write_text("See https://example.test/11",encoding="utf-8")
+        args = ["project","relink","--recover","--json"]
+        self.cli(*args,"--evidence-dir","sibling",ok=False)
+        self.cli(*args,"--evidence-group","other","sibling",ok=False)
+        result = self.relink("--recover","--evidence-group","sibling/registers","sibling")
+        hit, = result["recovery"]["items"][0]["file_candidates"]
+        self.assertEqual(hit["file"],"sibling/catalog.txt")
+        self.assertEqual(hit["basis"],["cited_url"])
+
+    def check_conflicting_version(self,own):
+        digest = sha256(b"other").hexdigest()
+        (self.src/"sources").mkdir()
+        (self.src/"sources/other.md").write_bytes(b"other")
+        if own:
+            (self.src/"sources/mine.md").write_bytes(b"mine")
+        (self.src/"artifact-register.csv").write_text(
+            "artifact_id,source_title,archival_reference,record_date,person_ids,status,"
+            "local_path,sha256,source_type,summary\n"
+            f"A1,Synthetic,Book,1900,P1,ok,missing.txt,{digest},hypothesis,mine.md\n"
+            + ("" if own else "A2-B,Synthetic,Book,1900,P1,ok,,,extract,sources/other.md\n"),encoding="utf-8")
+        self.create()
+        item, = self.relink("--recover","--limit","1")["recovery"]["items"]
+        self.assertEqual(item["state"],"conflict")
+        self.assertEqual(item["foreign_digest_conflict"],not own)
+        self.assertIn("--unassigned",item["restore_preview"])
+        args = ["materials","rescue","A1",self.home/"neutral","--json"]
+        self.cli(*args,ok=False)
+        self.assertIsNone(json.loads(self.cli(*args,"--unassigned"))["artifact_id"])
+
+    def test_rescue_changed_image(self):
+        (self.src/"sources").mkdir()
+        (self.src/"sources/other.md").write_bytes(b"other")
+        self.start(("mine.png",sha256(b"other").hexdigest()))
+        (self.w/"mine.png").write_bytes(b"changed")
+        args = ["materials","rescue","A1",self.home/"neutral","--json"]
+        self.cli(*args,ok=False)
+        self.assertTrue(json.loads(self.cli(*args,"--unassigned"))["digest_conflict"])
+        self.assertTrue(self.relink("--recover")["recovery"]["items"][0]["digest_conflict"])
+
+    def test_name_conflict(self):
+        self.check_conflicting_version(True)
+
+    def test_missing_own_version(self):
+        self.check_conflicting_version(False)
+
+    def test_foreign_digest_rescue(self):
+        digest = sha256(b"other").hexdigest()
+        (self.src/"sources").mkdir()
+        (self.src/"sources/mine.md").write_bytes(b"mine")
+        (self.src/"sources/other.md").write_bytes(b"other")
+        (self.src/"artifact-register.csv").write_text(
+            "artifact_id,source_title,archival_reference,record_date,person_ids,status,"
+            "local_path,sha256,source_type,summary\n"
+            f"A1,Synthetic,Book,1900,P1,ok,missing.txt,{digest},hypothesis,mine.md and A2-B\n"
+            "A2-B,Synthetic,Book,1900,P1,ok,,,extract,sources/other.md\n",encoding="utf-8")
+        self.create()
+        result = self.relink("--recover","--limit","1")["recovery"]
+        item, = result["items"]
+        self.assertEqual(item["interpretation"]["kind"],"hypothesis")
+        self.assertIn("explicit_mention",item["related_records"][0]["basis"])
+        self.assertTrue(item["foreign_digest_conflict"])
+        self.assertEqual(item["decision"],"digest_conflict")
+        self.assertEqual(result["page_counts"],{"digest_conflict":1})
+        self.assertTrue(item["digest_conflict"])
+        self.assertEqual(item["material_state"],"conflicting_bytes")
+        self.assertNotIn("stored_rescue_argv",item)
+        self.assertEqual(item["restore_preview"].count("--unassigned"),1)
+        target = self.home/"copy"
+        args = ["materials","rescue","A1",target,"--json"]
+        self.cli(*args,ok=False)
+        plan = json.loads(self.cli(*args,"--unassigned",profile=True))
+        self.assertIsNone(plan["artifact_id"])
+        self.assertTrue(plan["foreign_digest_conflict"])
+        self.cli(*args,"--approve",plan["review_sha256"],ok=False)
+        self.assertFalse(target.exists())
+        restored = json.loads(self.cli(*args,"--unassigned","--approve",plan["review_sha256"]))
+        self.assertIsNone(restored["artifact_id"])
+        self.assertTrue(restored["restored"])
+        self.assertEqual((target/restored["output"]).read_bytes(),b"other")
+
     def test_recovery_brief_session(self):
         digest = sha256(b"missing").hexdigest()
         self.start(("missing.txt",digest),("other.txt",digest))
@@ -229,6 +317,59 @@ class Receipt(unittest.TestCase):
         self.assertGreater(report["counts"]["documents"],0)
         (self.work/saved["file"]).write_bytes(b"%PDF-Edited")
         self.cli("project","relink","--json",rc=1)
+
+
+class StoredVersions(unittest.TestCase):
+    def test_version_origins_and_conflict(self):
+        import importlib
+        import sqlite3
+        from types import SimpleNamespace
+        import research as r
+        import link_archive
+
+        app = SimpleNamespace(load=lambda name,root: importlib.import_module(name))
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript(r.SCHEMA)
+        path = "notes/Дело 1.md"
+        old = r.add(db,path,b"old")
+        db.execute("insert into baseline values(?,?)",(path,old))
+        current = r.add(db,path,b"new")
+        r.add(db,"1.md",b"shorter name")
+        r.add(db,"other.markdown",b"other")
+        r.add(db,"AGENTS.md",b"other")
+        r.add(db,"@private.md",b"other",kind="event")
+        other = r.sha(b"other")
+        rows = {
+            "A1":dict(sha256=r.sha(b"old").upper(),extra="см. «ДЕЛО 1.md»."),
+            "A2":dict(sha256=other,summary="(notes/Дело 1.md)"),
+            "A3":dict(local_path="other.markdown"),
+            "A4":dict(extra="prefix-Дело 1.md, other.markdown.bak"),
+            "A5":dict(extra="Дело 1.md"),
+        }
+        items = [dict(artifact_id=key) for key in ("A1","A2","A4","A5")]
+        db.execute("pragma query_only=on")
+        link_archive.enrich_versions(r,app,db,items,rows)
+        a,b,c,d = items
+        self.assertEqual({(m["origin"],m.get("version"),m["basis"],m["hash_matches"])
+                          for m in a["version_matches"]},
+                         {("current",current,"name",False),("history",old,"digest",True),
+                          ("markdown-initial.zip",None,"digest",True)})
+        self.assertFalse(a["foreign_digest_conflict"])
+        self.assertTrue(b["foreign_digest_conflict"])
+        hit, = [m for m in b["version_matches"] if m["basis"]=="digest"]
+        self.assertEqual(hit["path"],"other.markdown")
+        self.assertTrue(hit["named_by_other_artifact"])
+        self.assertEqual(c["version_matches"],[])
+        self.assertEqual(len(d["version_matches"]),3)
+        self.assertTrue(all(m["hash_matches"] is None for m in d["version_matches"]))
+        db.execute("pragma query_only=off")
+        for i in range(20):
+            r.add(db,path,str(i).encode())
+        link_archive.enrich_versions(r,app,db,[a],rows)
+        self.assertEqual(len(a["version_matches"]),16)
+        self.assertTrue(a["incomplete"])
+        self.assertEqual(a["version_matches"][0]["basis"],"digest")
 
 
 class Compound(unittest.TestCase):
