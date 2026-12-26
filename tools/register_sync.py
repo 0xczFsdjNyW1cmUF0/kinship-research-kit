@@ -13,7 +13,7 @@ def isolated(root,markers):
         raise ValueError("nested workspace")
 
 
-def discover(r, app, *, include=()):
+def discover(r, app, *, include=(), include_archives=False):
     root = r.ROOT
     scan = dict(files=set(), issues={}, directories={})
     r.boundary["workspace"](root, scan)
@@ -28,15 +28,49 @@ def discover(r, app, *, include=()):
     elif scan["names"][root] & markers:
         raise ValueError("partial workspace")
     all_groups = groups_from_scan(r,scan)
+    # Keep unknown spellings as boundaries and visible omissions. Never report
+    # complete preservation after silently skipping one of their files.
+    unusual = {k.rpartition("/")[0] or "." for k in scan["files"]
+               if k.rpartition("/")[2].casefold() in r.case_format["TABLES"]
+               and k.rpartition("/")[2] not in r.case_format["TABLES"]
+               and not ignored_group(Path(k))}
+    for key in unusual:
+        r.events["text"](key,r.UNSAFE_CARD)
+        all_groups.pop(key,None)
     reserved = app.load("onboard_move",root).RESERVED | app.load("local_index",root).SKIP
     held = {key:reserved.intersection(p.casefold() for p in Path(key).parts) for key in all_groups}
+    eligible = sorted(k for k,parts in held.items() if parts and parts <= {"skills","before"})
+    scan["eligible_archives"] = eligible
+    if include_archives:
+        if include:
+            raise ValueError("choose exact groups or eligible archive inventory")
+        include = eligible
     if len(include)!=len(set(include)) or any(not held.get(k) or held[k]-{"skills","before"} for k in include):
         raise ValueError("select an exact eligible archived register group")
     # Keep every boundary in the scan, including those not eligible for reading.
     groups = {k:v for k,v in all_groups.items() if not held[k] or k in include}
-    scan["held_groups"] = sorted(all_groups.keys()-groups.keys())
+    scan["held_groups"] = sorted((all_groups.keys()-groups.keys())|unusual)
+    scan["unusual_groups"] = len(unusual)
     scan["excluded_groups"] = len(scan["held_groups"])
+    scan["included_archives"] = sorted(include)
     return scan, existing, groups
+
+
+def overview(scan, groups):
+    """Keep archived groups visible even when their contents have not been opened."""
+    eligible = len(scan["eligible_archives"])
+    return dict(total=len(groups)+scan["excluded_groups"], selected=len(groups),
+                eligible_archives=eligible, excluded=scan["excluded_groups"],
+                archive_contents_selected=len(scan["included_archives"]),
+                noncanonical=scan["unusual_groups"],
+                preview_argv=["sync-registers","--all","--json","--brief",
+                              *(["--include-archives"] if eligible else []),"--into","NEW_DIRECTORY"])
+
+
+def ignored_group(path):
+    return any(part.startswith(".") or part.casefold() in
+               {"work-tmp", "discard", "originals", "gedcom-working", "__pycache__"}
+               for part in path.parts)
 
 
 def groups_from_scan(r,scan):
@@ -45,9 +79,7 @@ def groups_from_scan(r,scan):
         if key.rpartition("/")[2] not in r.case_format["TABLES"]:
             continue
         path = Path(key)
-        if any(part.startswith(".") or part.casefold() in
-                       {"work-tmp", "discard", "originals", "gedcom-working", "__pycache__"}
-                       for part in path.parts):
+        if ignored_group(path):
             continue
         r.events["text"](key, r.UNSAFE_CARD)
         groups.setdefault(path.parent.as_posix(), []).append(path.name)
@@ -59,6 +91,9 @@ def main(args, r, app, recheck, policy_sha256=None, discovery=None):
     parser.add_argument("--json", action="store_true", required=True)
     parser.add_argument("--group")
     parser.add_argument("--all", action="store_true", help="isolate register groups, convert recognized legacy logs and compare local archived rows")
+    parser.add_argument("--brief", action="store_true", help="only counts, plan and verification pins, no source paths")
+    parser.add_argument("--include-archives", action="store_true",
+                        help="include all eligible register files under skills/ and before/ after scope review")
     parser.add_argument("--include-group", action="append", default=[], metavar="DIRECTORY",
                         help="include one explicitly reviewed register directory under skills/ or before/")
     parser.add_argument("--recover-from", metavar="DIRECTORY",
@@ -70,10 +105,11 @@ def main(args, r, app, recheck, policy_sha256=None, discovery=None):
     opt = parser.parse_args(args)
     if opt.all:
         if (opt.group is not None or not opt.into or opt.author!="register-sync"
+                or opt.include_archives and opt.include_group
                 or opt.apply is not None and opt.verify is not None):
             parser.error("use --all --into DIR with at most one of --apply and --verify")
         return app.load("register_groups",r.ROOT).main(opt,r,app,recheck)
-    if opt.verify is not None or opt.include_group or opt.recover_from is not None:
+    if opt.verify is not None or opt.include_group or opt.recover_from is not None or opt.include_archives or opt.brief:
         parser.error("--verify , --include-group and --recover-from require --all")
     report = dict(schema=1, ready=False, written=False, kinship_verified=False, plan_sha256=None)
 

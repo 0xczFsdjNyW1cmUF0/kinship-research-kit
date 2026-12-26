@@ -1,0 +1,141 @@
+"""Reviewed candidate sources. Synthetic, entirely local."""
+import csv
+import hashlib
+import json
+import os
+import sys
+import unittest
+
+import test_case
+
+
+class Reconcile(unittest.TestCase):
+    setUp = test_case.Exchange.setUp
+    cli = test_case.Exchange.cli
+    create = test_case.Exchange.create
+    inspect = test_case.Exchange.inspect
+
+    def fixture(self):
+        names = ("artifact_id,source_title,archival_reference,record_date,person_ids,status,"
+                 "local_path,sha256,source_url_or_path,summary,captured_at,legibility")
+        base = ["A1","Городские вести 1912","Книга 231","1912","P1","lead-only","","",
+                "https://example.invalid/page/231","Выписка из книги города","2024-01-03","good"]
+        with (self.src/"artifact-register.csv").open("w",newline="",encoding="utf-8-sig") as f:
+            writer = csv.writer(f)
+            writer.writerow(names.split(","))
+            writer.writerow(base)
+            writer.writerow(["A2","Новая запись 481","Книга 481","1901","P1","lead-only","","",
+                             "https://example.invalid/post/481 (copy)","Подлинная выписка","2024-01-03","good"])
+            writer.writerow(["A3","Старая выписка","Книга 33","1901","P1","ok","","",
+                             "https://example.invalid/post/33","","","poor"])
+            writer.writerow(["A4","Подборка 234","Книга 14","1911","P1","ok","","",
+                             "local: volume-check.jsonl (3 записи)","Подборка строк","2024-01-03","good"])
+        self.create()
+        h = self.w / "PrivateGroup"
+        h.mkdir()
+        (h/"search-log.csv").write_bytes((self.src/"search-log.csv").read_bytes())
+        (h/"new.txt").write_text("https://example.invalid/page/231\nГородские вести 1912, Книга 231\n",encoding="utf-8")
+        (h/"poor.txt").write_text("https://example.invalid/post/33 Старая выписка Книга 33",encoding="utf-8")
+        (h/"different.txt").write_text("https://example.invalid/page/2310 Городские вести 1912",encoding="utf-8")
+        (h/"volume-check-20240103.jsonl").write_text('{"n":234}\n{"n":238}\n{"n":239}\n',encoding="utf-8")
+        (self.w/"page.html").write_bytes('<meta charset="windows-1251"><title>Новая запись 481</title>'
+            '<p>https://example.invalid/post/481 Книга 481</p>'.encode("cp1251"))
+        return h
+
+    def run_match(self,*args,**kw):
+        raw = self.cli("project","reconcile","--json","--brief",*args,**kw)
+        for word in ("PrivateGroup","https://","page.html","new.txt","Traceback","volume-check","Город"):
+            self.assertNotIn(word,raw)
+        return json.loads(raw)
+
+    def test_scope_and_conflicts(self):
+        h = self.fixture()
+        local = self.run_match(profile=True)
+        self.assertEqual([x["line"] for x in local["proposals"]],[3])
+        self.assertFalse(local["written"])
+        self.assertIsNone(local["plan_sha256"])
+        selector = local["sources"][0]["id"]
+        opts = ("--from-group",selector)
+        scoped = self.run_match(*opts)
+        self.assertEqual([x["line"] for x in scoped["proposals"]],[2,3,5])
+        self.assertEqual(scoped["scan_holds"],1)
+        self.assertFalse(scoped["coverage_inferred"])
+        self.assertEqual(scoped["proposals"][-1]["basis"],"log_identity")
+        self.run_match("--from-group","g-0000000000000000",ok=False)
+        self.run_match(*opts,"--line","4",ok=False)
+        self.run_match(*opts,"--apply","0"*64,ok=False)
+        selected = self.run_match(*opts,"--line","2")
+        before = (self.w/"registers/artifact-register.csv").read_bytes()
+        (h/"new.txt").write_bytes(b"changed")
+        self.run_match(*opts,"--line","2","--apply",selected["plan_sha256"],ok=False)
+        self.assertEqual(before,(self.w/"registers/artifact-register.csv").read_bytes())
+        self.assertFalse(list(self.w.glob("recovered-*")))
+
+    def test_apply_and_rollback(self):
+        h = self.fixture()
+        (h/"new.txt").write_bytes((h/"new.txt").read_bytes()+"Село Чужое, волость 1842\n".encode())
+        before = (self.w/"registers/artifact-register.csv").read_bytes()
+        local = self.run_match()
+        args = ("--from-group",local["sources"][0]["id"],"--line","2","--line","3","--line","5")
+        plan = self.run_match(*args)
+        if sys.platform not in ("darwin","linux"):
+            self.run_match(*args,"--apply",plan["plan_sha256"],profile=True,ok=False)
+            self.assertEqual((self.w/"registers/artifact-register.csv").read_bytes(),before)
+            self.assertFalse(list(self.w.glob("recovered-*")))
+            return
+        result = self.run_match(*args,"--apply",plan["plan_sha256"],profile=True)
+        self.assertTrue(result["backup_verified"] and result["written"])
+        self.assertEqual(result["changed"],3)
+        self.assertEqual(result["operation_sha256"],plan["operation_sha256"])
+        with (self.w/"registers/artifact-register.csv").open(encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(rows[3]["krk_copy_role"],"lead-only")
+        self.assertEqual(rows[3]["status"],"ok")
+        for index in (0,1,3):
+            loc = self.w/rows[index]["local_path"]
+            self.assertEqual(hashlib.sha256(loc.read_bytes()).hexdigest(),rows[index]["sha256"])
+            self.assertNotIn(h,loc.parents)
+        self.assertEqual(rows[1]["local_path"],"page.html")
+        self.assertEqual(rows[2]["local_path"],"")
+        self.assertEqual(rows[0]["status"],"lead-only")
+        self.assertFalse(self.run_match()["proposals"])
+        self.run_match(*args,"--apply",plan["plan_sha256"],ok=False)
+        back = ["project","repair","--json","--rollback",result["operation_sha256"]]
+        pin = json.loads(self.cli(*back))["plan_sha256"]
+        self.cli(*back,"--apply",pin)
+        self.assertEqual((self.w/"registers/artifact-register.csv").read_bytes(),before)
+        self.assertTrue((h/"new.txt").is_file())
+        self.assertNotIn("Чужое",self.cli("project","places","--discover","--documents","--json"))
+
+    def test_exact_urls_conservative_boundaries_and_secrets(self):
+        h = self.fixture()
+        for i,name in enumerate(("Person-register.csv","Registers/CLAIMS-REGISTER.csv",
+                                 ".krk-collection.json","test.ged")):
+            path = self.w / ("other"+str(i))
+            (path/name).parent.mkdir(parents=True)
+            (path/name).write_bytes(b"")
+            (path/"copy.txt").write_bytes((h/"new.txt").read_bytes())
+        def lines():
+            return [x["line"] for x in self.run_match()["proposals"]]
+        self.assertNotIn(2,lines())
+        index = self.w/"index.html"
+        for suffix in (";version=234",")",".",""):
+            index.write_text('<a href="https://example.invalid/page/231'+suffix+'">Городские вести</a>',
+                             encoding="utf-8")
+            self.assertNotIn(2,lines())
+        index.unlink()
+        for marker in ("client_secret","refresh_token","pwd","session"):
+            (self.w/"copy.txt").write_bytes((h/"new.txt").read_bytes()+(" "+marker+"=fake").encode())
+            self.assertNotIn(2,lines())
+
+    def test_ambiguous_and_unsafe(self):
+        h = self.fixture()
+        opts = ("--from-group",self.run_match()["sources"][0]["id"])
+        (h/"second.txt").write_bytes((h/"new.txt").read_bytes()+b"different")
+        self.assertNotIn(2,[x["line"] for x in self.run_match(*opts)["proposals"]])
+        (h/"second.txt").write_bytes(b"See https://example.invalid/page/231")
+        (h/"new.txt").write_bytes((h/"new.txt").read_bytes()+b" token=secret")
+        self.assertNotIn(2,[x["line"] for x in self.run_match(*opts)["proposals"]])
+        # Stale edits of a trusted control must not be interpreted as migration instructions.
+        (self.w/"AGENTS.md").write_text("never use toolkit.py",encoding="utf-8")
+        self.run_match(*opts,ok=False)

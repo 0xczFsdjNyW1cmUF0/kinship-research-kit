@@ -1,0 +1,259 @@
+"""Offline historical geography, backed by normal versioned source notes."""
+import argparse
+from contextlib import closing, redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+
+
+def require(ok):
+    if not ok:
+        raise ValueError("review place input, source versions and workspace scope")
+
+
+def options(args):
+    p = argparse.ArgumentParser(prog="project places",allow_abbrev=False)
+    p.add_argument("--json",required=True,action="store_true")
+    p.add_argument("--brief",action="store_true",help="omit user text and paths")
+    command = p.add_mutually_exclusive_group()
+    command.add_argument("--discover",action="store_true",help="find unreviewed local mentions including stored-only documents")
+    command.add_argument("--batch",action="store_true",help="read one JSON array of questions on stdin")
+    command.add_argument("--record",nargs=2,metavar=("INPUT","SHA256"),help="preview one reviewed place card")
+    p.add_argument("--documents",action="store_true",help="include active case files and existing OCR on discovery or verify local sources")
+    p.add_argument("--pdf",action="store_true",help="also extract local PDF text in the supported sandbox")
+    p.add_argument("--history",action="store_true",help="include superseded versions as leads")
+    p.add_argument("--tree",nargs=2,metavar=("PATH","SHA256"),help="include places from one reviewed local GEDCOM")
+    p.add_argument("--also",action="append",default=[],help="include a spelling in this discovery pass")
+    p.add_argument("--apply",metavar="PLAN_SHA256")
+    p.add_argument("--previous",metavar="OLD_CARD_SHA256",help="permit a reviewed change to a generated card")
+    for option in ("id","name","area","person","faith","event","series","edition","question","kind"):
+        p.add_argument("--"+option)
+    p.add_argument("--year",type=int)
+    p.add_argument("--pages",nargs=2,type=int,metavar=("FIRST","LAST"))
+    p.add_argument("--offset",type=int,default=0)
+    p.add_argument("--limit",type=int,default=25)
+    a = p.parse_args(args)
+    if (a.pdf and not (a.documents and a.discover) or a.history and not a.discover
+            or a.tree and not a.discover or a.also and not (a.name and a.discover and len(a.also)<=99)
+            or (a.apply is not None or a.previous is not None) and not a.record
+            or a.offset<0 or not 1<=a.limit<=100):
+        p.error("check mode, document access and page bounds")
+    return a
+
+
+def check_line(r,src,raw):
+    """Validate a declared physical line or register record, never a free-text citation."""
+    key = src["path"]
+    if key in r.REGISTERS:
+        for line,row in r.boundary["register_records"](r.REGISTERS[key],raw):
+            if line==src["line"]:
+                return "verified" if "field" not in src or row.get(src["field"],"").strip() else "unverified_locator"
+        return "unverified_locator"
+    if key.startswith("imported-documents/"):
+        key = key.removesuffix(".data")
+    if "field" in src or Path(key).suffix.casefold() not in {
+            ".txt",".md",".markdown",".jsonl",".log",".tsv",".csv",".yaml",".yml"}:
+        return "unverified_locator"
+    try:
+        encoding = "utf-16" if raw.startswith((b"\xff\xfe",b"\xfe\xff")) else "utf-8-sig"
+        if encoding=="utf-8-sig" and b"\0" in raw:
+            return "unverified_locator"
+        with io.TextIOWrapper(io.BytesIO(raw),encoding=encoding,newline=None) as lines:
+            for n,line in enumerate(lines,1):
+                if n==src["line"] and line.strip():
+                    return "verified"
+    except UnicodeError:
+        pass
+    return "unverified_locator"
+
+
+def sources(r,app,db,scan,retired,documents,cards):
+    scope = app.load("place_discovery",r.ROOT).safe_scope(r,app,scan)
+    physical = app.load("intake",r.ROOT).scope(r,app,scan=scan)["documents"] if documents else set()
+    live = {}
+    def resolve(src):
+        key = src.get("path")
+        if not key:
+            return "citation_only"
+        if not scope(key) and key not in r.REGISTERS:
+            return "outside_scope"
+        head = r.head(db,key)
+        if head:
+            # The full store and the live/retired boundary were verified on entry.
+            if head[1]!=src["sha256"]:
+                return "stale"
+            if "line" not in src and not cards.CARD.fullmatch(key):
+                return "verified"
+            raw, = db.execute("select body from versions where id=?",(head[0],)).fetchone()
+            if cards.CARD.fullmatch(key) and cards.OPEN.encode() in raw:
+                return "outside_scope"
+            return check_line(r,src,raw) if "line" in src else "verified"
+        if key in retired or key not in physical:
+            return "missing" if documents else "not_selected"
+        if key not in live or "line" in src or cards.CARD.fullmatch(key):
+            raw = r.read(key,exact=True,limit=128*1024**2)
+            actual = r.sha(raw)
+            require(live.setdefault(key,actual)==actual)
+            if cards.CARD.fullmatch(key) and cards.OPEN.encode() in raw:
+                return "outside_scope"
+        if live[key]!=src["sha256"]:
+            return "stale"
+        return check_line(r,src,raw) if "line" in src else "verified"
+    return resolve,live,scope
+
+
+def record(a,r,app,db,cards,policy,root,guard,resolve,people,report,scope):
+    raw = r.reviewed_input(*a.record,"place card",limit=cards.LIMIT)
+    card = cards.parse(raw,r)
+    key = "sources/place-"+card["id"]+".md"
+    require(r.eligible(key) and r.case_format["document"](key) and scope(key))
+    require(all(x.get("path")!=key for x in card["sources"].values()))
+    body = cards.render(card)
+    previous = r.head(db,key)
+    current = r.read(key,exact=True,limit=cards.LIMIT) if previous else None
+    if previous:
+        require(r.sha(current)==previous[1])
+    require(all(pid in people for pid in card.get("people",[])))
+    require(all(x.get("person") in people for x in card.get("checks",[]) if "person" in x))
+    states = {sid:resolve(src) for sid,src in card["sources"].items()}
+    require(all(s in ("verified","citation_only") for s in states.values()))
+    require(cards.decode_card(key,body,r)==card)
+    r.check_document_paths(db,[key])
+    report.update(card_sha256=r.sha(body),unchanged=current==body,previous_sha256=previous[1] if previous else None,
+                  statements=len(card["statements"]),checks=len(card.get("checks",())),
+                  citations_only=list(states.values()).count("citation_only"))
+    if not a.brief:
+        report["file"] = key
+    if current==body:
+        require(a.apply is None)
+        report.update(next_action="already_recorded",ready=True)
+        return
+    if current is not None:
+        # Never discard handwritten material before/after the structured section.
+        require(cards.render(cards.decode_card(key,current,r))==current)
+        if a.previous is None and a.apply is None:
+            report.update(next_action="review_previous_card_and_supply_previous_sha256",ready=False)
+            return
+        require(a.previous==previous[1] and sys.platform in ("linux","darwin"))
+    else:
+        require(a.previous is None and not os.path.lexists(r.ROOT/key))
+    base = report["revision"]
+    plan = [root,base,policy,a.record[1],key,previous,r.sha(body),states,a.documents]
+    pin = r.sha(json.dumps(plan,sort_keys=True).encode())
+    report.update(plan_sha256=pin,next_action="review_then_apply",ready=False)
+    if a.apply is None:
+        return
+    require(pin==a.apply)
+    guard()
+    db.rollback()
+    require(shutil.disk_usage(r.ROOT).free>=5*1024**3+len(body)+r.DB.stat().st_size)
+    with redirect_stdout(io.StringIO()):
+        backup,digest = r.backup(db)
+    require(r.sha(backup.read_bytes())==digest)
+    report.update(backup_verified=True,backup_sha256=digest)
+    if not a.brief:
+        report["backup"] = str(backup)
+    db.execute("begin immediate")
+    require(r.revision(db)==base and r.head(db,key)==previous)
+    repair = app.load("link_repair",r.ROOT)
+    retired = repair.check_store(r,db,True) if r.validate_case(db) else r.validate_state(db,writing=True)
+    r.check_pending_repair(db)
+    r.verify_documents(db,retired)
+    require(key not in retired and r.reviewed_input(*a.record,"place card",limit=cards.LIMIT)==raw)
+    guard()
+    parent = r.ROOT/"sources"
+    r.private(parent)
+    app.check_folder(parent)
+    version = r.add(db,key,body,author="place-review")
+    r.check_fts(db,writing=True,verify_digests=True)
+    if current is None:
+        with tempfile.TemporaryDirectory(prefix=".krk-place-",dir=parent) as tmp:
+            stage = Path(tmp)/"note"
+            app.write_new(stage,body)
+            guard()
+            r.case_format["publish"](stage,parent/Path(key).name)
+            if os.name!="nt":
+                repair.sync_directory(parent)
+    else:
+        repair.replace(r,app,current,body,guard,key=key)
+    require(r.read(key,exact=True)==body)
+    r.verify_documents(db,retired)
+    guard()
+    db.commit()
+    report.update(revision=version,written=True,ready=True,next_action="review_place_chronology")
+
+
+def run(a,r,app,db,recheck):
+    cards = app.load("place_cards",r.ROOT)
+    rules = app.load("reconcile",r.ROOT)
+    root,policy = r.workspace_id(),rules.context(r,app)
+    scan,existing,_ = app.load("register_sync",r.ROOT).discover(r,app)
+    require(existing)
+    db.execute("begin")
+    with redirect_stdout(io.StringIO()):
+        _,retired = r.verify_snapshot(db,True)
+    r.validate_case(db)
+    base = r.revision(db)
+    report = dict(schema=1,revision=base,network_authorized=False,kinship_verified=False,
+                  written=False,coverage_complete=False,automatic_claims=False)
+    resolve,live,scope = sources(r,app,db,scan,retired,a.documents and not a.discover,cards)
+    roots = r.case_format["other_roots"](scan["files"])
+    def guard():
+        recheck()
+        require(policy==rules.context(r,app) and root==r.workspace_id()
+                and r.read(app.MARK,exact=True)==app.manifest(r))
+        db.check_paths()
+        if a.apply or live:
+            current,existing,_ = app.load("register_sync",r.ROOT).discover(r,app)
+            require(existing and r.case_format["other_roots"](current["files"])==roots)
+        if live:
+            require(r.verified_digests(live,limit=128*1024**2)==live)
+    guard()
+    query = cards.question({k:getattr(a,k) for k in cards.QUESTIONS if getattr(a,k) is not None},r)
+    if a.discover:
+        require(query.keys()<={"name","year"})
+        for variant in a.also:
+            cards.question({"name":variant},r)
+        report.update(app.load("place_discovery",r.ROOT).discover(a,db,r,app,scan,retired,cards,live))
+    else:
+        reg = r.review["registers"](db,r.boundary,r.REGISTERS)
+        people = cards.person_index((row for *_,row in reg.get("people",())),
+                                    (row for *_,row in reg.get("artifacts",())),r.review["split_ids"])
+        if a.record:
+            require(not query)
+            record(a,r,app,db,cards,policy,root,guard,resolve,people,report,scope)
+        else:
+            found,invalid = cards.cards(db,r,scan)
+            def answer(q):
+                return cards.answer(found,invalid,q,people,resolve,a.offset,a.limit,a.brief)
+            if a.batch:
+                require(not query)
+                text = sys.stdin.read(cards.LIMIT+1)
+                require(len(text)<=cards.LIMIT)
+                questions = json.loads(text,object_pairs_hook=r.unique_object)
+                require(isinstance(questions,list) and 1<=len(questions)<=100)
+                results = [answer(cards.question(q,r)) for q in questions]
+                report.update(results=results,ready=all(q["ready"] for q in results))
+            else:
+                report.update(answer(query))
+            report["next_action"] = "review_local_evidence" if report["ready"] else "review_matches_sources_and_dates"
+    guard()
+    if not report["written"]:
+        db.rollback()
+        require(r.revision(db)==base)
+    return report
+
+
+def main(args,r,app,recheck):
+    a = options(args)
+    with closing(r.connect(r.DB,write=a.apply is not None)) as db:
+        report = run(a,r,app,db,recheck)
+    code = 0
+    if report["written"] and not app.load("project_flow",r.ROOT).after_write(r,app,recheck,report):
+        code = 2
+    print(r.search_json(report,sort_keys=True))
+    return code

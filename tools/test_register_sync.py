@@ -15,6 +15,63 @@ class RegisterSync(unittest.TestCase):
     def sync(self, *args, **kwargs):
         return json.loads(self.cli("sync-registers", "--json", *args, **kwargs))
 
+    def test_scoped_archive_inventory_and_preservation(self):
+        self.create()
+        table = "person-register.csv"
+        for label in ("before", "skills/example", "originals", "work-tmp", "node_modules"):
+            directory = self.w / "PrivateLocation" / label
+            directory.mkdir(parents=True)
+            shutil.copyfile(self.w / "registers" / table, directory / table)
+        summary = json.loads(self.cli("project", "open", "--brief", "--json"))
+        detail = summary["register_inventory"]
+        self.assertEqual(detail["eligible_archives"], 2)
+        self.assertNotIn("PrivateLocation", str(summary))
+        target = self.home / "all"
+        args = ("--all", "--include-archives", "--into", target, "--brief")
+        preview = self.sync(*args, profile=True)
+        self.assertNotIn("PrivateLocation", str(preview))
+        self.assertEqual(preview["inventory"]["files"], 7)
+        self.assertEqual(preview["inventory"]["included_archives"], 2)
+        self.assertFalse(preview["preservation_verified"])
+        held = self.w/"PrivateLocation"/"before"/table
+        original = held.read_bytes()
+        held.write_bytes(original.replace(b"One", b"PrivateOther"))
+        refusal = self.sync(*args, "--apply", preview["plan_sha256"], ok=False)
+        self.assertFalse(target.exists())
+        self.assertNotIn("Private", str(refusal))
+        held.write_bytes(original)
+        result = self.sync(*args, "--apply", preview["plan_sha256"], ok=False)
+        self.assertTrue(result["preservation_verified"])
+        self.assertFalse(result["ready"])
+        self.assertEqual(result["review_groups"], 2)
+        verified = self.sync(*args, "--verify", result["receipt_sha256"], ok=False)
+        self.assertEqual(result["inventory"],verified["inventory"])
+        self.assertTrue(verified["preservation_verified"])
+        self.assertNotIn("PrivateLocation", str(verified))
+        self.assertNotIn("groups", verified)
+        self.assertIn("review", verified)
+
+    def test_archive_review_triage(self):
+        self.create()
+        backup = self.w / "backup-1"
+        backup.mkdir()
+        name = "person-register.csv"
+        data = (self.w/"registers"/name).read_bytes()
+        (backup/name).write_bytes(data.replace(b"Two", b"Other")+b"P3,Third,A1\r\n")
+        folder = self.w / "Legacy"
+        folder.mkdir()
+        (folder/"search-log.csv").write_bytes(b"timestamp,action_id,action,operator,lang,url,query,method\n"
+            b"2020-03-01T10:12:34Z,abc,read,user,ru,https://example.invalid/,abc,GET\n"
+            b"not,a,search\n2020-03-02T10:12:34Z,abc,read,user\n")
+        plan = self.sync("--all","--into",self.home/"groups","--brief")
+        self.assertFalse(plan["preservation_verified"])
+        review = plan["review"]
+        self.assertEqual((review["changed_ids"],review["other_rows"]), (1,1))
+        self.assertEqual((review["converted_rows"],review["unparsed_rows"]), (1,2))
+        self.assertEqual(review["dated_fragments"],1)
+        self.assertEqual(review["other_fragments"],1)
+        self.assertFalse(review["coverage_inferred"])
+
     def test_receipt_must_differ_only_in_skill(self):
         import runpy
         api = runpy.run_path(str(test_case.CODE/"tools/register_groups.py"))

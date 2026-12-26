@@ -130,21 +130,64 @@ def relationship(row):
     return dict(row,relationship_type=target,person_a_id=b if reverse else a,person_b_id=a if reverse else b)
 
 
-def relationships(raw,boundary):
+BARE_ROLE = {"parent","father","mother","child","son","daughter"}
+
+
+def parent_context(files,boundary):
+    """Return eligible rows for a reviewed direction, never infer which person is the parent."""
+    records = boundary["register_records"]
+    claims = {r["claim_id"].strip():r for _,r in records("claims",files["claims-register.csv"])}
+    def ids(row,column):
+        return {s.strip() for s in re.split("[;,]",row.get(column,"")) if s.strip()}
+    def disputed(row):
+        return bool(ids(row,"contradicting_artifact_ids")) or row.get("status","").casefold().strip() in {
+            "rejected","refuted","disproved","contradicted","disputed","false"}
+    sources = {r["artifact_id"].strip() for _,r in records("artifacts",files["artifact-register.csv"])
+               if not lead_only(r) and not disputed(r)}
+    for line,row in records("relations",files[RELATIONS]):
+        if row["relationship_type"].strip().casefold() not in BARE_ROLE or disputed(row):
+            continue
+        people = {row["person_a_id"].strip(),row["person_b_id"].strip()}
+        supporting = ids(row,"supporting_artifact_ids") & sources
+        links = [claims[i] for i in ids(row,"claim_ids")]
+        if (len(people)==2 and "" not in people and not any(disputed(c) for c in links)
+                and any(people==ids(c,"subject_person_ids") and supporting & ids(c,"artifact_ids")
+                        and c.get("claim_text","").strip() for c in links)):
+            yield line
+
+
+def reviewed_parents(files,boundary,choices):
+    eligible = set(parent_context(files,boundary))
+    result = {}
+    for number,side in choices:
+        if (side not in {"A","B"} or not re.fullmatch("[1-9][0-9]{0,8}",number)
+                or int(number) in result or int(number) not in eligible):
+            raise ValueError("review a bare role with a joint claim and linked source")
+        result[int(number)] = side
+    return result
+
+
+def relationships(raw,boundary,*,parents=None):
     """Keep the original byte layout outside the corrected CSV cells."""
     changes = {}
     tasks = []
     summary = dict(corrected=0,reversed=0,agent_tasks=tasks)
     records = boundary["register_records"]
+    if parents:
+        summary.update(reviewed=[dict(line=k,parent=v) for k,v in sorted(parents.items())],
+                       kinship_verified=False,live_csv_changed=False)
+    def convert(line,row):
+        if not parents or line not in parents:
+            return relationship(row)
+        return relationship(dict(row,relationship_type="parent_of" if parents[line]=="A" else "child_of"))
     for index,(line,row) in enumerate(records("relations",raw)):
-        result = relationship(row)
+        result = convert(line,row)
         if result is not row:
             reverse = row["person_a_id"]!=result["person_a_id"]
             changes[index] = (result["relationship_type"].encode(),reverse)
             summary["reversed"] += int(reverse)
         elif (not row["relationship_type"].strip() or re.search(r"[\r\n]",row["relationship_type"]) or
-              row["relationship_type"].strip().casefold() in
-              {"parent","father","mother","child","son","daughter"} or
+              row["relationship_type"].strip().casefold() in BARE_ROLE or
               row["person_a_id"].strip()==row["person_b_id"].strip()):
             tasks.append(dict(line=line,action="resolve_direction_from_claims_and_sources"))
     if not changes:
@@ -168,7 +211,7 @@ def relationships(raw,boundary):
     updated = bytes(out)
     # Reparse and compare every cell. Additional columns, claims and confidence
     # survive direction changes, including multiline and quoted fields.
-    expected = ((line,relationship(row)) for line,row in records("relations",raw))
+    expected = ((line,convert(line,row)) for line,row in records("relations",raw))
     for before,after in zip(expected,records("relations",updated),strict=True):
         if before!=after:
             raise ValueError("relationship conversion mismatch")
@@ -230,6 +273,33 @@ def stored(db):
     return result
 
 
+def group_root(directory):
+    p = Path(directory)
+    return p.parent if p.name.casefold()=="registers" else p
+
+
+def other_roots(names, selected="registers", *, trees=True):
+    """Conservative boundaries even for a partial, noncanonical or otherwise unreadable case.
+
+    An exact CSV layout is needed for import. A case-insensitive marker already
+    suffices to keep the surrounding documents out of another case.
+    """
+    own = group_root(selected)
+    roots = set()
+    for key in names:
+        parent,_,name = key.rpartition("/")
+        lower = name.casefold()
+        if lower in TABLES:
+            if (parent or ".")!=selected or name not in TABLES:
+                roots.add(group_root(parent))
+        elif lower in {".krk-collection.json",".toolkit-v1",".research-store",".local-index",".research-archive"} or (
+                trees and lower.endswith((".ged",".gedcom",".gedz"))):
+            folder = Path(parent)
+            if folder!=own:
+                roots.add(folder)
+    return roots
+
+
 def inventory(source, *, package=False):
     names = set()
     def fail(error):
@@ -263,8 +333,12 @@ def scan(source, load, boundary, check_folder, *, inspect_json=False, package=Fa
     if nested and names.intersection(TABLES):
         raise ValueError("ambiguous register layout")
     prefix = "registers/" if nested else ""
+    roots = other_roots(names,"registers" if nested else ".")
+    if Path(".") in roots:
+        raise ValueError("ambiguous register spelling or layout")
     mapping = {prefix+name: name for name in TABLES if prefix+name in names}
-    mapping.update({name: name for name in names if document(name)})
+    mapping.update({name: name for name in names if document(name)
+                    and roots.isdisjoint(Path(name).parents)})
     reader = load("research", source)
     files = {key: reader.read(name, exact=True) for name, key in mapping.items()}
     for data in files.values():
@@ -438,7 +512,7 @@ def source_snapshot(row,inventory=None,retired=()):
 
 def lead_only(row):
     return bool(source_snapshot(row)) or any(row.get(k,"").strip().casefold()=="lead-only"
-                                           for k in ("status","directness"))
+                                           for k in ("status","directness","krk_copy_role"))
 
 
 def artifact_source(row):
@@ -446,6 +520,37 @@ def artifact_source(row):
     if source_snapshot(row):
         return dict(row,local_path="",source_url_or_path="",sha256="")
     return row
+
+
+def place_references(r,app,files,standard,incoming,plan):
+    """Resolve only explicitly requested, digest-pinned, same-case place sources."""
+    cards = app.load("place_cards",r.ROOT)
+    intake = app.load("intake",r.ROOT)
+    scan = intake._scan(r)
+    layout = "registers" if incoming is None or any(k.startswith("registers/") and
+             k.removeprefix("registers/") in TABLES for k in scan["files"]) else "."
+    allowed = app.load("place_discovery",r.ROOT).safe_scope(r,app,scan,layout)
+    local = intake.document_filter(r,app,app.load("local_index",r.ROOT),app.load("onboard_move",r.ROOT))
+    for path,raw in sorted(files.items()):
+        if not cards.CARD.fullmatch(path) or cards.OPEN.encode() not in raw:
+            continue
+        if not allowed(path):
+            raise ValueError("review nested case before exporting place cards")
+        card = cards.decode_card(path,raw,r)
+        for src in card["sources"].values():
+            if "path" not in src:
+                continue
+            key = src["path"]
+            if key in r.REGISTERS and key.removeprefix("registers/") in standard:
+                key = key.removeprefix("registers/")
+            if key in standard:
+                if standard[key]!=src["sha256"]:
+                    plan["gaps"].append(dict(reason="changed_place_source"))
+                continue
+            if not (allowed(key) and local(key) and key in scan["files"]):
+                plan["gaps"].append(dict(reason="place_source_outside_inventory"))
+                continue
+            yield "place",dict(local_path=key,sha256=src["sha256"])
 
 
 def material_plan(opt, r, app, files, revision, *, incoming=None, conversion=None):
@@ -459,6 +564,8 @@ def material_plan(opt, r, app, files, revision, *, incoming=None, conversion=Non
     intake = app.load("intake", r.ROOT)
     if opt.with_materials:
         plan["scope"] = "registered_local_materials"
+        if getattr(opt,"place_sources",False):
+            plan["place_sources"] = True
         if incoming is None:
             scoped = intake.scope(r, app)
             candidates = {key:key for key in scoped["documents"] | scoped["trees"]}
@@ -493,6 +600,8 @@ def material_plan(opt, r, app, files, revision, *, incoming=None, conversion=Non
             elif parts:
                 for key,digest in parts:
                     yield line,dict(local_path=key,sha256=digest)
+        if plan.get("place_sources"):
+            yield from place_references(r,app,files,standard,incoming,plan)
     selected = {}
     for line,row in material_rows():
         local = row.get("local_path", "")
@@ -557,12 +666,16 @@ def run(args, r, app, *, cards_v2=True, recheck=None):
         p.add_argument("--json", action="store_true")
         p.add_argument("--with-materials", action="store_true",
                        help="include registered local copies with --json")
+        p.add_argument("--place-sources", action="store_true",
+                       help="also review local attachments pinned by place cards with --with-materials")
         if cmd == "export":
+            p.add_argument("--parent-at",nargs=2,action="append",default=[],metavar=("LINE","A_OR_B"),
+                           help="after reviewing the claim and source, identify the parent for a bare role in this export only")
             p.add_argument("--original-relations", action="store_true",
                            help="preserve the source direction and spelling in a separate export")
             p.add_argument("--registered", action="store_true",
                            help="also review digest-verified local_path files in nested groups")
-            p.add_argument("--approve", metavar="SHA256", help="apply the reviewed materials plan")
+            p.add_argument("--approve", metavar="SHA256", help="apply the reviewed materials or direction plan")
         if cmd == "import":
             p.add_argument("sha256")
     sub.add_parser("audit").add_argument("--json", action="store_true")
@@ -573,9 +686,13 @@ def run(args, r, app, *, cards_v2=True, recheck=None):
     opt = parser.parse_args(args)
     if getattr(opt, "with_materials", False) and not opt.json:
         parser.error("--with-materials requires --json")
+    if getattr(opt,"place_sources",False) and not opt.with_materials:
+        parser.error("--place-sources requires --with-materials")
     if opt.action == "export":
-        if (opt.approve is not None or opt.registered) and not opt.with_materials:
-            parser.error("--approve and --registered require --with-materials")
+        if opt.parent_at and (opt.original_relations or not opt.json):
+            parser.error("use --parent-at only with --json and without --original-relations")
+        if (opt.approve is not None and not opt.parent_at or opt.registered) and not opt.with_materials:
+            parser.error("--approve requires a plan, --registered requires --with-materials")
     root = r.ROOT
     boundary = r.boundary
     if opt.action not in ("audit", "readiness"):
@@ -601,17 +718,28 @@ def run(args, r, app, *, cards_v2=True, recheck=None):
             with redirect_stdout(io.StringIO()):
                 r.verify_snapshot(db, True)
             files = stored(db)
+            if opt.action=="export" and any(document(k) for k in files):
+                inventory_state = app.load("intake",root)._scan(r)
+                foreign = other_roots(inventory_state["files"])
+                if any(not foreign.isdisjoint(Path(k).parents) for k in files if document(k)):
+                    raise ValueError("review overlapping cases before exporting documents")
             if opt.action=="export" and r.extended_format(db) and "search-log.csv" in files:
                 files["search-log.csv"] = app.load("search_once",root).project(db,r,files)[0]
             counts = audit(files, boundary)
             if opt.action == "export":
+                initial_relation = r.sha(files[RELATIONS])
                 if opt.original_relations:
                     files[RELATIONS] = original_relations(db,files[RELATIONS],boundary,strict=True)
                     conversion = dict(original=True,corrected=0,reversed=0,agent_tasks=[])
                 else:
-                    files[RELATIONS],conversion = relationships(files[RELATIONS],boundary)
+                    parents = reviewed_parents(files,boundary,opt.parent_at) if opt.parent_at else None
+                    files[RELATIONS],conversion = relationships(files[RELATIONS],boundary,parents=parents)
                 audit(files,boundary)
                 plan = material_plan(opt, r, app, files, r.revision(db),conversion=conversion)
+                if opt.parent_at:
+                    plan["source_relation_sha256"] = initial_relation
+                    plan["sha256"] = r.sha(json.dumps(["reviewed-parent-v1",r.workspace_id(),str(other),plan],
+                                                     sort_keys=True).encode())
             if opt.action == "audit" and opt.json:
                 _,projection = relationships(files[RELATIONS],boundary)
                 projection.update(projected=projection["corrected"],corrected=0,live_csv_changed=False)
@@ -645,7 +773,8 @@ def run(args, r, app, *, cards_v2=True, recheck=None):
                 print(json.dumps(dict(schema=1, sha256=digest, rows=counts, excluded=excluded,
                                       columns=column_report(files,boundary),importable=True,
                                       scope=plan["scope"] if opt.with_materials else "recognized_files_only",
-                                      first_run_argv=(["case","import",str(other),digest,"--with-materials","--json"]
+                                      first_run_argv=(["case","import",str(other),digest,"--with-materials","--json",
+                                                       *(["--place-sources"] if opt.place_sources else [])]
                                                       if opt.with_materials else ["start","--json","--into","NEW_DIRECTORY"]),
                                       review_exclusions=bool(excluded), warnings=plan["warnings"],
                                       relationships=plan["relationships"],
@@ -669,7 +798,7 @@ def run(args, r, app, *, cards_v2=True, recheck=None):
     if os.path.lexists(target) or any((p/app.MARK).exists() or (p/".research-store").exists()
                                      for p in target.parents):
         raise ValueError("use a new destination outside existing workspaces")
-    if opt.with_materials:
+    if opt.with_materials or (opt.action=="export" and opt.parent_at):
         app.check_folder(target.parent)
         if opt.action == "export" and opt.approve is None:
             print(json.dumps(dict(plan, published=False), sort_keys=True))
@@ -710,6 +839,13 @@ def run(args, r, app, *, cards_v2=True, recheck=None):
                 app.write_new(dest, data)
             if plan["materials"]:
                 copy_materials(r, app.load("research", stage), app, plan, files)
+            if opt.parent_at:
+                with closing(r.connect(r.DB)) as db, redirect_stdout(io.StringIO()):
+                    db.execute("begin")
+                    r.verify_snapshot(db,True)
+                    if r.revision(db)!=plan["revision"] or r.sha(stored(db)[RELATIONS])!=initial_relation:
+                        raise ValueError("review a fresh export")
+                    db.check_paths()
         guard_output()
         boundary["location"](target)
         publish(stage, target)

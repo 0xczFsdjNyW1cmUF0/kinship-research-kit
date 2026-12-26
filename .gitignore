@@ -16,6 +16,8 @@
 !/examples/benchmark.json
 !/examples/research-benchmark.md
 !/examples/card.json
+!/examples/place-source.md
+!/examples/place-card.json
 !/examples/sample.txt
 !/release.py
 !/toolkit.py
@@ -127,6 +129,12 @@
 !/tools/case_choice.py
 !/tools/test_case_choice.py
 !/tools/project_flow.py
+!/tools/places.py
+!/tools/place_cards.py
+!/tools/place_discovery.py
+!/tools/test_places.py
+!/tools/reconcile.py
+!/tools/test_reconcile.py
 !/tools/test_project_flow.py
 !/tools/agent_link.py
 !/tools/test_agent_link.py

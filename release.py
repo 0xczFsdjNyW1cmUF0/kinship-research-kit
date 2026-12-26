@@ -17,6 +17,7 @@ FILES = """
 .github/workflows/check.yml
 .gitattributes .gitignore AGENTS.md AGENT-SETUP.md LICENSE README.md README.ru.md MANUAL.md MANUAL.ru.md GUIDE.md GUIDE.en.md SECURITY.md
 examples/benchmark.json examples/research-benchmark.md examples/card.json examples/sample.txt release.py toolkit.py
+examples/place-source.md examples/place-card.json
 tools/skill_db.py
 tools/test_skill_db.py
 tools/case_choice.py
@@ -35,6 +36,8 @@ tools/lookup_session.py tools/investigate.py
 tools/link_discovery.py
 tools/link_media.py
 tools/link_repair.py
+tools/reconcile.py tools/test_reconcile.py
+tools/places.py tools/place_cards.py tools/place_discovery.py tools/test_places.py
 tools/link_archive.py
 tools/image_compare.swift
 tools/helper_skills.py

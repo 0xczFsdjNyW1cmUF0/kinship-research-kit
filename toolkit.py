@@ -350,12 +350,16 @@ def doctor(args):
         report["catalog"] = 1
         report["catalog_capture"] = True
         report["project_open_argv"] = ["project","open","--json"]
+        report["match_preview_argv"] = ["project","reconcile","--json","--brief"]
+        report["places_argv"] = ["project","places","--discover","--brief","--json"]
         report["optional_skills_argv"] = ["project","helpers","--json"]
         report["skill_update_check"] = ["project","compat","--json"]
         report["first_run"] = "project open --json"
         report["first_run_argv"] = ["project","open","--json"]
         report["isolated_migration_argv"] = ["project","open","--json","--into","NEW_DIRECTORY"]
-        report["private_summary"] = {"start":"--brief","local-first":"--brief"}
+        report["private_summary"] = {"start":"--brief","local-first":"--brief",
+                                     "project places":"--brief","project reconcile":"--brief",
+                                     "sync-registers --all":"--brief"}
         report["before_external_search"] = ["research","prepare","--claim","CLAIM_ID","--plan-stdin","--json"]
         report["case_columns"] = True
         report["import_preview"] = True
@@ -686,11 +690,13 @@ if __name__ == "__main__":
             stream.reconfigure(encoding="utf-8")
     if boundary:
         boundary["protect_output"]()
-    private_summary = ("investigate" in sys.argv or ("lookup" in sys.argv and any(arg.partition("=")[0] in ("--claim","--person","--file","--event","--session") for arg in sys.argv))
+    private_summary = ("investigate" in sys.argv or "--parent-at" in sys.argv
+                       or ("project" in sys.argv and any(k in sys.argv for k in ("places","reconcile")))
+                       or ("lookup" in sys.argv and any(arg.partition("=")[0] in ("--claim","--person","--file","--event","--session") for arg in sys.argv))
                        or ("--session" in sys.argv and "relink" in sys.argv)
                        or "--counts" in sys.argv
                        or ("--brief" in sys.argv and any(cmd in sys.argv for cmd in
-                           ("project","research","start","local-first","fact","duplicates"))))
+                           ("project","research","start","local-first","fact","duplicates","sync-registers"))))
     try:
         if private_summary:
             try:
@@ -714,3 +720,9 @@ if __name__ == "__main__":
             print(json.dumps(dict(schema=1,ready=False,error="check_private_inputs_and_permissions")))
             sys.exit(1)
         sys.exit("STOP: " + str(error))
+    except Exception:
+        if not private_summary:
+            raise
+        print(json.dumps(dict(schema=1,ready=False,error="private_operation_failed",
+                              next_action="verify_workspace_before_continuing")))
+        sys.exit(1)

@@ -12,6 +12,9 @@ import unicodedata
 
 windows = runpy.run_path(str(Path(__file__).with_name("windows_fs.py"))) if os.name == "nt" else None
 
+# These are sealed cross-case copies. Only a current register pin grants access.
+RECOVERY_BUNDLE = re.compile(r"recovered-[0-9a-f]{64}",re.I)
+
 POLICIES = ("AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md", "GEMINI.md",
             "AGENT.md", "INSTRUCTIONS.md", "COPILOT-INSTRUCTIONS.md", "SKILL.md", "SECURITY.md",
             "SYSTEM.md", "PROMPT.md", ".cursorrules", ".windsurfrules",

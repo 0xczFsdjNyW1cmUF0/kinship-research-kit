@@ -13,7 +13,7 @@ from pathlib import Path
 
 def main(command,args,r,app,recheck):
     parser = argparse.ArgumentParser(prog=command,allow_abbrev=False)
-    actions = ("open","close","link","relink","repair","compat","resume","recover","helpers") if command=="project" else ("prepare","record","migrate-log")
+    actions = ("open","close","link","relink","repair","reconcile","places","compat","resume","recover","helpers") if command=="project" else ("prepare","record","migrate-log")
     parser.add_argument("action",choices=actions)
     parser.add_argument("args",nargs=argparse.REMAINDER)
     a = parser.parse_args(args)
@@ -21,6 +21,8 @@ def main(command,args,r,app,recheck):
         return app.load("helper_skills",r.ROOT).main(a.args,r,app,recheck)
     if a.action=="recover":
         return app.load("migration_recovery",r.ROOT).main(a.args,r,app,recheck)
+    if a.action in ("reconcile","places"):
+        return app.load(a.action,r.ROOT).main(a.args,r,app,recheck)
     if a.action in ("link","relink","repair","compat"):
         module = {"link":"agent_link","relink":"relink","repair":"link_repair","compat":"skill_changes"}[a.action]
         return app.load(module,r.ROOT).main(a.args,r,app,recheck)
@@ -256,6 +258,49 @@ def research(a,action,r,app,guard,report,finish,policy_sha256):
     return finish("export_and_reconcile",0)
 
 
+def close_project(a,r,app,report,rev,pending,check,finish):
+    def stable():
+        check()
+        with closing(r.connect(r.DB)) as db:
+            if r.revision(db)!=rev:
+                raise ValueError("revision changed")
+    if a.export and not report["active_case"]:
+        return finish("standalone_documents_use_store_backup",2)
+    if a.revision is None:
+        report["append_argv"] = ["--revision",str(rev)]
+        return finish("review_close",0)
+    if a.revision!=rev:
+        return finish("revision_changed",2)
+    if a.export:
+        app.load("onboard",r.ROOT).checked_output(str(a.export),r,app)
+    stable()
+    r.private(r.ARCH)
+    with closing(r.connect(r.DB)) as db, redirect_stdout(io.StringIO()):
+        path,digest = r.backup(db)
+    report.update(backup_verified=r.sha(path.read_bytes())==digest,backup_sha256=digest,
+                  external_materials_included=False)
+    if not a.brief:
+        report["backup"] = str(path)
+    stable()
+    if not report["backup_verified"]:
+        return finish("check_backup",2)
+    report["index_verified"] = refresh_index(r,app)
+    stable()
+    if not report["index_verified"]:
+        return finish("check_index",2)
+    if a.export:
+        with redirect_stdout(io.StringIO()):
+            r.case_format["run"](["export",str(a.export)],r,app,recheck=stable)
+        stable()
+        report["export_created"] = True
+    if pending:
+        report["export_steps"] = ["verify_new_export_against_skill_registers" if a.export else
+                                  "export_to_new_directory","review_and_reconcile_csv",
+                                  "rebuild_skill_snapshot","reopen_with_verified_snapshot"]
+    report.update(ready=not pending,closed=not pending)
+    return finish("reconcile_export" if pending else "closed",2 if pending else 0)
+
+
 def lifecycle(action,args,r,app,recheck):
     a = options(action,args,app)
     def isolated_log():
@@ -294,6 +339,7 @@ def lifecycle(action,args,r,app,recheck):
         report.update(status=state["status"],progress=state["progress"],manual_review=len(state["manual_review"]) if a.brief else state["manual_review"],
                       ready=state["ready"] and compatible,local_ready=state["local_ready"],
                       local_work_ready=state["local_work_ready"] and compatible,
+                      place_work_ready=state["place_work_ready"] and compatible,
                       optional_review=state["optional_review"],
                       attention=state["attention"],transfer_verified=state["transfer_verified"],
                       exclusion_summary=state["exclusion_summary"],
@@ -307,6 +353,7 @@ def lifecycle(action,args,r,app,recheck):
     policy = app.load("agent_link",r.ROOT).inspect_instructions(r,app)
     visit_pin = r.sha(json.dumps([policy["review_sha256"],info],sort_keys=True).encode())
     if action=="open":
+        report["environment_review"] = app.load("agent_link",r.ROOT).portability(r,info.get("version"),app.KIT_VERSION)
         report["instruction_review"] = policy if not a.brief else {
             k:policy[k] for k in ("managed","conflict","conflicts","launcher_present","launcher_executed",
                                    "next_action","update_available")}
@@ -341,6 +388,8 @@ def lifecycle(action,args,r,app,recheck):
                 raise ValueError("skill changed during migration")
         code,result = capture(app.load("intake",r.ROOT).main,options_in,r,app,guard,visit_pin)
         report.update(result)
+        if result.get("place_work_ready"):
+            report["destination_places_argv"] = ["project","places","--discover","--documents","--brief","--json"]
         if a.brief:
             report.pop("optional_skills_argv",None)
             report["optional_skills_after_full_preview"] = True
@@ -373,7 +422,28 @@ def lifecycle(action,args,r,app,recheck):
     sync = app.load("register_sync",r.ROOT)
     scan,existing,groups = sync.discover(r,app)
     report.update(register_sets=len(groups),active_case="registers" in groups)
+    if action=="open":
+        report["register_inventory"] = sync.overview(scan,groups)
+        report["places_argv"] = ["project","places","--discover","--brief","--json"]
     if not r.case_format["REQUIRED"].issubset(groups.get("registers",())):
+        report["active_case"] = False
+        if (existing and not getattr(a,"apply",None) and not (set(groups)-{"registers"})
+                and not scan["excluded_groups"]):
+            with closing(r.connect(r.DB)) as db:
+                db.execute("begin")
+                with redirect_stdout(io.StringIO()):
+                    r.verify_snapshot(db,True)
+                places,invalid = app.load("place_cards",r.ROOT).cards(db,r,scan)
+                if not r.validate_case(db) and (r.extended_format(db) or places):
+                    report.update(mode="documents_only",place_work_ready=True,revision=r.revision(db),
+                                  historical_places=dict(cards=len(places),invalid=invalid,person_required=False),
+                                  places_argv=["project","places","--discover","--documents","--brief","--json"])
+                    db.check_paths()
+                    check()
+                    if action=="close":
+                        db.rollback()
+                        return close_project(a,r,app,report,report["revision"],False,check,finish)
+                    return finish("review_place_sources",0)
         report["next_argv"] = ["project","open","--json","--into","NEW_DIRECTORY"]
         return finish("select_complete_case",2)
     sync_args = ["--group","registers","--json"]
@@ -405,6 +475,9 @@ def lifecycle(action,args,r,app,recheck):
             return finish("revision_changed",2)
         if action=="open" and state["cards_v2"]:
             files = r.case_format["stored"](db)
+            place_cards = app.load("place_cards",r.ROOT)
+            places,invalid = place_cards.cards(db,r,scan)
+            report["historical_places"] = dict(cards=len(places),invalid=invalid,person_required=False)
             fmt = r.case_format
             _,conversion = fmt["relationships"](files[fmt["RELATIONS"]],r.boundary)
             if conversion["corrected"] or conversion["agent_tasks"]:
@@ -416,46 +489,15 @@ def lifecycle(action,args,r,app,recheck):
                 report["history_rows"] = len(history)
                 report["history_preview_argv"] = ["research","migrate-log","--json","--brief",
                                                   "--revision",str(rev),"--author","LOCAL"]
+    if action=="close":
+        report.update(local_ready=True)
+        return close_project(a,r,app,report,rev,pending,check,finish)
     def stable():
         check()
         with closing(r.connect(r.DB)) as db:
             if r.revision(db)!=rev:
                 raise ValueError("revision changed")
     report.update(local_ready=True)
-    if action=="close":
-        if a.revision is None:
-            report["append_argv"] = ["--revision",str(rev)]
-            return finish("review_close",0)
-        if a.revision!=rev:
-            return finish("revision_changed",2)
-        if a.export:
-            app.load("onboard",r.ROOT).checked_output(str(a.export),r,app)
-        stable()
-        r.private(r.ARCH)
-        with closing(r.connect(r.DB)) as db, redirect_stdout(io.StringIO()):
-            path,digest = r.backup(db)
-        report.update(backup_verified=r.sha(path.read_bytes())==digest,backup_sha256=digest,
-                      external_materials_included=False)
-        if not a.brief:
-            report["backup"] = str(path)
-        stable()
-        if not report["backup_verified"]:
-            return finish("check_backup",2)
-        report["index_verified"] = refresh_index(r,app)
-        stable()
-        if not report["index_verified"]:
-            return finish("check_index",2)
-        if a.export:
-            with redirect_stdout(io.StringIO()):
-                r.case_format["run"](["export",str(a.export)],r,app,recheck=stable)
-            stable()
-            report["export_created"] = True
-        if pending:
-            report["export_steps"] = ["verify_new_export_against_skill_registers" if a.export else
-                                      "export_to_new_directory","review_and_reconcile_csv",
-                                      "rebuild_skill_snapshot","reopen_with_verified_snapshot"]
-        report.update(ready=not pending,closed=not pending)
-        return finish("reconcile_export" if pending else "closed",2 if pending else 0)
     report["index_verified"] = app.load("onboard_check",r.ROOT).index_status(r,app)["verified"]
     if a.snapshot_dir:
         app.check_folder(a.snapshot_dir)
@@ -508,6 +550,8 @@ def lifecycle(action,args,r,app,recheck):
         report["recovery_argv"] = ["project","relink","--recover","--json"]+(["--brief"] if a.brief else [])
         report["review_argv"] = ["project","relink","--investigate","--brief","--json"]
         report["repair_preview_argv"] = ["project","repair","--request","FILE","SHA256","--json"]
+    if counts["unresolved"]:
+        report["match_preview_argv"] = ["project","reconcile","--json","--brief"]
     if changed:
         return finish("review_changed_material_pins",2)
     if counts["conflict"] or counts["invalid_digest"]:

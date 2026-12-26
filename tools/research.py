@@ -105,14 +105,20 @@ def paths(existing=()):
 def canonical(key):
     return unicodedata.normalize("NFD",key).casefold()
 
-def verified_digests(keys, *, limit=None):
+def verified_digests(keys, *, limit=None, consume=None):
     """Check exact names twice per group of siblings, using pinned directories."""
     checked = {}
+    def collect(key,raw):
+        digest = checked[key] = sha(raw)
+        if consume is not None:
+            # Callers accumulate private candidates only. Do not publish any
+            # observations until all parent and file rechecks have succeeded.
+            consume(key,raw,digest)
     for _,group in itertools.groupby(sorted(keys), key=lambda k:Path(k).parent):
         paths = list(group)
         if boundary["windows"] or len(paths)<=2:
             for key in paths:
-                checked[key] = sha(read(key,exact=True,limit=limit))
+                collect(key,read(key,exact=True,limit=limit))
             continue
         with contextlib.ExitStack() as stack:
             parents = {}
@@ -130,7 +136,7 @@ def verified_digests(keys, *, limit=None):
                     raise ValueError("replaced batch input")
                 return info
             for key in paths:
-                checked[key] = sha(read(key,exact=True,_check_name=check_name,limit=limit))
+                collect(key,read(key,exact=True,_check_name=check_name,limit=limit))
             # Re-enumerate the exact directories and recheck all edges from
             # leaves to root. No name or digest cache survives this call.
             for pinned,original,_,children in reversed(parents.values()):
@@ -696,13 +702,16 @@ def check_branch(key):
     if not re.fullmatch(r'[\w-]+',key): raise ValueError('branch key')
 
 # Only trusted schema field names and fixed diagnostics may appear in rejections.
-UNSAFE_CARD=re.compile(
-    r'://|//(?!(?:фонд|опись|дело)\s+(?:No)?\s*\d)[^\s/]|(?:\bwww\.|\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}[:/])|password|bearer\s+|\b(?:basic|digest)\s+[A-Za-z0-9+/]{8,}={0,2}'
+UNSAFE_CREDENTIAL=re.compile(
+    r'password|bearer\s+|\b(?:basic|digest)\s+[A-Za-z0-9+/]{8,}={0,2}'
     r'|(?:api[\s_-]*key|token|secret|passwd|pwd|authorization|cookie|private[\s_-]*key)\s*["\']?\s*[:=]'
     r'|\b(?:session(?:[\s_-]*id)?|api[\s_-]*key|sid|jsessionid|phpsessid)["\x27]?\s*[:=]'
     r'|\b(?:api[\s_-]*key|session[\s_-]*id)\s+\S+|[^\s/:@]+:[^\s/@]+@[^\s/@]+'
     r'|\b(?:aws_secret_access_key|aws_access_key_id|aws_session_token|authorization|client[\s_-]*secret|(?:(?:api|access|refresh)[\s_-]*)?token)(?:["\x27]?\s*[:=]|\s+\S+)'
     r'|-{5}BEGIN [^\n]*PRIVATE KEY-----',re.IGNORECASE)
+UNSAFE_CARD=re.compile(
+    r'://|//(?!(?:фонд|опись|дело)\s+(?:No)?\s*\d)[^\s/]|(?:\bwww\.|\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}[:/])|'
+    +UNSAFE_CREDENTIAL.pattern,re.IGNORECASE)
 
 def validate_payload(payload, extended=False):
     if not isinstance(payload,dict): raise ValueError('invalid record')
@@ -1085,6 +1094,11 @@ def project_verified(db,a,*,search_plan=None):
                 entries = context.biography(a.term,offset=a.offset if a.biography else 0,
                                              limit=a.limit if a.biography else 0)
                 result["biographical_artifacts"] = entries["total"]
+                from types import SimpleNamespace
+                geography = runpy.run_path(str(Path(__file__).with_name("place_cards.py")))
+                hint = geography["person_hint"](db,SimpleNamespace(**globals()),reg,a.term)
+                if hint:
+                    result["place_context"] = hint
             if found and a.biography:
                 result.update(details_omitted=False,biography=entries,
                               next_action="review_biographical_sources_and_claims")

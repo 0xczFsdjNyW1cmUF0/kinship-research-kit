@@ -364,6 +364,75 @@ python3 -IB -X utf8 toolkit.py --workspace "$w" catalog find "$catfile" CATALOG_
 
 Compare the citation, page and actual file. A mention is a lead. Kit does not transcribe handwriting automatically or edit the tree. Rebuild under a new name after changes.
 
+## Historical geography
+
+Two families lived in the same village. Which church recorded births in 1895? Record the village once, even if nobody is in the tree yet. Reuse its history for both families. Track the search for each person separately.
+
+### Find existing work
+
+```sh
+python3 -IB -X utf8 toolkit.py --workspace "$w" project places --discover --json --brief
+python3 -IB -X utf8 toolkit.py --workspace "$w" project places --discover --name Белое --year 1895 --documents --json
+```
+
+The first command counts leads in saved material, including stored copies whose original file was retired. The second also checks eligible files in the active case and reuses local print OCR. Add `--also OLD_NAME` for spellings, `--history` for superseded versions or `--tree PATH SHA256` for event places in one reviewed local GEDCOM. Use a relative tree path. `--pdf` with `--documents` requests sandboxed PDF text extraction where available. There is no network lookup. Only review private text locally.
+
+Follow `next_offset` and `next_unread_offset` independently with `--offset`. Check the original line or field, page or frame. An extracted line refers to the extracted text. Read uncertain handwriting yourself. Discovery groups identical wording and keeps locations. It never writes a historical conclusion. A missing result can mean a file was skipped or text was unreadable.
+
+### Try a village without a person
+
+Use the new practice workspace from [Your first note](#your-first-note) with the same `w`. Read the [fictional directory](examples/place-source.md) and [example card](examples/place-card.json). Run from the trusted Kit folder. Stop if either destination file or the practice review folder already exists. These commands use a POSIX shell.
+
+```sh
+umask 077
+mkdir -p "$w/sources"
+mkdir -m 700 "$HOME/Place-Practice"
+cp -n examples/place-source.md "$w/sources/directory.md"
+cp -n examples/place-card.json "$HOME/Place-Practice/card.json"
+card="$HOME/Place-Practice/card.json"
+python3 -IB -X utf8 toolkit.py --workspace "$w" store drift --json
+```
+
+Take `REV` and `SOURCE_SHA` from the drift report for `sources/directory.md`. Check each result before continuing. Import only the expected new file with no reported loss. The hash of the JSON file goes in `CARD_SHA`.
+
+```sh
+python3 -IB -X utf8 toolkit.py --workspace "$w" store import --base REV --author reader --file sources/directory.md SOURCE_SHA --preview
+python3 -IB -X utf8 toolkit.py --workspace "$w" store import --base REV --author reader --file sources/directory.md SOURCE_SHA
+python3 -IB -X utf8 toolkit.py --workspace "$w" store verify --live
+shasum -a 256 "$card"
+python3 -IB -X utf8 toolkit.py --workspace "$w" project places --record "$card" CARD_SHA --json
+```
+
+Check the source lines and the four statements. Use `plan_sha256` from this preview for `PLAN_SHA`. Applying creates a backup and writes a versioned note at `sources/place-L1.md`.
+
+```sh
+python3 -IB -X utf8 toolkit.py --workspace "$w" project places --record "$card" CARD_SHA --apply PLAN_SHA --json
+python3 -IB -X utf8 toolkit.py --workspace "$w" project places --name Белое --year 1895 --event birth --faith orthodox --json
+```
+
+The sample returns `parish_supported=true` and `book_located=false`. The directory identifies the parish. It gives no book number and establishes no birth. Asking for 1896 returns no supported answer. A document's publication date alone gives no range of jurisdiction.
+
+### Keep the next search short
+
+Use a permanent ID for each distinct settlement. Narrow homonyms with `--area` or `--id`, add `--person ID` for a register person and `--kind parish` for one topic. Names and spelling variants are leads. Inspect `ambiguous`, `conflicts`, `source_gaps`, `unresolved_links` and `needs_reading` before relying on a result. `ready` for a query never certifies kinship.
+
+For several questions, send a JSON array to `project places --batch --json` on standard input. For example, the second question asks for the remaining pages in a particular edition.
+
+```json
+[{"id":"L1","kind":"parish","year":1895,"event":"birth","faith":"orthodox"},
+ {"id":"L1","series":"book1","edition":"scan1","year":1895,"event":"birth","faith":"orthodox","pages":[1,12]}]
+```
+
+For a shared check, `coverage.shared_remaining` lists pages still to read. A personal question adds `"person":"P1"` if that ID exists. Now `coverage.remaining` counts only the work for this person. A different edition or question can reopen the whole range. Neither a shared reading nor an index closes another family's question.
+
+For your own case, copy the JSON template to a private folder outside the workspace. Give every statement a source and exact locator. Use `year` for one known date or `start` and `end` for an evidenced interval. Keep hypotheses and conflicting readings separate. Reuse the same origin `group` for copies. For an external reference without bytes, substitute `citation` for `path`, `sha256` and `line`. It stays unverified. For an active file outside the store use `--documents` on preview, application and queries.
+
+Update a generated card only after comparing the old source and the new JSON. Preview with `--previous OLD_CARD_SHA256` and repeat with the new plan digest. A repeated identical card returns `unchanged=true`. Keep any handwritten additions and use a reviewed manual edit for a customized note. To transfer attached place sources add `--with-materials --place-sources --json` on export, inspection and import. Retain the originals and the full working backup.
+
+
+**Interrupted while saving a card?** Keep the preview, `card_sha256`, original revision, backup and both files. Check `store drift --json`. If SQLite still has that revision and the only change is the exact planned note with the planned hash, review `store import --base REV --author reader --file sources/place-L1.md CARD_SHA256 --preview` using your ID. Only after a clean preview with no loss, remove `--preview` and verify with `store verify --live` and `project places --id L1 --json`. The expected hash is the generated Markdown hash. The JSON input has a different hash. On any mismatch, stop and compare a separate restore. Never replay a write blindly.
+
+
 ## CSV registers
 
 For a standard case you need `person-register.csv`, `relationship-register.csv`, `artifact-register.csv`, `claims-register.csv` and `search-log.csv`. Other spreadsheets require column mapping first.

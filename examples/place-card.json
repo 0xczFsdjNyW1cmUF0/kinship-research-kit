@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "id": "L1",
+  "label": "Белое",
+  "area": "Северный уезд",
+  "type": "село",
+  "question": "Где искать записи о рождении в 1895 году?",
+  "sources": {
+    "S1": {
+      "path": "sources/directory.md",
+      "sha256": "ea9d95a8f9ff8248612a41b7676d087e22120234df1a973d1d828573a7acf6e5",
+      "line": 2,
+      "locator": "Строка 2",
+      "role": "reference",
+      "group": "directory-1895",
+      "published": 1895,
+      "checked": "2026-03-15"
+    },
+    "S2": {
+      "path": "sources/directory.md",
+      "sha256": "ea9d95a8f9ff8248612a41b7676d087e22120234df1a973d1d828573a7acf6e5",
+      "line": 3,
+      "locator": "Строка 3",
+      "role": "reference",
+      "group": "directory-1895",
+      "published": 1895,
+      "checked": "2026-03-15"
+    }
+  },
+  "statements": [
+    {"kind": "name", "value": "Бѣлое", "year": 1895, "source": "S1", "status": "documented"},
+    {"kind": "district", "value": "Северный уезд", "year": 1895, "source": "S1", "status": "documented"},
+    {"kind": "volost", "value": "Зелёная волость", "year": 1895, "source": "S1", "status": "documented"},
+    {"kind": "parish", "value": "Воскресенский храм", "faith": "orthodox", "event": "birth",
+     "year": 1895, "source": "S2", "status": "documented"}
+  ]
+}

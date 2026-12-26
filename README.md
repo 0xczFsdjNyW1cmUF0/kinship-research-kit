@@ -33,6 +33,7 @@ Two ways to save time and context on 100 known IDs, with the same 947 matches.
 |---|---|
 | Start with years of unsorted files | Inventory the folder, group related materials and preview a transfer into a new workspace. See which texts were skipped and why. Keep originals and a receipt for recovery. |
 | Find a fact | Search names, places, dates and events. Follow a GEDCOM citation to a local copy. Keep family testimony, hypotheses and contradictory readings distinct. |
+| Find the right parish | Reuse research about a settlement across families. Check its name, district, parish and registry for the event year. See which pages still need a personal search. |
 | Repair a broken link | Verify individual files and multi-file references, search selected backups, compare archive and frame numbers. Preview a repair, then apply or undo the reviewed batch. |
 | Avoid repeating a search | Bring in the old log once. See reviewed ranges and gaps from confirmed search events, reserve work across agents and return a linked attempt to the skill’s follow-up list. |
 | Keep working after a skill update | Kit checks the installed files offline. A version bump or an update to recognized regional guides can leave local work and data exchange available. It also fixes explicit relationship direction on import and keeps the original. |
@@ -45,7 +46,7 @@ Two ways to save time and context on 100 known IDs, with the same 947 matches.
 
 **Old exports and notes.** On first use, Kit skips software and models, screens logs and JSON for research leads and checks backup contents for duplicates. It can repair unambiguous child–family backlinks in a separate copy. Earlier exports stay in history. Kit keeps them out of the selected tree and does not ask you to reconsider old hypotheses.
 
-**Recovery on a real project copy.** Of 89 entries, 52 already had verified files. An agent checked the contents and provenance of six more and linked them with `project repair`. Kit verified 58 links and left 31 open, including two flagged hash conflicts. A file match alone cannot establish kinship.
+**Recovery on a real project copy.** An agent checked the source and contents of six additional files, bringing verified links from 52 to 58 of 89. The remaining 31 include references without a local original and candidates requiring review. A file match alone cannot establish kinship.
 
 **Ready for local work?** After migration, check `transfer_verified` and `local_work_ready`. You can work on the verified subset while `optional_review` lists outstanding items. Keep both folders and the original receipt until review is complete. A successful import refreshes an existing index. If that step fails after the write, keep the reported revision and check the index before continuing.
 
@@ -111,6 +112,9 @@ Ask your agent to follow [setup](AGENT-SETUP.md), run `project open --json` and 
 | Check related claims from a reviewed case at entry | `investigate --visit --registered --claims C1 C2` | `"close":"review_close"` |
 | Review a claim and its search history | `investigate --registered`, stdin `{"claim":"C1"}` | `"repeat_decision":"not_checked"` |
 | Check a historical copy separately | `sync-registers --all --recover-from OLD --into NEW --json` | `"written":false` |
+| Find place research, even without a family tree | `project places --discover --json --brief` | `"automatic_claims":false` |
+| Check a reviewed parish for a birth | `project places --name Белое --year 1895 --event birth --faith orthodox --json` | `"parish_supported":true` in the [worked example](MANUAL.md) |
+| Preview local matches for unbound records | `project reconcile --brief --json` | `"written":false` |
 | Check one claim’s files | `lookup --claim C1 --registered` | `"primary_verified":1` |
 | Open an event citation | `fact CAT HASH I1 BIRT --json` | `"verified_fact":false` |
 | Check for earlier work | `store check-search --brief --json < plan.json` | `"gaps":[[21,25]]` |

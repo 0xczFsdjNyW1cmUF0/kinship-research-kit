@@ -238,16 +238,7 @@ def historical(r, app, scan, entries, directory):
     index = app.load("local_index",r.ROOT)
     allowed = app.load("intake",r.ROOT).document_filter(r,app,index,move)
     root = move.root_of(directory)
-    all_groups = app.load("register_sync",r.ROOT).groups_from_scan(r,scan)
-    other = {move.root_of(group) for group in all_groups if group!=directory}
-    # A nested collection remains isolated even if its register files are absent.
-    for folder,names_in_folder in scan["names"].items():
-        relative = folder.relative_to(r.ROOT)
-        if relative==root or not relative.is_relative_to(root):
-            continue
-        if any(n.casefold()==".krk-collection.json" or n.casefold().endswith((".ged",".gedcom"))
-               for n in names_in_folder):
-            other.add(relative)
+    other = r.case_format["other_roots"](scan["files"],directory)
     require(root.parts and root not in other and not any(
         p.startswith(".") or p.casefold() in move.RESERVED | index.SKIP | {"before"} for p in root.parts),
         "ambiguous or protected historical root")
@@ -350,10 +341,10 @@ def historical(r, app, scan, entries, directory):
                 coverage_complete=False,register_modified=False)
 
 
-def inspect(r, app, target, recheck, include, recover_from=None):
+def inspect(r, app, target, recheck, include, recover_from=None, *, include_archives=False):
     recheck()
     sync = app.load("register_sync", r.ROOT)
-    scan, existing, groups = sync.discover(r, app, include=include)
+    scan, existing, groups = sync.discover(r, app, include=include, include_archives=include_archives)
     require(groups, "no eligible register groups")
     fmt = r.case_format
     compat = app.load("skill_changes", r.ROOT)
@@ -421,7 +412,7 @@ def inspect(r, app, target, recheck, include, recover_from=None):
                   skill_sha256=r.sha(encode(skill)), policy_sha256=instructions["review_sha256"],
                   target_sha256=r.sha(str(target).encode()), counts=dict(Counter(x["mode"] for x in entries)),
                   scope="registers_only", excluded_groups=scan["excluded_groups"],
-                  explicitly_included=sorted(include), history_transferred=False, materials_transferred=False,
+                  explicitly_included=scan["included_archives"], history_transferred=False, materials_transferred=False,
                   kinship_verified=False, network_authorized=False)
     if recover_from is not None:
         history = historical(r,app,scan,entries,recover_from)
@@ -579,6 +570,79 @@ def verify_groups(r, app, parent, plan, pin):
     require(expected==stored,"receipt or isolated register group changed")
 
 
+def review_summary(r,plan):
+    """Derive triage from pinned bytes without changing previously issued receipts."""
+    groups = {g["directory"]:g for g in plan["groups"]}
+    counts = dict.fromkeys(("converted_rows","unparsed_rows","dated_fragments","other_fragments",
+                            "changed_ids","other_rows","matched_rows","uncompared_rows",
+                            "direction_tasks","converted_cases","historical_copies"),0)
+    steps,directions,ledger = [],[],[]
+    for group in groups.values():
+        tasks = len(group.get("relationships",{}).get("agent_tasks",()))
+        counts["direction_tasks"] += tasks
+        step = "check_relationship_sources" if tasks else None
+        outcome = dict(group=group["destination"],mode=group["mode"],active=group["active"],
+                       files=len(group["files"]),records=sum(group["rows"].values()),
+                       references_valid=group["references_valid"])
+        ledger.append(outcome)
+        if tasks:
+            eligible = set(r.case_format["parent_context"](checked_files(r,group),r.boundary))
+            for task in group["relationships"]["agent_tasks"]:
+                directions.append(dict(group=group["destination"],line=task["line"],
+                     check_endpoints_claim_and_source=True,reviewable_parent=task["line"] in eligible))
+        conversion = group.get("search_conversion")
+        if conversion:
+            outcome.update(converted=conversion["converted"],unparsed=conversion["unparsed"],
+                           importable=conversion["importable"])
+            counts["converted_rows"] += conversion["converted"]
+            counts["unparsed_rows"] += conversion["unparsed"]
+            counts["converted_cases"] += int(conversion["importable"])
+            step = "review_converted_registers" if conversion["importable"] else "keep_activity_separate"
+            if conversion["unparsed"]:
+                raw = checked_files(r,group)[LOG]
+                _,_,left = convert_search(r,raw)
+                require(r.sha(left)==group["derived"]["search-log.unparsed.jsonl"])
+                for item in left.splitlines():
+                    # Preserve unrecognised records verbatim. A timestamp alone cannot
+                    # establish the question, target person or pages examined.
+                    text = json.loads(item)["raw"].lstrip(' "\t')
+                    counts["dated_fragments" if re.match(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T| |,)",text)
+                           else "other_fragments"] += 1
+                step = "review_preserved_fragments"
+        history = group.get("historical")
+        if history:
+            outcome.update(comparison=history["classification"],matched=history["matched"],unique=history["unique"])
+            counts["matched_rows"] += history["matched"] or 0
+            if history["classification"] in ("predecessor","empty"):
+                counts["historical_copies"] += 1
+                step = step or "retain_predecessor"
+            if not history["baseline"]:
+                counts["uncompared_rows"] += history["rows"]
+            elif history["unique"]:
+                base = groups[history["baseline"]]
+                before = checked_files(r,base)
+                _,changes = historical_rows(r,checked_files(r,group),group,base)
+                require(r.sha(changes)==group["derived"]["historical-unique.jsonl"])
+                ids = {}
+                for line in changes.splitlines():
+                    change = json.loads(line)
+                    name = change["file"]
+                    kind = r.case_format["TABLES"][name]
+                    identifier = r.boundary["FIELDS"][kind].split()[0]
+                    def key(row):
+                        return row[identifier].strip(), row["seq"].strip() if kind=="history" else ""
+                    if name not in ids:
+                        ids[name] = {key(row) for _,row in r.boundary["register_records"](kind,before[name])} if name in before else set()
+                    counts["changed_ids" if key(change["row"]) in ids[name] else "other_rows"] += 1
+                step = "compare_historical_values"
+        if step or not group["references_valid"]:
+            steps.append(dict(group=group["destination"],action=step or "review_missing_or_invalid_registers"))
+    review = dict(counts,coverage_inferred=False,actions=steps,sets=ledger,directions=directions)
+    if any(entry["reviewable_parent"] for entry in directions):
+        review["after_direction_review_argv"] = ["case","export","NEW_DIRECTORY","--json","--parent-at","LINE","A_OR_B"]
+    return review
+
+
 def main(a, r, app, recheck):
     """One publish step, with a plan-bound, independently verifiable receipt."""
     external = app.load("materials", r.ROOT).external
@@ -591,11 +655,17 @@ def main(a, r, app, recheck):
         recheck()
         app.check_folder(target.parent)
         require(os.path.samestat(parent, target.parent.lstat()) and target.parent.resolve()==target.parent)
-    plan = inspect(r, app, target, guard, a.include_group, a.recover_from)
+    def examine():
+        return inspect(r, app, target, guard, a.include_group, a.recover_from,
+                       include_archives=a.include_archives)
+    plan = examine()
     pin = r.sha(encode(plan))
     manual = sum(not x["references_valid"] for x in plan["groups"])
     report = dict(plan, plan_sha256=pin, review_groups=manual, ready=False, written=False,
                   registers_verified=False, next_action="review_group_boundaries_and_apply")
+    report["inventory"] = dict(groups=len(plan["groups"]),files=sum(len(g["files"]) for g in plan["groups"]),
+                               included_archives=len(plan["explicitly_included"]),excluded=plan["excluded_groups"])
+    report["review"] = review_summary(r,plan)
     recovery = plan.get("historical_recovery")
     if recovery:
         report["material_review_required"] = True
@@ -612,7 +682,7 @@ def main(a, r, app, recheck):
             receipt_pin = r.sha(receipt)
             app.write_new(stage / RECEIPT, receipt)
             verify_groups(r, app, stage, plan, receipt_pin)
-            require(inspect(r, app, target, guard, a.include_group, a.recover_from) == plan)
+            require(examine() == plan)
             external(str(target), r, app, new=True)
             require(shutil.disk_usage(stage).free >= RESERVE, "disk reserve")
             guard()
@@ -635,5 +705,15 @@ def main(a, r, app, recheck):
         if recovery:
             report.update(materials_transferred=bool(recovery["unique_files"]),
                           next_action="review_inert_groups_and_materials" if manual else "review_materials")
+    report["preservation_verified"] = report["registers_verified"]
+    report["all_groups_preserved"] = report["registers_verified"] and not plan["excluded_groups"]
+    report["active_case_replaced"] = False
+    if a.brief:
+        report = {key:report[key] for key in (
+            "schema","source_revision","plan_sha256","receipt_sha256","inventory","counts","ready",
+            "registers_verified","preservation_verified","all_groups_preserved","review_groups",
+            "active_case_replaced","scope","written","history_transferred","materials_transferred",
+            "materials_planned","material_review_required","review","network_authorized","kinship_verified",
+            "next_action") if key in report}
     print(json.dumps(report, sort_keys=True))
     return 2 if report["registers_verified"] and not report["ready"] else 0

@@ -18,6 +18,7 @@ LAUNCHERS = frozenset(base + suffix for base in ("ledger", "krk")
 TOKEN = b"krk-agent-link"
 # Historical managed bodies shipped by this codebase. Never trust a self-hash alone.
 PRIOR_BODIES = {
+    "a7d98e4e2beab9a9295efa10716a04a74daaad3918ee2f77f9723d64a679f0c4",  # previous RC.3
     "487cfd3009ffe4f2476172e0158e5d97eb13ae1eb7a4d30a77063b6e03e9d428",  # shipped RC.2
     "635fdb64215b00422b31e545749ce528c4c53a1185e10155e0a7bbc2882d5be2",  # earlier RC.3
     "e8d74be491c6016375e877445ac1e58b66d720702503f58955dcc72e138a64d2",
@@ -71,6 +72,16 @@ Start with project open --json. Review the installed skill, revision, drift and 
 For one known claim in a compatible open case, with registered files authorized,
 use investigate --registered and one stdin JSON object {"claim":"C1"}.
 Omit --visit if already open. Preview project close separately in that case.
+On a copy use the approved local environment and its own profile. Never follow
+paths back into production. Preserve owner controls outside the managed block.
+For whole-project migration check register_inventory including excluded groups.
+After final source changes preserve all approved groups with sync-registers
+--all, then verify the receipt. Distinguish all_groups_preserved from ready.
+Use project reconcile --brief --json for missing copies. Review approved group
+IDs, provenance and candidates privately. Apply only reviewed lines. Recheck.
+Use project places --discover --brief --json for historical geography, even
+without people. Check names, jurisdictions, faith and events on the right dates.
+See AGENT-SETUP.md for migration, place cards and redacted diagnostics.
 For data_compatible continue local work and exchange. No update, downgrade or
 issue is needed. This grants no trust to changed files or permission to run them.
 Use the normal case import or migration to correct directed relationship aliases.
@@ -261,6 +272,38 @@ def recheck_instructions(r,app,review_sha256):
     current = inspect_instructions(r,app)
     if current["conflict"] or current["review_sha256"]!=review_sha256:
         raise ValueError("changed or conflicting local instructions")
+
+
+def portability(r,version,kit):
+    """Compare local setup references without ever resolving an embedded path.
+
+    These notes aren't trusted policies. This advisory is deliberately separate
+    from the managed block, the approval digest and the skill contract.
+    """
+    paths = versions = unreadable = 0
+    root_files = control_names(r)[r.ROOT]
+    for key in root_files:
+        if key.casefold() not in {"agents.md","start-here-agents.md","kit-updates.md"}:
+            continue
+        try:
+            raw = read_control(r,key)
+            if key==NAME:
+                before,_,after = parts(raw,r)
+                raw = before + after
+            text = unicodedata.normalize("NFKC",raw.decode("utf-8-sig"))
+        except (ValueError,OSError):
+            unreadable += 1
+            continue
+        paths += bool(re.search(r"(?:/(?:Users|home)/|[A-Za-z]:[\\/]Users[\\/]|(?:^|\s)~/)",text,re.I|re.M))
+        for line in text.splitlines():
+            if re.search(r"ex-ussr-kinship|skill|скилл",line,re.I):
+                choices = re.findall(r"(?<![\d.])v?(\d+\.\d+\.\d+)(?![.\d-])",line)
+                if version and any(v!=version and v!=kit.partition("-")[0] for v in choices):
+                    versions += 1
+    return dict(absolute_or_home_paths_in_files=paths,different_skill_versions_in_lines=versions,
+                unreadable=unreadable,local_references_followed=False,
+                next_action="verify_approved_local_environment_and_keep_owner_rules" if paths or versions or unreadable
+                else "use_selected_environment")
 
 
 def inspect_instructions(r, app, *, scan=None, agents=None):

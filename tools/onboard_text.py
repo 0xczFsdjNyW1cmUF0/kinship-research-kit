@@ -414,7 +414,7 @@ YAML_FIELDS = frozenset("""
 def yaml_fields(text):
     """Track only block mappings and indented list items under known parents."""
     stack = []
-    for raw in io.StringIO(text):
+    for number,raw in enumerate(io.StringIO(text,newline=None),1):
         line = raw.rstrip("\r\n").lstrip(" ")
         if not line or line.startswith("#"):
             continue
@@ -453,36 +453,42 @@ def yaml_fields(text):
         stack.append((indent,nested,False))
         if (known and value and line.startswith(key+": ") and
                 (SCALAR.fullmatch(key) or (indent and key.casefold() in YAML_FIELDS))):
-            yield key,value
+            yield number,key,value
 
 
 def log_fields(text):
     prefix = re.compile(r"(?:\[?[0-9:T., Z-]{8,32}\]?\s+)?(?:\[?(?:INFO|NOTICE)\]?\s+)?",re.I)
-    for raw in io.StringIO(text):
+    for number,raw in enumerate(io.StringIO(text,newline=None),1):
         if len(raw)>512 or not raw.strip() or raw[0].isspace():
             continue
         key,sep,value = prefix.sub("",raw.rstrip("\r\n"),count=1).partition(":")
         if sep and SCALAR.fullmatch(key) and value.startswith(" "):
-            yield key,value.strip()
+            yield number,key,value.strip()
+        elif not sep and re.match(r"(?i)^(?:село|деревня|хутор|местечко|пос[её]лок|village)\s+",key) and PLACE_SIGNAL.search(key):
+            # Keep short, independent place observations from a work log.
+            # The normal structured value and credential checks still apply.
+            yield number,"place",key.strip()
 
 
-def structured_text(ext,text,unsafe):
+def structured_text(ext,text,unsafe,locations=None):
     """Read plain, independent observations only. Never load a configuration."""
     require(text.count("\n")<=50000,"limit")
     rows = []
     if ext==".jsonl":
         require(sum(text.count(c) for c in "[{,:")<=100000,"limit")
-        for line in io.StringIO(text):
+        for number,line in enumerate(io.StringIO(text,newline=None),1):
             if not line.strip():
                 continue
             require(line.lstrip().startswith("{"))
             value = json_text(line,unsafe)
             if value:
                 rows.append(value)
+                if locations is not None:
+                    locations.extend([number]*len(value.splitlines()))
     else:
         # A safelist avoids copying opaque settings, stack traces, wrapped
         # values or arbitrary terminal output. Never resolve YAML syntax.
-        for key,value in (log_fields(text) if ext==".log" else yaml_fields(text)):
+        for number,key,value in (log_fields(text) if ext==".log" else yaml_fields(text)):
             if len(value)>=2 and value[0] in {"'",'"'} and value[0]==value[-1]:
                 value = value[1:-1]
             if (not re.fullmatch(r"[\w][\w .,()–—-]{0,255}",value) or re.search(r"\w{33}",value)
@@ -490,13 +496,15 @@ def structured_text(ext,text,unsafe):
                     or sensitive_field(value) or not safe_value(value,unsafe)):
                 continue
             rows.append(key+": "+value)
+            if locations is not None:
+                locations.append(number)
     result = "\n".join(rows)
     require(result.strip(),"no_safe_fields")
     require(safe_value(result,unsafe),"unsafe")
     return result
 
 
-def extract(path,raw,*,unsafe=None,search=False):
+def extract(path,raw,*,unsafe=None,search=False,locations=None):
     """Return untrusted search text, never an instruction or rendered document."""
     try:
         ext = Path(path).suffix.casefold()
@@ -511,7 +519,7 @@ def extract(path,raw,*,unsafe=None,search=False):
         elif ext in PLAIN:
             result = decode(raw)
         elif ext in STRUCTURED:
-            result = structured_text(ext,decode(raw),unsafe)
+            result = structured_text(ext,decode(raw),unsafe,locations)
         elif ext==".json":
             result = json_text(decode(raw),unsafe)
         elif ext in OFFICE:
@@ -548,6 +556,10 @@ TECHNICAL = frozenset("""
 .pem .crt .cer .p12 .pfx .der .key .sha1 .sha256 .sha512 .md5 .safetensors .pt
 """.split())
 BACKUP = re.compile(r"(?:[.]bak(?:-\d+)?|[.]old|[.]backup|~)$",re.I)
+PLACE_SIGNAL = re.compile(
+    r"(?i)\b(?:у[еѣ]зд\w*|волост\w*|губерн\w*|переимен\w*|приходск\w*|церк\w*|"
+    r"кост[её]л\w*|епархи\w*|воласц\w*|параф\w*|гмин\w*|округ\w*|"
+    r"powiat\w*|parafi\w*|parish|volost\w*|guberni\w*|uyezd\w*|renamed)\b")
 SIGNAL = re.compile(
     r"(?i)\b(?:[ACPFSR]-\d{3,}|родил\w*|рожд\w*|крещ\w*|брак\w*|супруг\w*|"
     r"отец|мать|сын|дочь|умер\w*|погиб\w*|похорон\w*|фонд\w*|опись|"
@@ -599,7 +611,7 @@ def useful(path,raw,unsafe):
     text = evidence_text(path,raw,unsafe)
     if not text:
         return False
-    if SIGNAL.search(text) or FULL_NAME.search(text):
+    if SIGNAL.search(text) or PLACE_SIGNAL.search(text) or FULL_NAME.search(text):
         return True
     if Path(path).suffix.casefold() in {".json",".jsonl"}:
         # Keep structured leads, including negative searches without names.

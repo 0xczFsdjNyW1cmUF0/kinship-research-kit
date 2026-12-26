@@ -37,7 +37,7 @@ def approved(report, pin):
 
 def root_of(group):
     path = Path(group)
-    return path.parent if path.name=="registers" else path
+    return path.parent if path.name.casefold()=="registers" else path
 
 
 def portable_key(key, check):

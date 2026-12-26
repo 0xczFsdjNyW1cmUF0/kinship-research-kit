@@ -406,6 +406,49 @@ class Exchange(unittest.TestCase):
         self.cli("case","export",self.home/"undo","--original-relations",root=target)
         self.assertEqual((self.home/"undo"/path.name).read_bytes(),original)
 
+    def test_reviewed_role_is_limited_to_a_pinned_export(self):
+        table = "relationship-register.csv"
+        original = (TABLES[table].replace("parent-of","father").replace("artifact_ids\n","artifact_ids,confidence,extra\n")
+                    .replace(",A1\n",',A1,low,"left,right"\n').replace("\n","\r\n").encode("utf-8-sig"))
+        (self.src/table).write_bytes(original)
+        self.create()
+        destination = self.home/"exchange"
+        def export(*args,ok=True):
+            return self.cli("case","export",destination,"--json","--parent-at","2",*args,ok=ok)
+        first = json.loads(export("A"))
+        self.assertFalse(first["published"] or first["relationships"]["kinship_verified"])
+        self.assertFalse(destination.exists())
+        self.assertEqual(first["relationships"]["reviewed"],[{"line":2,"parent":"A"}])
+        export("B","--approve",first["sha256"],ok=False)
+        export("A","--parent-at","2","A",ok=False)
+        export("A","--original-relations",ok=False)
+        self.assertFalse(destination.exists())
+        plan = json.loads(export("B"))
+        self.assertTrue(json.loads(export("B","--approve",plan["sha256"]))["published"])
+        self.assertEqual((destination/table).read_bytes(),original.replace(b"P1,P2,father",b"P2,P1,parent-of"))
+        self.assertEqual((self.w/"registers"/table).read_bytes(),original)
+        self.assertEqual(json.loads(self.cli("case","inspect",destination,"--json"))["relationships"]["agent_tasks"],[])
+
+    def test_no_decision_without_two_linked_endpoints(self):
+        name = "relationship-register.csv"
+        (self.src/name).write_text(TABLES[name].replace("parent-of","father"),encoding="utf-8")
+        claims = "claims-register.csv"
+        (self.src/claims).write_text(TABLES[claims].replace("P1;P2","P1"),encoding="utf-8")
+        self.create()
+        self.cli("case","export",self.home/"exchange","--json","--parent-at","2","A",ok=False)
+        self.assertFalse((self.home/"exchange").exists())
+
+    def test_rejected_material_cannot_authorize_direction(self):
+        name = "relationship-register.csv"
+        (self.src/name).write_text(TABLES[name].replace("parent-of","father"),encoding="utf-8")
+        for state in ("rejected","lead-only"):
+            table = "artifact-register.csv"
+            (self.src/table).write_text(TABLES[table].replace(",ok,",","+state+","),encoding="utf-8")
+            self.w = self.home/state
+            self.create()
+            self.cli("case","export",self.home/"exchange","--json","--parent-at","2","A",ok=False)
+            self.assertFalse((self.home/"exchange").exists())
+
     def test_changed_relationship_export_does_not_claim_rollback(self):
         name = "relationship-register.csv"
         path = self.src/name

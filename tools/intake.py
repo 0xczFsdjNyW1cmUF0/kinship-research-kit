@@ -110,7 +110,7 @@ def registered(r,app,rows,tree=None,compare=None):
     return _select(r.verified_digests(wanted),wanted,tree)
 
 
-def scope(r,app,*,scan=None):
+def scope(r,app,*,scan=None,reviewed_copies=()):
     """Hash only local regular files from the protected inventory, never locators."""
     index = app.load("local_index",r.ROOT)
     move = app.load("onboard_move",r.ROOT)
@@ -121,8 +121,7 @@ def scope(r,app,*,scan=None):
     sync.isolated(r.ROOT,markers)
     if scan["issues"] or any(p!=r.ROOT and names & markers for p,names in scan["names"].items()):
         raise ValueError("incomplete or nested document inventory")
-    foreign = [move.root_of(group) for group in sync.groups_from_scan(r,scan) if group!="registers"]
-    roots = set(foreign)
+    roots = r.case_format["other_roots"](scan["files"],trees=False)
     if Path(".") in roots:
         raise ValueError("ambiguous register layout")
     redacted = 0
@@ -130,6 +129,8 @@ def scope(r,app,*,scan=None):
     allowed = document_filter(r,app,index,move)
     for key in scan["files"]:
         path = Path(key)
+        if r.boundary["RECOVERY_BUNDLE"].fullmatch(path.parts[0]) and key not in reviewed_copies:
+            continue
         if roots and (path in roots or not roots.isdisjoint(path.parents)):
             continue
         try:
@@ -141,7 +142,7 @@ def scope(r,app,*,scan=None):
             trees.append(key)
         elif allowed(key):
             documents.append(key)
-    return dict(documents=set(documents),trees=set(trees),redacted=redacted,foreign_cases=len(foreign))
+    return dict(documents=set(documents),trees=set(trees),redacted=redacted,foreign_cases=len(roots))
 
 
 def catalog(r,app):
@@ -155,7 +156,15 @@ def catalog_and_pins(r,app,rows,tree=None,compare=None):
     No names or digests are retained for the closing pass.
     """
     scan = _scan(r)
-    selection = scope(r,app,scan=scan)
+    recovered = set()
+    register = "registers/artifact-register.csv"
+    if register in scan["files"] and any(k.startswith("recovered-") for k in scan["files"]):
+        for _,row in r.boundary["register_records"]("artifacts",r.read(register,exact=True)):
+            for key,digest in artifact_pins(r,row):
+                if key and r.boundary["RECOVERY_BUNDLE"].fullmatch(key.partition("/")[0]) and (
+                        re.fullmatch("[a-f0-9]{64}",digest)):
+                    recovered.add(key)
+    selection = scope(r,app,scan=scan,reviewed_copies=recovered)
     wanted = _pinned(r,app,scan,rows,tree,compare) if rows or tree or compare else set()
     documents,trees = selection["documents"],selection["trees"]
     empty = r.sha(b"")
@@ -187,7 +196,7 @@ def restrict(r,app,scan,group,existing,*,ranking=False,tree=None,registered_only
                 scan["files"].add(path.relative_to(r.ROOT).as_posix())
     base = app.load("onboard_move",r.ROOT).root_of
     root = base(group)
-    foreign = [base(other) for other in groups if other!=group and base(other).is_relative_to(root)]
+    foreign = [p for p in r.case_format["other_roots"](scan["files"],group,trees=False) if p.is_relative_to(root)]
     only_csv = root in foreign or (existing and root==Path("."))
     # An older copy of the registers may surround the actual document archive.
     # Never expand that case. An explicit opt-in can select the exact bytes
@@ -336,7 +345,7 @@ def outside_trees(r,app,scan,included):
 def brief(report,local):
     """Allowlist operational totals. Never echo input strings or paths."""
     result = {k:report[k] for k in ("schema","ready","local_ready","cards_v2","revision","next_action",
-              "local_work_ready","transfer_verified","optional_review",
+              "local_work_ready","transfer_verified","optional_review","place_work_ready","register_inventory",
               "network_authorized","coverage_complete","kinship_verified","selection_reason","plan_sha256",
               "source_has_store","catalog_documents","catalog_records","catalog_trees","tree_review") if k in report}
     if "candidates" not in report:
@@ -415,7 +424,9 @@ def main(args,r,app,recheck,policy_sha256=None):
     recheck()
     if a.into and app.load("skill_changes",r.ROOT).protected_output(a.into,app):
         return finish("choose_destination_outside_skill")
-    scan,existing,groups = app.load("register_sync",r.ROOT).discover(r,app)
+    sync = app.load("register_sync",r.ROOT)
+    scan,existing,groups = sync.discover(r,app)
+    report["register_inventory"] = sync.overview(scan,groups)
     if a.group is not None and a.group not in groups:
         return finish("select_or_repair_case",["start","--json","--group","DIRECTORY"])
     selection = rank(r,app,groups,scan,existing,a.group)
@@ -508,6 +519,8 @@ def main(args,r,app,recheck,policy_sha256=None):
     code,status = invoke(["--auto",str(a.into),preview["plan_sha256"]])
     report.update(migration=status, catalog_sha256=status.get("catalog_sha256"),
                   catalog_records=status.get("catalog_records",0))
+    if status.get("destination_created"):
+        report["place_work_ready"] = bool(status.get("place_work_ready"))
     if not status.get("destination_created") or not status.get("case_imported"):
         return finish(status.get("next_action","review_migration"),code=code)
     target = app.load("research",a.into)

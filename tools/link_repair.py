@@ -83,8 +83,11 @@ def rewrite(r, original, changes):
     records = list(r.boundary["register_records"]("artifacts", original))
     require(records, "empty artifact register")
     fields = list(records[0][1])
-    add = [k for k in ("local_path", "sha256") if k not in fields]
-    indices = {k: (fields + add).index(k) for k in ("local_path", "sha256")}
+    columns = ["local_path","sha256"]
+    if any(item["basis"]=="reviewed_lead" for item in changes.values()):
+        columns.append("krk_copy_role")
+    add = [k for k in columns if k not in fields]
+    indices = {k: (fields + add).index(k) for k in columns}
     result = bytearray(BOM if original.startswith(BOM) else b"")
     expected = []
     number = -1
@@ -100,7 +103,11 @@ def rewrite(r, original, changes):
                 parts.extend([b""] * len(add))
                 item = changes.get(row["artifact_id"].strip())
                 if item:
-                    for k, value in (("local_path", item["file"]), ("sha256", item["sha256"])):
+                    updates = [("local_path", item["file"]), ("sha256", item["sha256"])]
+                    if item["basis"]=="reviewed_lead":
+                        require(not row["krk_copy_role"] or row["krk_copy_role"]=="lead-only")
+                        updates.append(("krk_copy_role","lead-only"))
+                    for k, value in updates:
                         if row[k] != value:
                             row[k] = value
                             parts[indices[k]] = b'"' + value.encode().replace(b'"', b'""') + b'"'
@@ -145,7 +152,8 @@ def validate_request(r, request, records):
             r.events["text"](item["reason"], r.UNSAFE_CARD)
         else:
             require(set(item) == fields and ((item["basis"] == "same_digest" and old == digest)
-                    or (item["basis"] == "reviewed_source" and not old and not prior.get("local_path"))),
+                    or (item["basis"] in ("reviewed_source","reviewed_lead")
+                        and not old and not prior.get("local_path"))),
                     "changed digest needs an explicit human correction")
         changes[aid] = item
     return changes
@@ -181,7 +189,8 @@ def verify_materials(r, app, db, record, original, retired):
     items = request["changes"]
     pins = [(x["file"], x["sha256"]) for x in items]
     intake = app.load("intake", r.ROOT)
-    require({k for k, _ in pins} <= intake.scope(r, app)["documents"], "use documents from the selected case")
+    wanted = {k for k, _ in pins}
+    require(wanted <= intake.scope(r, app, reviewed_copies=wanted)["documents"], "use documents from the selected case")
     selected = intake.registered(r, app, [], compare=pins)
     require(all(key not in retired and selected.get(key) == h for key, h in pins),
             "missing, retired or changed material")
@@ -276,15 +285,17 @@ def sync_directory(path):
         os.close(fd)
 
 
-def replace(r, app, old, new, guard):
-    parent = r.ROOT / "registers"
+def replace(r, app, old, new, guard, *, key=KEY):
+    require(key==KEY or re.fullmatch(r"sources/place-[A-Za-z][A-Za-z0-9_-]{0,47}[.]md",key))
+    directory,name = key.split("/")
+    parent = r.ROOT / directory
     app.check_folder(parent)
     fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         info = os.fstat(fd)
-        src = os.stat(NAME, dir_fd=fd, follow_symlinks=False)
+        src = os.stat(name, dir_fd=fd, follow_symlinks=False)
         r.boundary["restricted"](src)
-        require(os.path.samestat(info, parent.lstat()) and r.read(KEY, exact=True) == old,
+        require(os.path.samestat(info, parent.lstat()) and r.read(key, exact=True) == old,
                 "register changed before exchange")
         stage = ".krk-" + os.urandom(16).hex() + ".pending"
         with os.fdopen(os.open(stage, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
@@ -297,23 +308,23 @@ def replace(r, app, old, new, guard):
         def matches(filename, expected, data):
             return (os.path.samestat(info, parent.lstat())
                     and os.path.samestat(expected, os.stat(filename, dir_fd=fd, follow_symlinks=False))
-                    and r.read("registers/" + filename, exact=True) == data
+                    and r.read(directory+"/"+filename, exact=True) == data
                     and os.path.samestat(expected, os.stat(filename, dir_fd=fd, follow_symlinks=False)))
         guard()
-        require(matches(stage, dest, new) and matches(NAME, src, old),
+        require(matches(stage, dest, new) and matches(name, src, old),
                 "register or staging file replaced")
-        swap(fd, stage, NAME)
+        swap(fd, stage, name)
         try:
-            require(matches(stage, src, old) and matches(NAME, dest, new),
+            require(matches(stage, src, old) and matches(name, dest, new),
                     "register replaced during exchange")
             os.fsync(fd)
         except (ValueError, OSError):
-            if matches(stage, src, old) and matches(NAME, dest, new):
-                swap(fd, stage, NAME)
+            if matches(stage, src, old) and matches(name, dest, new):
+                swap(fd, stage, name)
                 os.fsync(fd)
             raise
-        # The pre-image is already durable in the independently pinned journal.
-        require(matches(NAME, dest, new) and matches(stage, src, old))
+        # The pre-image is already durable in the verified journal or snapshot.
+        require(matches(name, dest, new) and matches(stage, src, old))
         os.unlink(stage, dir_fd=fd)
         os.fsync(fd)
     finally:
@@ -353,7 +364,7 @@ def check_store(r, db, writing):
     return retired
 
 
-def run(a, r, app, recheck, db):
+def run(a, r, app, recheck, db, *, prepared=None):
     rollback = a.rollback is not None
     writing = a.apply is not None or a.resume is not None
     require(not writing or sys.platform in ("darwin", "linux"), "atomic register exchange unavailable")
@@ -382,7 +393,10 @@ def run(a, r, app, recheck, db):
     disk = r.read(KEY, exact=True)
     current = r.case_format["stored"](db)[NAME]
     if a.request:
-        raw = r.reviewed_input(*a.request, "repair", limit=LIMIT)
+        # A reviewed project reconciliation can supply the exact in-memory request.
+        # It must reproduce the same operation pin and pass all normal checks.
+        raw = r.reviewed_input(*a.request, "repair", limit=LIMIT) if prepared is None else prepared
+        require(len(raw)<=LIMIT)
         request = json.loads(raw, object_pairs_hook=r.unique_object)
         require(current == disk, "register drift, use the reviewed repair pin to recover")
         original = current
@@ -415,11 +429,13 @@ def run(a, r, app, recheck, db):
                   after_sha256=record["after"], backup_scope="artifact_register_and_review",
                   backup_verified=not a.request, rollback=rollback, kinship_verified=False,
                   identity_authenticated=False, network_authorized=False, next_action="review_then_apply")
+    if any(r.boundary["RECOVERY_BUNDLE"].fullmatch(Path(x["file"]).parts[0]) for x in request["changes"]):
+        report["rollback_scope"] = "restore_register_keep_detached_verified_copies_outside_discovery"
     guard()
     if not writing:
         return report
     require(a.resume or a.apply == approval, "stale repair approval")
-    if a.request:
+    if a.request and prepared is None:
         require(r.reviewed_input(*a.request, "repair", limit=LIMIT) == raw, "request changed")
     journal(r, app, pin, record, original, updated)
     report["backup_verified"] = True

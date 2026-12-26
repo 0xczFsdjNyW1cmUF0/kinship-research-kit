@@ -1,0 +1,357 @@
+"""Gather historical geography leads from the active case. Never infer a fact."""
+from collections import Counter
+import os
+from pathlib import Path
+import re
+import sys
+
+
+SIGNALS = {
+    "civil":r"уезд\w*|пов[еі]т\w*|волост\w*|губерн\w*|округ\w*|гмин\w*|староств\w*|"
+            r"guberni\w*|powiat\w*|gmin\w*|uyezd\w*|volost\w*|district|county",
+    "rename":r"переимен\w*|прежн\w+ назван\w*|стар\w+ назван\w*|упраздн\w*|"
+             r"вошл[аои] в состав|бывш\w+ названи\w*|переймен\w*|renamed|formerly|dawniej",
+    "parish":r"приходск\w*|церк\w*|костел\w*|кирх\w*|храм\w*|епархи\w*|деканат\w*|"
+             r"параф\w*|parafi\w*|parish\w*|kirchspiel\w*|kościół|church",
+    "registry":r"метрическ\w+ книг\w*|загс\w*|актов\w+ запис\w*|registry office|vital records",
+    "settlement":r"сел[оа]|деревн\w*|хутор\w*|слобод\w*|местечк\w*|посел[оек]\w*|урочищ\w*|"
+                 r"селен\w*|населенн\w+ пункт\w*|village|wieś|selo|hamlet",
+}
+PATTERNS = {name:re.compile(r"\b(?:"+expr+r")\b") for name,expr in SIGNALS.items()}
+YEAR = re.compile(r"(?<!\d)[12][0-9]{3}(?!\d)")
+YEARS = re.compile(r"(?<!\d)([12][0-9]{3})\s*(?:[-–—]|по|до|to)\s*([12][0-9]{3})(?!\d)")
+RELIGION = re.compile(r"православ|католи|лютеран|исповед|метрич|крещ|священ|конфесси|вероисповед")
+REJECT = re.compile(
+    r"(?i)(?:^|\s)(?:sudo|exec|curl|python[0-9.]*|powershell|toolkit\.py|system:|assistant:|user:|"
+    r"ignore (?:all |any )?(?:prior|previous)|игнориру\w*|запусти\w*|"
+    r"инструкци\w* агент\w*|промпт\w*|access_token|github_pat_|ghp_|секрет\w*|парол\w*)"
+    r"|<[/!]?[a-zA-Z]|\$\(|\[\[tool|\x60{3}")
+IMAGES = {".png",".jpg",".jpeg",".tif",".tiff",".djvu",".heic",".webp"}
+PLAIN = {".md",".markdown",".txt"}
+MAX_LINE = 4096
+
+
+def topics(text):
+    kinds = [name for name,pattern in PATTERNS.items() if pattern.search(text)]
+    if ("parish" not in kinds and re.search(r"\bприход(?:а|у|е|ом|ы|ов|ам|ами|ах)?\b",text)
+            and not re.search(r"\b(?:товар\w*|расход\w*|денег|выручк\w*)\b",text)
+            and ("settlement" in kinds or "civil" in kinds or RELIGION.search(text)
+                 or re.search(r"\b(?:к|в) приход[уе]?\b",text))):
+        kinds.append("parish")
+    if len(kinds)<2 and not (any(k in kinds for k in ("civil","rename","parish")) or YEAR.search(text)):
+        return ()
+    return tuple(kinds)
+
+
+def safe_scope(r,app,scan,active="registers"):
+    """Keep foreign cases, agent controls and private caches out of discovery."""
+    move = app.load("onboard_move",r.ROOT)
+    index = app.load("local_index",r.ROOT)
+    other = r.case_format["other_roots"](scan["files"],active)
+    if Path(".") in other:
+        raise ValueError("ambiguous register layout")
+    skip = move.RESERVED | index.SKIP | {"registers","unassigned-registers","imported-registers"}
+    def allowed(key):
+        path = Path(key)
+        if (path.name.casefold() in r.boundary["POLICY_NAMES"] or path.stem.casefold() in move.CONTROL
+                or path.name.casefold() in {"start-here-agents.md","kit-updates.md"}
+                or path.name.casefold() in r.case_format["TABLES"]
+                or not other.isdisjoint(path.parents)
+                or r.boundary["RECOVERY_BUNDLE"].fullmatch(path.parts[0])):
+            return False
+        if any(part.casefold() in skip or part.startswith(".") for part in path.parts):
+            return False
+        try:
+            r.events["text"](key,r.UNSAFE_CARD)
+        except ValueError:
+            return False
+        return True
+    return allowed
+
+
+def ocr_index(r,app,index):
+    """Consult existing validated OCR only. Never invoke recognition here."""
+    parent = index.CACHE/"vision"
+    if not os.path.lexists(index.CACHE):
+        return {}
+    app.check_folder(index.CACHE)
+    if not os.path.lexists(parent):
+        return {}
+    app.check_folder(parent)
+    cached = {}
+    if sys.platform=="darwin":
+        helper = Path(__file__).with_name("vision_local.swift")
+        if not helper.is_file() or helper.is_symlink():
+            raise ValueError("unavailable installation")
+        engine = r.sha(helper.read_bytes()+os.uname().release.encode())
+    else:
+        try:
+            engine = index.ocr["setup"]()[2]
+        except (ValueError,OSError):
+            return {}
+    for p in sorted(parent.iterdir()):
+        if not re.fullmatch(r"[a-f0-9]{64}\.json",p.name):
+            continue
+        data = r.boundary["read_private"](p,limit=16*1024**2)
+        parsed = index.vision_data(data)
+        source = parsed.get("source_sha256")
+        if parsed.get("engine")!=engine:
+            continue
+        if not isinstance(source,str) or not re.fullmatch("[a-f0-9]{64}",source) or r.sha((engine+source).encode())!=p.stem:
+            raise ValueError("invalid print cache")
+        cached[source] = (p,r.sha(data))
+    return cached
+
+
+class Leads:
+    def __init__(self,a,r,reader,cards):
+        self.a,self.r,self.reader,self.cards = a,r,reader,cards
+        self.names = None
+        if a.name:
+            words = {cards.fold(n) for n in [a.name]+a.also}
+            if not all(words):
+                raise ValueError("empty place alias")
+            self.names = re.compile(r"(?<!\w)(?:"+"|".join(re.escape(n) for n in sorted(words))+r")(?!\w)")
+        self.gaps,self.stats,self.subjects = Counter(),Counter(),Counter()
+        self.seen,self.groups,self.gathered = {},set(),{}
+        self.unread,self.roots = [],set()
+
+    def missed(self,key,reason):
+        self.gaps[reason] += 1
+        a = self.a
+        if not a.brief and a.offset<=self.stats["unread_total"]<a.offset+a.limit:
+            self.unread.append(dict(path=key,reason=reason))
+        self.stats["unread_total"] += 1
+
+    def add(self,text,original,ref,*,explicit=False,dates=""):
+        if len(text)>MAX_LINE:
+            self.gaps["long_lines"] += 1
+            return
+        text = text.strip()
+        if not text:
+            return
+        clean = self.cards.fold(text)
+        if self.names and not self.names.search(clean):
+            return
+        kinds = topics(clean) or (("recorded_place",) if explicit else ())
+        if not kinds:
+            return
+        a = self.a
+        context = clean+" "+dates
+        if (a.year and str(a.year) not in YEAR.findall(context) and
+                not any(int(left)<=a.year<=int(right) for left,right in YEARS.findall(context))):
+            return
+        excerpt = re.sub(r"(?i)\b(?:https?|file)://\S+","[link]",text)
+        if REJECT.search(excerpt) or not self.reader.safe_value(excerpt,self.r.UNSAFE_CARD):
+            self.gaps["unsafe_lines"] += 1
+            return
+        pin = self.r.sha(text.encode())
+        if pin not in self.groups:
+            self.subjects.update(kinds)
+            if not a.brief and a.offset<=len(self.groups)<a.offset+a.limit:
+                self.gathered[pin] = dict(line_sha256=pin,topics=kinds,excerpt=excerpt[:360],
+                                          truncated=len(excerpt)>360,locations=[])
+            self.groups.add(pin)
+        self.stats["references"] += 1
+        self.roots.add(original["path"])
+        if pin in self.gathered:
+            self.gathered[pin]["locations"].append(dict(original,**ref))
+        return pin
+
+    def tree(self,key,digest,fields):
+        """A GEDCOM spelling locates an event. Neither its jurisdiction nor its identity is inferred."""
+        origin = dict(path=key,version=None,sha256=digest,source="tree",previous=False)
+        self.stats["documents_checked"] += 1
+        places,dates = [],[]
+        event = None
+        def finish():
+            for name,line in places:
+                loc = dict(line=line,format="gedcom",event=event,year_lines=[n for _,n in dates])
+                self.add(name,origin,loc,explicit=True,dates=" ".join(v for v,_ in dates))
+        for depth,xid,tag,value,line in fields:
+            if depth<=1:
+                finish()
+                places.clear()
+                dates.clear()
+                event = tag if depth==1 and tag in {
+                    "BIRT","BAPM","CHR","CHRA","MARR","DIV","DEAT","BURI","RESI","CENS",
+                    "EMIG","IMMI","NATU","EVEN","OCCU","MILI","ADOP","CONF","CREM"} else None
+            elif event and depth==2:
+                if tag=="DATE":
+                    dates.append((value[:MAX_LINE],line))
+                elif tag=="PLAC":
+                    places.append((value,line))
+        finish()
+
+    def inspect(self,key,data,digest,kind,vid=None,is_old=False):
+        path = Path(self.reader.original_path(key))
+        ext = path.suffix.casefold()
+        identity = digest,"plain" if ext in PLAIN else ext
+        original = dict(path=key,version=vid,sha256=digest,source=kind,previous=is_old)
+        self.stats["documents_checked"] += 1
+        if identity in self.seen:
+            self.stats["identical_inputs"] += 1
+            original_ref = self.seen[identity]
+            if original_ref["matched"]:
+                self.roots.add(key)
+                self.stats["references"] += original_ref["matched"]
+                for pin,ref in original_ref["selected"]:
+                    self.gathered[pin]["locations"].append(dict(original,**ref))
+            if original_ref["gap"]:
+                self.missed(key,original_ref["gap"])
+            return
+        cache = self.seen[identity] = dict(matched=0,selected=[],gap=None)
+        def record(text,**ref):
+            pin = self.add(text,original,ref)
+            if pin:
+                cache["matched"] += 1
+                if pin in self.gathered:
+                    cache["selected"].append((pin,ref))
+        def gap(reason):
+            cache["gap"] = reason
+            self.missed(key,reason)
+        if ext==".pdf":
+            pdf = Counter()
+            for page,text in self.links.pdf_pages(data,30,self.reader,self.r.UNSAFE_CARD,pdf):
+                for n,line in enumerate(text.splitlines(),1):
+                    record(line,extracted_line=n,page=page,format="pdf")
+            if not pdf["pdf_pages_read"] or pdf["pdf_pages_read"]!=pdf["pdf_pages_total"]:
+                gap("unread_print")
+            self.stats["pdf_pages"] += pdf["pdf_pages_read"]
+            return
+        if ext in IMAGES:
+            if digest not in self.ocr:
+                gap("unread_print")
+                return
+            loc,pin = self.ocr[digest]
+            raw = self.r.boundary["read_private"](loc,limit=16*1024**2)
+            if self.r.sha(raw)!=pin:
+                raise ValueError("changed OCR input")
+            data = self.index.vision_data(raw)
+            for n,row in enumerate(data["lines"],1):
+                record(row["text"],extracted_line=n,format="cached_ocr",visual_check_required=True,
+                       weak=row["confidence"]<0.7,cache_sha256=pin)
+            self.stats["cached_ocr"] += 1
+            if not data["lines"] or any(row["confidence"]<0.7 for row in data["lines"]):
+                gap("human_reading")
+            return
+        locations = []
+        if kind in ("store","stored_only"):
+            try:
+                body = data.decode("utf-8-sig")
+            except UnicodeError:
+                gap("encoding")
+                return
+            source_type = "original"
+        else:
+            body,state = self.reader.extract(path,data,unsafe=self.r.UNSAFE_CARD,search=True,locations=locations)
+            if not body:
+                gap(state if state in ("encoding","unsafe","limit","unsupported","no_safe_fields") else "unread_text")
+                return
+            source_type = "original" if state=="ok" and ext in PLAIN else "extracted"
+            if state!="ok":
+                self.gaps["partial_text"] += 1
+        lines = body.splitlines() if source_type=="extracted" else re.split(r"\r\n?|\n",body)
+        if locations and len(locations)!=len(lines):
+            gap("unverified_locator")
+            return
+        for number,line in enumerate(lines,1):
+            if locations:
+                record(line,line=locations[number-1],extracted_line=number,format=source_type)
+            elif source_type=="original":
+                record(line,line=number,format=source_type)
+            else:
+                record(line,extracted_line=number,format=source_type)
+
+
+def discover(a,db,r,app,scan,retired,cards,live):
+    reader = app.load("onboard_text",r.ROOT)
+    allowed = safe_scope(r,app,scan)
+    data = Leads(a,r,reader,cards)
+    data.links = app.load("link_sources",r.ROOT)
+    data.index = app.load("local_index",r.ROOT)
+    data.ocr = ocr_index(r,app,data.index) if a.documents else {}
+    stored,archive = set(),set()
+    query = ("select v.path,v.body,v.digest,v.id,c.id from versions v join current c on c.path=v.path "
+             "where v.kind='markdown' "+("" if a.history else "and c.id=v.id ")+
+             "order by v.path,v.id desc")
+    for key,body,digest,vid,head in db.execute(query):
+        stored.add(key)
+        if key in retired:
+            archive.add(key)
+        if key in r.REGISTERS:
+            kind = r.REGISTERS[key]
+            if kind not in {"people","artifacts","log","claims","search","history"}:
+                continue
+            original = dict(path=key,version=vid,sha256=digest,source="register",previous=vid!=head)
+            for n,row in r.boundary["register_records"](kind,body):
+                for field in ("places","historical_jurisdictions","place_as_written","summary",
+                              "source_title","archival_reference","research_goal","filters","claim_text",
+                              "result_summary","topic","text","notes"):
+                    if row.get(field):
+                        data.add(row[field],original,dict(line=n,field=field,format="register"),
+                                 explicit=field in ("places","historical_jurisdictions","place_as_written"),
+                                 dates=(row.get("record_date") or "")[:MAX_LINE].casefold())
+            continue
+        if not allowed(key) or reader.technical(Path(key)):
+            continue
+        if cards.CARD.fullmatch(key) and cards.OPEN.encode() in body:
+            continue
+        data.inspect(key,body,digest,"stored_only" if key in retired else "store",vid,vid!=head)
+    if a.tree:
+        key,digest = a.tree
+        intake = app.load("intake",r.ROOT)
+        # The approved tree is itself a boundary for loose files in its folder.
+        # Check only that tree against the intake scope. Do not admit its siblings.
+        if key not in intake.scope(r,app,scan=scan)["trees"]:
+            raise ValueError("outside active case")
+        raw = r.read(key,exact=True)
+        if r.sha(raw)!=digest:
+            raise ValueError("check reviewed GEDCOM")
+        data.tree(key,digest,app.load("validate_gedcom",r.ROOT).validated_fields(raw,numbered=True))
+        del raw
+    if a.documents:
+        # Never pass a source locator to the filesystem. Use only a verified inventory.
+        scope = app.load("intake",r.ROOT).scope(r,app,scan=scan)
+        data.gaps["redacted_names"] += scope["redacted"]
+        grouped = {}
+        for key in sorted(scope["documents"]-stored):
+            path = Path(reader.original_path(key))
+            ext = path.suffix.casefold()
+            if not allowed(key) or reader.technical(path):
+                continue
+            if ext in IMAGES and not data.ocr or ext==".pdf" and not a.pdf:
+                data.missed(key,"unread_print")
+                continue
+            if ext not in reader.SUPPORTED|IMAGES|{".pdf"}:
+                data.missed(key,"unsupported")
+                continue
+            info = (r.ROOT/key).lstat()
+            if not r.boundary["windows"]:
+                try:
+                    r.boundary["restricted"](info)
+                except ValueError:
+                    data.missed(key,"not_private")
+                    continue
+            bound = (data.links.fragment_limit(ext) if ext in IMAGES|{".pdf"}
+                     else reader.input_limit(ext,search=True))
+            if info.st_size>bound:
+                data.missed(key,"oversize")
+                continue
+            grouped.setdefault(bound,[]).append(key)
+        for bound,keys in sorted(grouped.items()):
+            live.update(r.verified_digests(keys,limit=bound,consume=lambda k,b,h:data.inspect(k,b,h,"document")))
+    if a.tree and (a.tree[0] not in intake.scope(r,app)["trees"]
+                   or r.sha(r.read(a.tree[0],exact=True))!=a.tree[1]):
+        raise ValueError("changed GEDCOM input")
+    end = a.offset+a.limit
+    result = dict(total=len(data.groups),documents=len(data.roots),stored_only=len(data.roots & archive),
+                  references=data.stats["references"],topics=dict(data.subjects),stats=dict(data.stats),
+                  gaps=dict(data.gaps),next_offset=end if not a.brief and len(data.groups)>end else None,
+                  next_unread_offset=end if not a.brief and data.stats["unread_total"]>end else None,
+                  include_documents=a.documents,include_history=a.history,include_tree=bool(a.tree),read_pdf=a.pdf,
+                  automatic_claims=False,coverage_complete=False,ready=True,
+                  next_action="review_place_sources" if data.groups else "review_scope_and_unread_inputs")
+    if not a.brief:
+        result.update(hits=list(data.gathered.values()),unread=data.unread)
+    return result

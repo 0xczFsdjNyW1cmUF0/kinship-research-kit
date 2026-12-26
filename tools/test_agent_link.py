@@ -49,6 +49,18 @@ class PortableInstructions(unittest.TestCase):
         self.assertFalse(review["conflict"])
         self.assertTrue(review["managed"] and review["update_available"])
 
+    def test_copied_setup_notes_are_inert_and_redacted(self):
+        app = SimpleNamespace(**runpy.run_path(str(test_case.CODE / "toolkit.py")))
+        r = app.load("research",self.src)
+        p = self.src/"START-HERE-AGENTS.md"
+        p.write_text("Use ex-ussr-kinship-research v1.80.0 from ~/Synthetic/Kit\n",encoding="utf-8")
+        status = agent_link.portability(r,"1.84.0",app.KIT_VERSION)
+        self.assertEqual(status["absolute_or_home_paths_in_files"],1)
+        self.assertEqual(status["different_skill_versions_in_lines"],1)
+        self.assertFalse(status["local_references_followed"])
+        self.assertNotIn("Synthetic",str(status))
+        self.assertEqual(agent_link.portability(r,"1.80.0",app.KIT_VERSION)["different_skill_versions_in_lines"],0)
+
     def test_instruction_review(self):
         app = SimpleNamespace(**runpy.run_path(str(test_case.CODE / "toolkit.py")))
         r = app.load("research",self.src)

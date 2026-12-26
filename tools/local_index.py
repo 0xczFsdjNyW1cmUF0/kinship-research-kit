@@ -39,7 +39,7 @@ def local(name):
         raise ValueError("relative project files only")
     q = ROOT
     for part in p.parts:
-        if part.startswith('.') or part.casefold() in SKIP:
+        if part.startswith('.') or part.casefold() in SKIP or boundary["RECOVERY_BUNDLE"].fullmatch(part):
             raise ValueError("excluded path")
         q = q / part
         if q.is_symlink() or q.stat().st_dev != ROOT.stat().st_dev:
@@ -51,7 +51,8 @@ def local(name):
 def read(name):
     if boundary["windows"]:
         parts = boundary["windows"]["check_key"](name)
-        if any(part.startswith(".") or part.casefold() in SKIP for part in parts):
+        if any(part.startswith(".") or part.casefold() in SKIP or boundary["RECOVERY_BUNDLE"].fullmatch(part)
+               for part in parts):
             raise ValueError("excluded path")
         return boundary["windows"]["read"](ROOT, name)
     local(name)
@@ -113,6 +114,7 @@ def inventory(start=None,*,include_markdown=False,markers=None):
             names,seen = markers
             seen.update((p/x).relative_to(ROOT).as_posix() for x in names.intersection(files+dirs))
         dirs[:] = [x for x in dirs if not x.startswith('.') and x.casefold() not in SKIP
+                   and not boundary["RECOVERY_BUNDLE"].fullmatch(x)
                    and not (p/x).is_symlink() and (p/x).stat().st_dev==device]
         for x in files:
             path = p/x

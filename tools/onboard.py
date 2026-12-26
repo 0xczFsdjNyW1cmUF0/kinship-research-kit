@@ -74,6 +74,41 @@ def group_report(directory, files, r, ids, paths):
     return dict(directory=directory, missing=missing, invalid=sorted(invalid), references_valid=valid)
 
 
+def unselected_folders(r,scan,validator,skip,selected,tree=None):
+    """Keep ambiguous roots separate before reading a loose document collection."""
+    roots = set()
+    trees = {}
+    for key in scan["files"]:
+        parent,_,name = key.rpartition("/")
+        lower = name.casefold()
+        if lower in r.case_format["TABLES"] and name not in r.case_format["TABLES"]:
+            roots.add(r.case_format["group_root"](parent))
+        if parent and lower.endswith((".ged",".gedcom",".gedz")):
+            trees.setdefault(Path(parent),[]).append(key)
+        if parent and lower==".krk-collection.json":
+            # A collected project may contain only text, with no GEDCOM or CSV.
+            if name!=lower or not (selected.is_relative_to(parent) or tree and Path(tree).is_relative_to(parent)):
+                roots.add(Path(parent))
+    for folder,files in trees.items():
+        if (folder==selected or any(p.startswith(".") or p.casefold() in skip for p in folder.parts)
+                or not roots.isdisjoint([folder,*folder.parents])):
+            continue
+        # A known working tree can participate in the ordinary selection flow.
+        # A damaged or unsupported sibling must never donate unrelated text.
+        for key in files:
+            if not key.casefold().endswith(".ged"):
+                continue
+            try:
+                r.events["text"](key,r.UNSAFE_CARD)
+                validator.validated_fields(r.read(key,exact=True,limit=MAX_BYTES))
+            except (OSError,ValueError):
+                continue
+            break
+        else:
+            roots.add(folder)
+    return roots
+
+
 def inventory(r, app, a, *, isolate=False, tree_diagnostics=None, biography=True, legacy_text=False, selective=False):
     root = r.ROOT
     app.check_folder(root)
@@ -118,8 +153,13 @@ def inventory(r, app, a, *, isolate=False, tree_diagnostics=None, biography=True
     reader = app.load("onboard_text",root) if selective else None
     selection = Counter()
     backups = set()
+    selected = r.case_format["group_root"](a.group) if a.group else Path(".")
+    separate = unselected_folders(r,scan,validator,skip,selected,a.tree) if selective and not existing else set()
     for key in sorted(scan["files"]):
         path = Path(key)
+        if not separate.isdisjoint(path.parents):
+            ignored["unselected_case"] += 1
+            continue
         kind = classification(path, tables, media, skip, controls)
         if kind in {"private_or_reserved", "instructions"}:
             ignored[kind] += 1

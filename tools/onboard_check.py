@@ -371,10 +371,15 @@ def check(r,app,receipt_path,digest,destination):
     gaps = {"review_exclusions","review_invalid_trees","review_extracted_candidates",
             "review_metadata_only","review_unassigned_registers","review_unassigned_trees",
             "unresolved_local_links"}
-    transfer_verified = bool(copied and matched==len(copied) and not source_changes
-                             and not destination_changes and manual <= gaps
-                             and all(row["reason"] in {"unsupported","invalid_tree","review_unknown_format"}
-                                     or not move.needs_review(row,history) for row in excluded))
+    copies_verified = bool(copied and matched==len(copied) and not source_changes
+                           and not destination_changes and
+                           all(row["reason"] in {"unsupported","invalid_tree","review_unknown_format"}
+                               or not move.needs_review(row,history) for row in excluded))
+    transfer_verified = copies_verified and manual <= gaps
+    # A verified notes-only workspace can support place research independently.
+    # Never turn that narrower result into a complete register migration.
+    place_work_ready = (copies_verified and manual <= gaps | {"no_complete_case"}
+                        and store["verified"] and index["verified"])
     if not transfer_verified and not manual:
         manual.add("verify_transfer")
     ready = not manual
@@ -399,7 +404,8 @@ def check(r,app,receipt_path,digest,destination):
                 optional_review=attention["deferred"],
                 next_action="complete" if ready else plan[0],plan=plan,
                 progress=dict(copied=len(copied),matched=matched,excluded=len(excluded)),
-                transfer_verified=transfer_verified,attention=attention,exclusion_summary=exclusion_summary(excluded),
+                transfer_verified=transfer_verified,place_work_ready=place_work_ready,
+                attention=attention,exclusion_summary=exclusion_summary(excluded),
                 manual_review=sorted(manual),store=store,index=index,text_coverage=text_coverage,
                 text_summary=app.load("onboard_text",r.ROOT).text_summary(derived,changed_text),
                 source_changes=source_changes,destination_changes=destination_changes,
