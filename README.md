@@ -90,13 +90,13 @@ On an Intel Mac, we measured two known terms in one pass and five successive que
 
 | Files | Full files | Lines | Kit | Scan | Kit batch | 5 scans | Kit session |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 245 | 466 | 1232 | 525 |
-| 10000 | 5071 | 717 | 889 | 896 | 1340 | 4368 | 1449 |
-| 50000 | 5071 | 717 | 889 | 3479 | 4301 | 16827 | 5005 |
+| 1000 | 4951 | 711 | 877 | 254 | 504 | 1200 | 517 |
+| 10000 | 5071 | 717 | 889 | 814 | 1305 | 3929 | 1431 |
+| 50000 | 5071 | 717 | 889 | 3415 | 4483 | 16631 | 5149 |
 
 <!-- KRK benchmark 0.1.0-rc.3 -->
 
-One verified session answered five successive questions **2.3–3.4× faster** than five scans. For two terms known up front, a single pass through the files was faster at all three sizes. On 50,000 documents it took 3.48 s compared with 4.30 s for a Kit batch. Kit used about **82% fewer response tokens** than sending whole matching files. A line filter returned fewer tokens still. Kit also reports the revision and checks whether each matching file has changed. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
+One verified session answered five successive questions **2.3–3.2× faster** than five scans. For two terms known up front, a single pass through the files was faster at all three sizes. On 50,000 documents it took 3.42 s compared with 4.48 s for a Kit batch. Kit used about **82% fewer response tokens** than sending whole matching files. A line filter returned fewer tokens still. Kit also reports the revision and checks whether each matching file has changed. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
 
 </details>
 
@@ -115,6 +115,7 @@ Ask your agent to follow [setup](AGENT-SETUP.md), run `project open --json` and 
 | Review a claim and its search history | `investigate --registered`, stdin `{"claim":"C1"}` | `"repeat_decision":"not_checked"` |
 | Check a historical copy separately | `sync-registers --all --recover-from OLD --into NEW --json` | `"written":false` |
 | Find place research, even without a family tree | `project places --discover --json --brief` | `"automatic_claims":false` |
+| Include the active case’s authorized attachments in older folders | `project places --discover --documents --registered --json --brief` | `"include_registered":true` |
 | [Check several spellings in one saved survey](MANUAL.md#review-a-large-collection-in-one-pass) | `project places --from-report DIR SHA256 --contains Белое --contains Зимное --json` | `"snapshot_only":true` |
 | Check a reviewed parish for a birth | `project places --name Белое --year 1895 --event birth --faith orthodox --json` | `"parish_supported":true` in the [worked example](MANUAL.md) |
 | Preview local matches for unbound records | `project reconcile --brief --json` | `"written":false` |
