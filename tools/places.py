@@ -5,9 +5,9 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
-import tempfile
 
 
 def require(ok):
@@ -187,13 +187,14 @@ def record(a,r,app,db,cards,policy,root,guard,resolve,people,report,scope):
     version = r.add(db,key,body,author="place-review")
     r.check_fts(db,writing=True,verify_digests=True)
     if current is None:
-        with tempfile.TemporaryDirectory(prefix=".krk-place-",dir=parent) as tmp:
-            stage = Path(tmp)/"note"
-            app.write_new(stage,body)
-            guard()
-            r.case_format["publish"](stage,parent/Path(key).name)
-            if os.name!="nt":
-                repair.sync_directory(parent)
+        origin = parent.lstat()
+        stage = parent/(".krk-place-"+os.urandom(16).hex()+".pending")
+        state = r.boundary["write_child"](parent,origin,stage.name,body)
+        guard()
+        require(r.boundary["read_private"](stage,limit=cards.LIMIT)==body)
+        r.case_format["publish"](stage,parent/Path(key).name,parent=origin,expected=state)
+        if os.name!="nt":
+            repair.sync_directory(parent)
     else:
         repair.replace(r,app,current,body,guard,key=key)
     require(r.read(key,exact=True)==body)
@@ -203,11 +204,33 @@ def record(a,r,app,db,cards,policy,root,guard,resolve,people,report,scope):
     report.update(revision=version,written=True,ready=True,next_action="review_place_chronology")
 
 
+class TreeSelectionError(ValueError):
+    """An explicit tree must be in scope and verified before returning any leads."""
+
+
+def selected_tree(r,app,db,scan,groups,tree):
+    key,digest = tree
+    if not re.fullmatch("[a-f0-9]{64}",digest):
+        raise TreeSelectionError("tree_digest_mismatch")
+    intake = app.load("intake",r.ROOT)
+    witness = None
+    if key not in intake.scope(r,app,scan=scan)["trees"]:
+        try:
+            registers = app.load("register_groups",r.ROOT)
+            witness,_ = registers.matching_case(r,app,db,scan,groups,key,tree=True)
+        except ValueError as exc:
+            raise TreeSelectionError("tree_outside_verified_case") from exc
+    raw = r.read(key,exact=True)
+    if r.sha(raw)!=digest:
+        raise TreeSelectionError("tree_digest_mismatch")
+    return raw,witness
+
+
 def run(a,r,app,db,recheck,output=None):
     cards = app.load("place_cards",r.ROOT)
     rules = app.load("reconcile",r.ROOT)
     root,policy = r.workspace_id(),rules.context(r,app)
-    scan,existing,_ = app.load("register_sync",r.ROOT).discover(r,app)
+    scan,existing,groups = app.load("register_sync",r.ROOT).discover(r,app)
     require(existing)
     db.execute("begin")
     with redirect_stdout(io.StringIO()):
@@ -218,28 +241,45 @@ def run(a,r,app,db,recheck,output=None):
                   written=False,coverage_complete=False,automatic_claims=False)
     resolve,live,scope = sources(r,app,db,scan,retired,a.documents and not a.discover,cards)
     roots = r.case_format["other_roots"](scan["files"])
-    def guard(*,finished=False):
+    def identity():
         recheck()
         require(policy==rules.context(r,app) and root==r.workspace_id())
         db.check_paths()
+    def guard(*,finished=False):
+        identity()
+        if live:
+            require(r.verified_digests(live,limit=128*1024**2)==live)
+            # Large document sets take time. Recheck policy and case boundaries
+            # after that pass, then verify the exact selected tree last.
+            identity()
         if finished or a.apply or live:
             # discover also checks the workspace marker against the archive.
-            current,existing,_ = app.load("register_sync",r.ROOT).discover(r,app)
+            current,existing,now = app.load("register_sync",r.ROOT).discover(r,app)
             require(existing and r.case_format["other_roots"](current["files"])==roots)
         else:
             require(r.read(app.MARK,exact=True)==app.manifest(r))
         if finished and a.tree:
-            require(a.tree[0] in app.load("intake",r.ROOT).scope(r,app,scan=current)["trees"]
-                    and r.sha(r.read(a.tree[0],exact=True))==a.tree[1])
-        if live:
-            require(r.verified_digests(live,limit=128*1024**2)==live)
+            require(selected_tree(r,app,db,current,now,a.tree)[1]==tree_scope)
     guard()
     query = cards.question({k:getattr(a,k) for k in cards.QUESTIONS if getattr(a,k) is not None},r)
     if a.discover:
         require(query.keys()<={"name","year"})
         for variant in a.also:
             cards.question({"name":variant},r)
-        report.update(app.load("place_discovery",r.ROOT).discover(a,db,r,app,scan,retired,cards,live,output))
+        fields = tree_scope = None
+        if a.tree:
+            raw,tree_scope = selected_tree(r,app,db,scan,groups,a.tree)
+            gedcom = app.load("validate_gedcom",r.ROOT)
+            try:
+                fields = gedcom.validated_fields(raw,numbered=True)
+            except ValueError as exc:
+                raise TreeSelectionError("tree_invalid_gedcom") from exc
+            del raw
+        discovery = app.load("place_discovery",r.ROOT)
+        report.update(discovery.discover(a,db,r,app,scan,retired,cards,live,output,fields=fields))
+        del fields
+        if tree_scope:
+            report["stats"]["matched_case_trees"] = 1
         if output:
             output.finish(report,root,policy,a)
         elif report["total"]>a.limit or report["stats"].get("unread_total",0)>a.limit or report.get("more_locations"):
@@ -285,11 +325,17 @@ def main(args,r,app,recheck):
                 cards.question({"name":value},r)
                 require(cards.fold(value))
             report = app.load("place_report",r.ROOT).read(a,r,app,db,recheck)
-        elif a.report:
-            output = app.load("place_report",r.ROOT).staging(a.report,r,app)
-            report = run(a,r,app,db,recheck,output)
         else:
-            report = run(a,r,app,db,recheck)
+            output = app.load("place_report",r.ROOT).staging(a.report,r,app) if a.report else None
+            try:
+                report = run(a,r,app,db,recheck,output)
+            except TreeSelectionError as exc:
+                action = {"tree_outside_verified_case":"check_relative_path_and_case_or_use_separate_workspace",
+                          "tree_invalid_gedcom":"run_gedcom_on_the_selected_copy",
+                          "tree_digest_mismatch":"verify_selected_tree_and_hash"}[str(exc)]
+                print(r.search_json(dict(schema=1,ready=False,error=str(exc),next_action=action,
+                                         network_authorized=False,written=False,coverage_complete=False)))
+                return 1
     code = 0
     if report["written"] and not app.load("project_flow",r.ROOT).after_write(r,app,recheck,report):
         code = 2

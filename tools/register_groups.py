@@ -226,14 +226,75 @@ def derive(r, group, entries, files):
     return details,outputs
 
 
+def check_lineage(active, old):
+    """A complete case copy must share the nonempty people, relationships and claims."""
+    keys = ("person-register.csv","relationship-register.csv","claims-register.csv")
+    require(all(active["rows"][k] and active["files"][k]==old["files"][k] for k in keys),
+            "person, relationship or claim lineage differs")
+
+
+def peer_group(r,app,scan,groups,key,*,tree):
+    """Select one file under a unique, ordinary case. Never extend the working inventory."""
+    path = Path(key)
+    require(key in scan["files"] and "registers" in groups)
+    move = app.load("onboard_move",r.ROOT)
+    index = app.load("local_index",r.ROOT)
+    allowed = app.load("intake",r.ROOT).document_filter(r,app,index,move)
+    require(allowed(key,tree=tree) and not any(
+        r.boundary["RECOVERY_BUNDLE"].fullmatch(p) for p in path.parts))
+    r.events["text"](key,r.UNSAFE_CARD)
+    other = r.case_format["other_roots"]
+    parents = set(path.parents)
+    boundaries = other(scan["files"],trees=False).intersection(parents)
+    require(len(boundaries)==1)
+    root, = boundaries
+    require(root.parts and not any(p.casefold() in move.RESERVED | index.SKIP for p in root.parts))
+    if tree:
+        require(path.suffix.casefold()==".ged" and path.parent.name=="gedcom-working"
+                and root==path.parent.parent)
+    else:
+        require(path.suffix.casefold() in {".jpg",".jpeg",".tif",".tiff",".png",".pdf"}
+                and not any(p.casefold() in index.SKIP for p in path.parts))
+    selected = [k for k in groups if move.root_of(k)==root]
+    require(len(selected)==1)
+    directory, = selected
+    # Another case, noncanonical registers and collection markers still block
+    # the exception, even at the same root or inside either registers folder.
+    remaining = scan["files"]-{(Path(directory)/name).as_posix() for name in groups[directory]}
+    markers = other(remaining,trees=False)
+    roots = other(remaining)
+    require(markers.isdisjoint(parents) and roots.isdisjoint({Path(directory),Path("registers")}-{root}))
+    # Sibling trees in this exact case cannot authorize access to any other file.
+    require(roots.isdisjoint(root.parents if tree else parents-{root}))
+    return directory
+
+
+def matching_case(r,app,db,scan,groups,key,*,tree):
+    """Bind the selected source to two audited register sets and their exact versions."""
+    directory = peer_group(r,app,scan,groups,key,tree=tree)
+    def checked(folder):
+        body = read_group(r,folder,groups[folder])
+        rows = r.case_format["audit"](body,r.boundary)
+        files = {name:r.sha(raw) for name,raw in body.items()}
+        sources = {row["artifact_id"].strip():row for _,row in
+                   r.boundary["register_records"]("artifacts",body["artifact-register.csv"])}
+        return dict(rows=rows,files=files),sources
+    active,sources = checked("registers")
+    current = {name:head[1] for name in r.case_format["TABLES"] if (head:=r.head(db,"registers/"+name))}
+    require(active["files"]==current and sources and all(row["source_title"].strip() for row in sources.values()))
+    old,previous = checked(directory)
+    check_lineage(active,old)
+    require(sources.keys()==previous.keys() and all(
+        row["source_title"]==previous[aid]["source_title"] for aid,row in sources.items()))
+    return (directory,active["files"],old["files"]),previous
+
+
 def historical(r, app, scan, entries, directory):
     groups = {g["directory"]:g for g in entries if g["mode"]=="case"}
     require(directory in groups and directory!="registers" and "registers" in groups,
             "select a separate complete historical case")
     active, old = groups["registers"], groups[directory]
-    keys = ("person-register.csv","relationship-register.csv","claims-register.csv")
-    require(all(active["rows"][k] and active["files"][k]==old["files"][k] for k in keys),
-            "person, relationship or claim lineage differs")
+    check_lineage(active,old)
     move = app.load("onboard_move",r.ROOT)
     index = app.load("local_index",r.ROOT)
     allowed = app.load("intake",r.ROOT).document_filter(r,app,index,move)

@@ -53,6 +53,40 @@ def restricted(info):
         raise ValueError("private owner-only regular file required")
 
 
+def write_child(parent,identity,name,data):
+    """Create one new basename in a previously checked private directory."""
+    if not name or Path(name).name!=name or name in (".","..") or "\\" in name or ":" in name:
+        raise ValueError("invalid output name")
+    if windows:
+        with windows["locked_directory"](parent) as state:
+            if not os.path.samestat(identity,state):
+                raise ValueError("changed destination")
+            with (parent/name).open("xb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            return windows["private"](parent/name)
+    directory = os.open(parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        state = os.fstat(directory)
+        if (not os.path.samestat(identity,state) or state.st_uid!=os.getuid()
+                or state.st_mode & 0o077 or not stat.S_ISDIR(state.st_mode)):
+            raise ValueError("changed destination")
+        flags = os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW
+        with os.fdopen(os.open(name,flags,0o600,dir_fd=directory),"wb") as stream:
+            restricted(os.fstat(stream.fileno()))
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+            current = os.stat(name,dir_fd=directory,follow_symlinks=False)
+            restricted(current)
+            if not os.path.samestat(current,os.fstat(stream.fileno())):
+                raise ValueError("changed output")
+            return current
+    finally:
+        os.close(directory)
+
+
 def check_quotes(text):
     # The standard reader permits a literal quote inside an unquoted field.
     state="start"

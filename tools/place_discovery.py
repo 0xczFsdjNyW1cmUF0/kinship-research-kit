@@ -246,7 +246,13 @@ class Leads:
                     record(line,extracted_line=n,page=page,format="pdf")
             if not pdf["pdf_pages_read"] or pdf["pdf_pages_read"]!=pdf["pdf_pages_total"]:
                 gap("unread_print")
+            # Page totals describe unique inputs. Unread paths and citations retain
+            # the locations of each copy, without counting one book twice.
             self.stats["pdf_pages"] += pdf["pdf_pages_read"]
+            if not pdf["pdf_pages_total"]:
+                self.stats["pdf_unknown_length"] += 1
+            for name in ("pdf_pages_total","pdf_pages_empty","pdf_pages_unsafe","pdf_pages_unread"):
+                self.stats[name] += pdf[name]
             return
         if ext in IMAGES:
             if digest not in self.ocr:
@@ -293,7 +299,7 @@ class Leads:
                 record(line,extracted_line=number,format=source_type)
 
 
-def discover(a,db,r,app,scan,retired,cards,live,output=None):
+def discover(a,db,r,app,scan,retired,cards,live,output=None,*,fields=None):
     reader = app.load("onboard_text",r.ROOT)
     allowed = safe_scope(r,app,scan)
     data = Leads(a,r,reader,cards,output)
@@ -329,16 +335,7 @@ def discover(a,db,r,app,scan,retired,cards,live,output=None):
         data.inspect(key,body,digest,"stored_only" if key in retired else "store",vid,vid!=head)
     if a.tree:
         key,digest = a.tree
-        intake = app.load("intake",r.ROOT)
-        # The approved tree is itself a boundary for loose files in its folder.
-        # Check only that tree against the intake scope. Do not admit its siblings.
-        if key not in intake.scope(r,app,scan=scan)["trees"]:
-            raise ValueError("outside active case")
-        raw = r.read(key,exact=True)
-        if r.sha(raw)!=digest:
-            raise ValueError("check reviewed GEDCOM")
-        data.tree(key,digest,app.load("validate_gedcom",r.ROOT).validated_fields(raw,numbered=True))
-        del raw
+        data.tree(key,digest,fields)
     if a.documents:
         # Never pass a source locator to the filesystem. Use only a verified inventory.
         scope = app.load("intake",r.ROOT).scope(r,app,scan=scan)

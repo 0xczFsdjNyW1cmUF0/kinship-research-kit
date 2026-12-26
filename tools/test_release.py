@@ -38,11 +38,16 @@ class Release(unittest.TestCase):
             doc = (root/name).read_text(encoding="utf-8")
             links = re.findall(r"\]\(([^)]+)\)", doc)
             for url in links:
-                if url.startswith("#"):
-                    self.assertIn(url[1:], [re.sub(r"[^\w -]", "", h.lower()).replace(" ", "-")
-                                            for h in re.findall(r"^#+ (.+)$", doc, re.M)])
-                elif not url.startswith("https://"):
-                    self.assertIn(url, release["FILES"])
+                if url.startswith("https://"):
+                    continue
+                with self.subTest(name=name,link=url):
+                    target,separator,anchor = url.partition("#")
+                    self.assertIn(target or name,release["FILES"])
+                    if separator:
+                        text = (root/target).read_text(encoding="utf-8") if target else doc
+                        self.assertTrue(anchor)
+                        self.assertIn(anchor,[re.sub(r"[^\w -]", "", h.lower()).replace(" ", "-")
+                                              for h in re.findall(r"^#+ (.+)$",text,re.M)])
 
     def test_agent_links_after_guide_split(self):
         import re

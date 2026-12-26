@@ -338,6 +338,40 @@ def candidates(r,app,records,keys,holds,frame_review):
     return accepted,len(hits)-len(accepted),held,dict(skipped),fingerprints
 
 
+def pinned_media(r,app,db,scan,groups,records,retired,holds,key,digest):
+    """Propose one reviewed media file only when both cases already pin the same bytes."""
+    fmt = r.case_format
+    require(re.fullmatch("[0-9a-f]{64}",digest) and key not in retired and key not in holds and digest not in holds)
+    intake = app.load("intake",r.ROOT)
+    def unique(rows):
+        require(not any(pin==digest for row in rows for _,pin in intake.components(row) or ()))
+        return [row for row in rows if row.get("sha256","").strip().lower()==digest]
+    matches = unique([row for _,row in records])
+    require(len(matches)==1 and not matches[0].get("local_path"))
+    row, = matches
+    line = next(n for n,entry in records if entry is row)
+    require(not scan_frames(r,app,scan,records)(row))
+    registers = app.load("register_groups",r.ROOT)
+    witness,previous = registers.matching_case(r,app,db,scan,groups,key,tree=False)
+    old = previous[row["artifact_id"].strip()]
+    require(unique(previous.values())==[old] and
+            all(row.get(k,"")==old.get(k,"") for k in ("archival_reference","source_url_or_path")))
+    for item in (row,old):
+        require(intake.components(item)==[] and not fmt["source_snapshot"](item)
+                and item.get("legibility","").strip().casefold() not in BAD_SCAN
+                and item.get("source_url_or_path") not in holds and item.get("local_path") not in holds)
+    links = app.load("relink",r.ROOT)
+    refs = links.references(row.get("source_url_or_path",""))
+    require(len(refs)<=1 and None not in refs)
+    raw = r.read(key,exact=True,limit=registers.MAX_GROUP)
+    ext = Path(key).suffix.casefold()
+    require(r.sha(raw)==digest and app.load("capture",r.ROOT).suffix(raw)==
+            {".jpeg":".jpg",".tiff":".tif"}.get(ext,ext))
+    proposal = dict(line=line,source=key,sha256=digest,group="g-"+r.sha(witness[0].encode("utf-8"))[:16],
+                    copy=True,basis="same_digest",lead_only=fmt["lead_only"](row),other_candidates=0)
+    return proposal,witness
+
+
 def selected_plan(r,app,records,db,repair,rows,policy,original,selection):
     expected = r.revision(db)
     request = dict(schema=1,author="source-review",revision=expected,changes=[])
@@ -348,13 +382,14 @@ def selected_plan(r,app,records,db,repair,rows,policy,original,selection):
             key = folder+"/"+item["sha256"]+Path(key).suffix.casefold()
         row = rows[item["line"]]
         lead = item["lead_only"] and not r.case_format["lead_only"](row)
+        basis = "same_digest" if item["basis"]=="same_digest" else "reviewed_lead" if lead else "reviewed_source"
         request["changes"].append(dict(artifact_id=row["artifact_id"].strip(),
-            file=key,sha256=item["sha256"],basis="reviewed_lead" if lead else "reviewed_source"))
+            file=key,sha256=item["sha256"],basis=basis))
     record,_ = repair.plan(r,app,original,request,r.head(db,repair.KEY)[0],policy)
     return request,r.sha(repair.encode(record)),folder
 
 
-def copy_selected(r,app,folder,selection,guard):
+def copy_selected(r,app,folder,selection,guard,limit):
     """Only copy reviewed bytes to a new case-local directory. Safe to resume."""
     wanted = {item["sha256"]+Path(item["source"]).suffix.casefold():item
               for item in selection if item["copy"]}
@@ -362,27 +397,38 @@ def copy_selected(r,app,folder,selection,guard):
         return
     require(len(wanted)==sum(x["copy"] for x in selection))
     dest = r.ROOT/folder
-    def verify():
-        app.check_folder(dest)
-        require(set(os.listdir(dest))==wanted.keys())
+    parent = r.ROOT.lstat()
+    def verify(path,identity):
+        require(os.path.samestat(parent,r.ROOT.lstat()) and os.path.samestat(identity,path.lstat()))
+        app.check_folder(r.ROOT)
+        app.check_folder(path)
+        state = path.lstat()
+        require(set(os.listdir(path))==wanted.keys())
         for name,item in wanted.items():
-            require(r.sha(r.read(folder+"/"+name,exact=True,limit=MAX_FILE))==item["sha256"])
+            require(r.sha(r.read(path.name+"/"+name,exact=True,limit=limit))==item["sha256"])
+        after = path.lstat()
+        require(os.path.samestat(identity,after) and state.st_ctime_ns==after.st_ctime_ns
+                and os.path.samestat(parent,r.ROOT.lstat()))
+        return state
     if not os.path.lexists(dest):
-        with tempfile.TemporaryDirectory(prefix=".krk-transfer-",dir=r.ROOT) as temp:
-            stage = Path(temp)/"files"
-            stage.mkdir(mode=0o700)
-            app.check_folder(stage)
-            for name,item in wanted.items():
-                raw = r.read(item["source"],exact=True,limit=MAX_FILE)
-                require(r.sha(raw)==item["sha256"])
-                require(shutil.disk_usage(r.ROOT).free>=5*1024**3+len(raw))
-                app.write_new(stage/name,raw)
-            sync = app.load("link_repair",r.ROOT).sync_directory
-            sync(stage)
-            guard()
-            r.case_format["publish"](stage,dest)
-            sync(r.ROOT)
-    verify()
+        # A failed or replaced directory must never be recursively removed.
+        stage = Path(tempfile.mkdtemp(prefix=".krk-transfer-",dir=r.ROOT))
+        identity = stage.lstat()
+        app.check_folder(stage)
+        for name,item in wanted.items():
+            raw = r.read(item["source"],exact=True,limit=limit)
+            require(r.sha(raw)==item["sha256"])
+            require(shutil.disk_usage(r.ROOT).free>=5*1024**3+len(raw))
+            r.boundary["write_child"](stage,identity,name,raw)
+        sync = app.load("link_repair",r.ROOT).sync_directory
+        sync(stage)
+        guard()
+        state = verify(stage,identity)
+        r.case_format["publish"](stage,dest,parent=parent,expected=state)
+        sync(r.ROOT)
+    else:
+        identity = dest.lstat()
+    verify(dest,identity)
 
 
 def run(a,r,app,recheck,db):
@@ -391,13 +437,29 @@ def run(a,r,app,recheck,db):
     workspace = r.workspace_id()
     policy = context(r,app)
     selection = []
-    def guard():
+    witness = None
+    registers = app.load("register_groups",r.ROOT)
+    limit = registers.MAX_GROUP if a.pinned_copy else MAX_FILE
+    def guard(*,repairing=False):
         recheck()
         require(workspace==r.workspace_id() and policy==context(r,app))
         require(r.read(app.MARK,exact=True)==app.manifest(r))
         db.check_paths()
-        for item in selection:
-            require(r.sha(r.read(item["source"],exact=True,limit=MAX_FILE))==item["sha256"])
+        if witness:
+            current,existing,sets = sync.discover(r,app)
+            directory,active,prior = witness
+            require(existing and registers.peer_group(r,app,current,sets,a.pinned_copy[0],tree=False)==directory)
+            require(set(sets[directory])==prior.keys() and set(sets["registers"])==active.keys())
+            registers.checked_files(r,dict(directory=directory,files=prior))
+            # Repair verifies the active artifact register on both sides of its
+            # atomic replacement. Keep every other active CSV bound too.
+            registers.checked_files(r,dict(directory="registers",files={
+                k:v for k,v in active.items() if not repairing or k!=repair.NAME}))
+            require(not scan_frames(r,app,current,records)(rows[item_line]))
+            require(r.sha(r.read(a.pinned_copy[0],exact=True,limit=limit))==a.pinned_copy[1])
+        else:
+            for item in selection:
+                require(r.sha(r.read(item["source"],exact=True,limit=limit))==item["sha256"])
     guard()
     scan,existing,groups = sync.discover(r,app)
     require(existing)
@@ -411,8 +473,15 @@ def run(a,r,app,recheck,db):
     rows = dict(records)
     holds = {value for hold in r.review["scan_rows"](db) if hold["status"]!="possible"
              for value in (hold["file"],hold["sha256"])}
-    sources,keys,redacted = eligible_files(r,app,scan,groups,retired,a.from_group)
-    found,conflicts,blocked,skipped,hashes = candidates(r,app,records,keys,holds,scan_frames(r,app,scan,records))
+    if a.pinned_copy:
+        item,witness = pinned_media(r,app,db,scan,groups,records,retired,holds,*a.pinned_copy)
+        item_line = item["line"]
+        found = {item_line:item}
+        sources,conflicts,blocked,skipped,redacted = [],0,0,{},0
+        hashes = {item["source"]:item["sha256"]}
+    else:
+        sources,keys,redacted = eligible_files(r,app,scan,groups,retired,a.from_group)
+        found,conflicts,blocked,skipped,hashes = candidates(r,app,records,keys,holds,scan_frames(r,app,scan,records))
     require(len(set(a.line))==len(a.line) and set(a.line)<=found.keys())
     selection.extend(found[i] for i in sorted(a.line))
     require(len(set(a.shared_component))==len(a.shared_component) and
@@ -425,6 +494,10 @@ def run(a,r,app,recheck,db):
         ambiguous=conflicts,coverage_inferred=False,ready=False,proposals=[],plan_sha256=None,
         selected=len(selection),changed=0,written=False,backup_verified=False,
         next_action="review_sources_and_select_lines" if found or sources else "review_local_references")
+    report["pins_without_path"] = sum(not row.get("local_path") and bool(repair.HASH.fullmatch(
+        row.get("sha256","").strip().lower())) for _,row in records)
+    if report["pins_without_path"] and not witness:
+        report["reviewed_media_argv"] = ["project","reconcile","--pinned-copy","RELATIVE_PATH","SHA256","--json"]
     for line,details in sorted(found.items()):
         proposal = dict(details)
         if a.brief:
@@ -437,7 +510,10 @@ def run(a,r,app,recheck,db):
         require(a.apply is None)
         return report
     request,operation,folder = selected_plan(r,app,records,db,repair,rows,policy,original,selection)
-    pin = r.sha(repair.encode([operation,selection,sorted(a.from_group),hashes,skipped,redacted]))
+    inputs = [operation,selection,sorted(a.from_group),hashes,skipped,redacted]
+    if witness:
+        inputs.append(witness)
+    pin = r.sha(repair.encode(inputs))
     report.update(operation_sha256=operation,plan_sha256=pin,next_action="review_copy_and_apply",
                   copied_files_planned=sum(x["copy"] for x in selection))
     if a.apply is None:
@@ -446,15 +522,17 @@ def run(a,r,app,recheck,db):
     db.rollback()
     guard()
     # Re-check all scope boundaries before bringing only selected bytes across.
-    scan,existing,groups = sync.discover(r,app)
-    require(existing and eligible_files(r,app,scan,groups,retired,a.from_group)[1]==keys)
-    copy_selected(r,app,folder,selection,guard)
+    if not witness:
+        scan,existing,groups = sync.discover(r,app)
+        require(existing and eligible_files(r,app,scan,groups,retired,a.from_group)[1]==keys)
+    copy_selected(r,app,folder,selection,guard,limit)
     opt = SimpleNamespace(rollback=None,apply=operation,resume=None,request=True)
-    actual = repair.run(opt,r,app,guard,db,prepared=repair.encode(request))
+    actual = repair.run(opt,r,app,lambda:guard(repairing=True),db,prepared=repair.encode(request))
     require(actual["written"] and actual["operation_sha256"]==operation)
     report.update(written=True,revision=actual["revision"],changed=len(actual["changes"]),
                   backup_verified=actual["backup_verified"],ready=True,
                   next_action="verify_registered_materials_and_refresh_skill_sqlite")
+    report["pins_without_path"] -= int(bool(witness))
     return report
 
 
@@ -464,11 +542,15 @@ def main(args,r,app,recheck):
     p.add_argument("--brief",action="store_true",help="omit file names, source text and artifact IDs")
     p.add_argument("--from-group",action="append",default=[],metavar="ID",
                    help="also review eligible saved text from this approved isolated group")
+    p.add_argument("--pinned-copy",nargs=2,metavar=("PATH","SHA256"),
+                   help="review one missing media path with the same prior digest in both register sets")
     p.add_argument("--line",type=int,action="append",default=[],help="select a reviewed proposal by register line")
     p.add_argument("--shared-component",type=int,action="append",default=[],metavar="LINE",
                    help="acknowledge a separately reviewed shared component on one selected line")
     p.add_argument("--apply",help="apply the pinned selection via the ordinary repair journal")
     a = p.parse_args(args)
+    if a.pinned_copy and (a.from_group or a.shared_component):
+        p.error("review pinned media separately from text or shared components")
     if a.apply is not None and not a.line:
         p.error("review and select lines before applying")
     root = r.ROOT.lstat()

@@ -364,6 +364,26 @@ python3 -IB -X utf8 toolkit.py --workspace "$w" catalog find "$catfile" CATALOG_
 
 Compare the citation, page and actual file. A mention is a lead. Kit does not transcribe handwriting automatically or edit the tree. Rebuild under a new name after changes.
 
+### Restore a missing document path
+
+A photo can stay in an old directory after a move. Open a working copy and preview the links.
+
+```sh
+python3 -IB -X utf8 toolkit.py --workspace "$w" project reconcile --brief --json
+```
+
+For rows without a digest, review saved text candidates. Omit `--brief` in private and add `--from-group ID` only for an authorized group. Check the actual text, source and locator. A link in somebody else's notes is insufficient.
+
+If `pins_without_path` is positive, some entries have a digest but no local path. For a PDF, PNG, JPEG or TIFF still present in an earlier case copy, supply its relative path and the prior digest in the register. The [historical case check](GUIDE.en.md) with `--recover-from` can help locate candidates.
+
+```sh
+python3 -IB -X utf8 toolkit.py --workspace "$w" project reconcile --pinned-copy "old/scans/page.png" SHA256 --json
+```
+
+For `same_digest`, Kit checks both register sets, the source and the actual bytes. Repeat the preview with the proposed `--line N`. Keep `operation_sha256` and check `plan_sha256`. Only then append `--apply PLAN_SHA256` to that command. Kit places a separate copy in the current case. Check `backup_verified`, the new revision and the file. To undo, preview `project repair --rollback OPERATION_SHA256 --json` first. Applying its plan restores the previous bindings and retains both copies.
+
+After an interruption, preserve any `.krk-transfer-*` directory and the operation journal. Follow the [recovery instructions](GUIDE.en.md) and check the current state before attempting another write.
+
 ## Historical geography
 
 Two families lived in the same village. Which church recorded births in 1895? Record the village once, even if nobody is in the tree yet. Reuse its history for both families. Track the search for each person separately.
@@ -380,6 +400,10 @@ python3 -IB -X utf8 toolkit.py --workspace "$w" project places --discover --name
 The first command counts leads in saved material, including stored copies whose original file was retired. The second also checks eligible files in the active case and reuses local print OCR. Add `--also OLD_NAME` for spellings, `--history` for superseded versions or `--tree PATH SHA256` for event places in one reviewed local GEDCOM. Use a relative tree path. `--pdf` with `--documents` requests sandboxed PDF text extraction where available. There is no network lookup. Only review private text locally.
 
 Follow `next_offset` and `next_unread_offset` independently with `--offset`. Check the original line or field, page or frame. An extracted line refers to the extracted text. Read uncertain handwriting yourself. Discovery groups identical wording and keeps locations. It never writes a historical conclusion. A missing result can mean a file was skipped or text was unreadable.
+
+**When your working tree lives inside an earlier case copy.** Select the exact relative path with `--tree "older case/gedcom-working/tree.ged" SHA256` after checking that you have the right file. Kit audits both register sets, compares the nonempty people, relationships and claims registers byte for byte and requires matching source IDs and titles. A value of 1 in `stats.matched_case_trees` means that Kit read the selected tree only. Neighboring material stays outside the case. For `tree_outside_verified_case`, check the path and the case it belongs to. Review different cases in separate workspaces. For `tree_digest_mismatch`, verify the file version and its hash.
+
+**How much of a PDF was readable?** In `stats`, `pdf_pages` counts pages with extracted text across distinct files. `pdf_pages_total` counts pages in books of known length. Check `pdf_pages_empty`, `pdf_pages_unsafe` and `pdf_pages_unread` for blank, filtered and unread pages. `pdf_unknown_length` counts files whose length in pages could not be established. A scan without a text layer may still have a readable page image.
 
 ### Review a large collection in one pass
 

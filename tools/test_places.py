@@ -152,6 +152,40 @@ class Places(unittest.TestCase):
         self.assertFalse(safe["coverage_complete"])
         self.assertFalse(safe["automatic_claims"])
 
+    def test_pdf_page_gaps_and_duplicate_sources_in_report(self):
+        from contextlib import closing
+        import runpy
+        from types import SimpleNamespace
+        self.start()
+        app = SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
+        r = app.load("research",self.w)
+        places = app.load("places",self.w)
+        for key in ("book.pdf","copy.pdf","unknown.pdf"):
+            (self.w/key).write_bytes(b"unknown" if key=="unknown.pdf" else b"pages")
+        def fake_pdf(data,timeout,reader,unsafe,counters):
+            if data==b"unknown":
+                return
+            counters.update(pdf_pages_total=4,pdf_pages_read=1,pdf_pages_empty=1,
+                            pdf_pages_unsafe=1,pdf_pages_unread=1)
+            yield 3,"Село Белое, восточная волость, 1895."
+        links = SimpleNamespace(pdf_pages=fake_pdf,fragment_limit=lambda ext:1024)
+        load = app.load
+        app.load = lambda name,root: links if name=="link_sources" else load(name,root)
+        target = self.home/"results"
+        args = places.options(["--discover","--documents","--pdf","--report",str(target),"--json"])
+        output = app.load("place_report",self.w).staging(target,r,app)
+        with closing(r.connect(r.DB)) as db:
+            written = places.run(args,r,app,db,lambda:None,output)
+        page = self.places("--from-report",target,written["report_sha256"])
+        self.assertEqual(page["stats"],written["stats"])
+        self.assertEqual(page["stats"]["pdf_pages"],1)
+        self.assertEqual(page["stats"]["pdf_pages_total"],4)
+        for name in ("pdf_pages_empty","pdf_pages_unread","pdf_pages_unsafe","pdf_unknown_length"):
+            self.assertEqual(page["stats"][name],1)
+        self.assertEqual(page["stats"]["unread_total"],3)
+        self.assertEqual([x["page"] for hit in page["hits"] for x in hit["locations"]
+                          if x["format"]=="pdf"],[3,3])
+
     def test_parish_in_dated_vital_records_without_church_or_people(self):
         self.start()
         lines = ("Выписки прихода. Рождения и браки за 1882–1883, фонд 19, опись 1.",
@@ -309,7 +343,8 @@ class Places(unittest.TestCase):
         outside = self.home/"other"
         outside.mkdir()
         r = SimpleNamespace(sha=lambda raw:sha256(raw).hexdigest(),
-                            boundary={"windows":None,"restricted":boundary.restricted,"location":boundary.location})
+                            boundary={"windows":None,"restricted":boundary.restricted,"location":boundary.location,
+                                      "write_child":boundary.write_child})
         app = SimpleNamespace(check_folder=lambda path:None)
         target = self.home/"result"
         obj = place_report.Output(r,app,target,stage,self.home.stat())
@@ -614,6 +649,132 @@ class Places(unittest.TestCase):
             self.assertNotIn("чужая",str(hit))
             (self.w/folder/"Person-register.csv").write_bytes(b"")
             self.places(*args,"--tree",path,sha256(raw).hexdigest(),ok=False)
+
+    def historical_tree(self,*,nested=False):
+        self.start()
+        folder = self.w/"archive"/"previous"
+        branch = folder/"gedcom-working"
+        branch.mkdir(parents=True)
+        group = folder/"registers" if nested else folder
+        group.mkdir(exist_ok=True)
+        for key in test_case.TABLES:
+            (group/key).write_bytes((self.w/"registers"/key).read_bytes())
+        # A local tree can live beside an earlier version of the same case.
+        journal = group/"search-log.csv"
+        journal.write_bytes(journal.read_bytes().replace(b"Demo",b"Old goal"))
+        raw = ("0 HEAD\n0 @I1@ INDI\n1 NAME One\n1 BIRT\n2 DATE 1895\n2 PLAC Дальнее\n0 TRLR\n").encode()
+        path = branch/"local.ged"
+        path.write_bytes(raw)
+        (branch/"other.ged").write_bytes(raw.replace("Дальнее".encode(),"Чужое".encode()))
+        (branch/"excluded.txt").write_text("Село Чужое, волость 1895",encoding="utf-8")
+        (folder/"excluded.txt").write_text("Село Чужое, волость 1895",encoding="utf-8")
+        return group,path,["--tree",path.relative_to(self.w).as_posix(),sha256(raw).hexdigest()]
+
+    def test_selected_historical_tree_only(self):
+        _,path,tree = self.historical_tree()
+        sibling = path.parent.parent/"other.ged"
+        sibling.write_bytes(path.read_bytes().replace("Дальнее".encode(),"Другое".encode()))
+        args = ["--discover","--documents","--year","1895"]
+        self.assertNotIn("Дальнее",str(self.places(*args)))
+        selected = self.places(*args,*tree)
+        self.assertEqual(selected["stats"]["matched_case_trees"],1)
+        self.assertNotIn("Чужое",str(selected))
+        self.assertNotIn("Другое",str(selected))
+        lead, = [item for item in selected["hits"] if item["excerpt"]=="Дальнее"]
+        loc, = lead["locations"]
+        self.assertEqual((loc["path"],loc["sha256"],loc["line"]),(tree[1],tree[2],6))
+        self.assertFalse(selected["written"] or selected["automatic_claims"])
+        target = self.home/"results"
+        saved = self.places(*args,*tree,"--report",target,profile=True)
+        self.assertNotIn(tree[1],str(saved))
+        page = self.places("--from-report",target,saved["report_sha256"],profile=True)
+        self.assertEqual(page["stats"],selected["stats"])
+        self.assertEqual(page["hits"],selected["hits"])
+        self.assertTrue(page["snapshot_only"])
+        self.assertEqual(sha256(path.read_bytes()).hexdigest(),tree[2])
+        refused = self.places(*args,*tree[:2],"0"*64,ok=False)
+        self.assertEqual(refused["error"],"tree_digest_mismatch")
+        self.assertNotIn(tree[1],str(refused))
+        raw = path.read_bytes().split(b"0 TRLR")[0]
+        path.write_bytes(raw)
+        refused = self.places(*args,*tree[:2],sha256(raw).hexdigest(),"--brief",ok=False)
+        self.assertEqual(refused["error"],"tree_invalid_gedcom")
+        self.assertNotIn(tree[1],str(refused))
+
+    def test_selected_historical_tree_requires_a_unique_audited_match(self):
+        group,path,tree = self.historical_tree(nested=True)
+        args = ["--discover",*tree]
+        self.assertIn("Дальнее",str(self.places(*args)))
+        for key,old,new in (("person-register.csv",b"One",b"Red"),
+                            ("claims-register.csv",b"Test",b"Another claim"),
+                            ("relationship-register.csv",b"parent-of",b"spouse-of"),
+                            ("artifact-register.csv",b"Doc",b"New source"),
+                            ("search-log.csv",b"P1",b"PX")):
+            with self.subTest(key=key):
+                source = group/key
+                raw = source.read_bytes()
+                self.assertIn(old,raw)
+                source.write_bytes(raw.replace(old,new))
+                denied = self.places(*args,ok=False)
+                self.assertEqual(denied["error"],"tree_outside_verified_case")
+                self.assertNotIn("Дальнее",str(denied))
+                self.assertNotIn(tree[1],str(denied))
+                source.write_bytes(raw)
+        for marker in (group/".krk-collection.json",self.w/"registers/.krk-collection.json",
+                       group.parent.parent/"another.ged",group.parent/".krk-collection.json",group.parent/"person-register.csv",
+                       path.parent/"claims-register.csv",group.parent.parent/"PERSON-REGISTER.CSV"):
+            marker.write_bytes(b"")
+            self.places(*args,ok=False)
+            marker.unlink()
+        (group/"search-log.csv").unlink()
+        self.places(*args,ok=False)
+
+    def test_selected_historical_tree_rechecked_before_publication(self):
+        from contextlib import closing
+        import runpy
+        from types import SimpleNamespace
+        group,_,tree = self.historical_tree()
+        app = SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
+        r = app.load("research",self.w)
+        places = app.load("places",self.w)
+        target = self.home/"results"
+        args = places.options(["--discover",*tree,"--report",str(target),"--json"])
+        output = app.load("place_report",self.w).staging(target,r,app)
+        finish = output.finish
+        changed = group/"search-log.csv"
+        def intervene(*params):
+            finish(*params)
+            changed.write_bytes(changed.read_bytes().replace(b"Old goal",b"Changed"))
+        output.finish = intervene
+        with closing(r.connect(r.DB)) as db,self.assertRaises(ValueError):
+            places.run(args,r,app,db,lambda:None,output)
+        self.assertIn(b"Changed",changed.read_bytes())
+        self.assertFalse(target.exists())
+
+    def test_selected_historical_tree_guard_after_document_recheck(self):
+        from contextlib import closing
+        import runpy
+        from types import SimpleNamespace
+        group,_,tree = self.historical_tree()
+        (self.w/"live.txt").write_text("Село Белое, волость 1895",encoding="utf-8")
+        app = SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
+        r = app.load("research",self.w)
+        places = app.load("places",self.w)
+        args = places.options(["--discover","--documents",*tree,"--json"])
+        target = self.home/"results"
+        output = app.load("place_report",self.w).staging(target,r,app)
+        verify = r.verified_digests
+        person = group/"person-register.csv"
+        def intervene(keys,*,limit=None,consume=None):
+            hashes = verify(keys,limit=limit,consume=consume)
+            if consume is None and "live.txt" in keys and hasattr(output,"pin"):
+                person.write_bytes(person.read_bytes().replace(b"One",b"Red"))
+            return hashes
+        r.verified_digests = intervene
+        with closing(r.connect(r.DB)) as db,self.assertRaises(ValueError):
+            places.run(args,r,app,db,lambda:None,output)
+        self.assertIn(b"Red",person.read_bytes())
+        self.assertFalse(target.exists())
 
     def test_nested_markers_exclude_stored_and_live_documents(self):
         self.start()

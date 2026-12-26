@@ -16,7 +16,9 @@ COUNTS = ("revision","total","documents","stored_only","references","topics","st
           "include_documents","include_history","include_tree","read_pdf")
 FIELDS = {
     "topics":{"civil","rename","parish","registry","settlement","recorded_place"},
-    "stats":{"unread_total","references","documents_checked","identical_inputs","pdf_pages","cached_ocr"},
+    "stats":{"unread_total","references","documents_checked","identical_inputs","pdf_pages","cached_ocr",
+             "matched_case_trees","pdf_pages_total","pdf_pages_empty","pdf_pages_unsafe",
+             "pdf_pages_unread","pdf_unknown_length"},
     "gaps":{"long_lines","unsafe_lines","unread_print","human_reading","encoding","unsafe","limit",
             "unsupported","no_safe_fields","unread_text","partial_text","unverified_locator",
             "redacted_names","not_private","oversize"},
@@ -133,29 +135,7 @@ class Output:
     def save(self,name,raw):
         self.check()
         require(shutil.disk_usage(self.stage).free>=RESERVE+len(raw))
-        windows = self.r.boundary["windows"]
-        if windows:
-            with windows["locked_directory"](self.stage) as state:
-                require(os.path.samestat(self.identity,state))
-                self.app.write_new(self.stage/name,raw)
-                windows["private"](self.stage/name)
-        else:
-            directory = os.open(self.stage,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
-            try:
-                state = os.fstat(directory)
-                require(os.path.samestat(self.identity,state) and state.st_uid==os.getuid()
-                        and not state.st_mode & 0o077 and stat.S_ISDIR(state.st_mode))
-                flags = os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW
-                with os.fdopen(os.open(name,flags,0o600,dir_fd=directory),"wb") as stream:
-                    self.r.boundary["restricted"](os.fstat(stream.fileno()))
-                    stream.write(raw)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                    current = os.stat(name,dir_fd=directory,follow_symlinks=False)
-                    self.r.boundary["restricted"](current)
-                    require(os.path.samestat(current,os.fstat(stream.fileno())))
-            finally:
-                os.close(directory)
+        self.r.boundary["write_child"](self.stage,self.identity,name,raw)
         return self.r.sha(raw)
 
     def flush(self):
@@ -183,6 +163,8 @@ class Output:
 
         self.check()
         self.files = file_state(self.stage)
+        self.ready_state = self.stage.lstat()
+        require(os.path.samestat(self.identity,self.ready_state))
         info = contents(self.stage,self.pin,self.r,self.app)
         for _ in parts(self.stage,info,self.r):
             pass
@@ -191,7 +173,7 @@ class Output:
         self.check()
         require(file_state(self.stage)==self.files)
         require(shutil.disk_usage(self.stage).free>=RESERVE)
-        self.r.case_format["publish"](self.stage,self.target)
+        self.r.case_format["publish"](self.stage,self.target,parent=self.parent,expected=self.ready_state)
         report.update(report_written=True,report_sha256=self.pin,report_parts=len(self.hashes),
                       next_action="review_private_snapshot_and_check_originals")
 

@@ -357,10 +357,18 @@ def scan(source, load, boundary, check_folder, *, inspect_json=False, package=Fa
     return files, counts, excluded, pin
 
 
-def publish(stage, target):
+def publish(stage, target, *, parent=None, expected=None):
     """Atomic directory rename, refusing even an empty existing destination."""
+    def check(folder,source):
+        if parent is not None and not os.path.samestat(parent,folder):
+            raise ValueError("destination changed")
+        if expected is not None and (not os.path.samestat(expected,source)
+                or (source.st_mode,source.st_ctime_ns)!=(expected.st_mode,expected.st_ctime_ns)):
+            raise ValueError("staged input changed")
     if os.name == "nt":
         # Windows rename refuses an existing destination, including directories.
+        if parent is not None or expected is not None:
+            check(target.parent.lstat(),stage.lstat())
         os.rename(stage, target)
         return
     api = {"darwin": ("renameatx_np", 4), "linux": ("renameat2", 1)}
@@ -371,7 +379,12 @@ def publish(stage, target):
     rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
     fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        if rename(fd, os.fsencode(stage.relative_to(target.parent)), fd, os.fsencode(target.name), flags):
+        relative = stage.relative_to(target.parent)
+        if parent is not None or expected is not None:
+            if len(relative.parts)!=1:
+                raise ValueError("expected adjacent staging path")
+            check(os.fstat(fd),os.stat(relative,dir_fd=fd,follow_symlinks=False))
+        if rename(fd, os.fsencode(relative), fd, os.fsencode(target.name), flags):
             code = ctypes.get_errno()
             raise OSError(code, os.strerror(code))
     finally:
