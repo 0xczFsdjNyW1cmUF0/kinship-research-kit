@@ -28,6 +28,7 @@ def options(args):
     command.add_argument("--batch",action="store_true",help="read one JSON array of questions on stdin")
     command.add_argument("--record",nargs=2,metavar=("INPUT","SHA256"),help="preview one reviewed place card")
     p.add_argument("--documents",action="store_true",help="include active case files and existing OCR on discovery or verify local sources")
+    p.add_argument("--registered",action="store_true",help="with --documents, include exact active-register attachments in nested register or GEDCOM folders")
     p.add_argument("--pdf",action="store_true",help="also extract local PDF text in the supported sandbox")
     p.add_argument("--history",action="store_true",help="include superseded versions as leads")
     p.add_argument("--tree",nargs=2,metavar=("PATH","SHA256"),help="include places from one reviewed local GEDCOM")
@@ -53,7 +54,8 @@ def options(args):
         a.offset = 0
     if a.limit is None:
         a.limit = 25
-    if (a.pdf and not (a.documents and a.discover) or a.history and not a.discover
+    if (a.registered and (not a.documents or a.from_report)
+            or a.pdf and not (a.documents and a.discover) or a.history and not a.discover
             or a.tree and not a.discover or a.also and not (a.name and a.discover and len(a.also)<=99)
             or (a.apply is not None or a.previous is not None) and not a.record
             or a.offset<0 or not 1<=a.limit<=100):
@@ -87,17 +89,20 @@ def check_line(r,src,raw):
     return "unverified_locator"
 
 
-def sources(r,app,db,scan,retired,documents,cards):
+def sources(r,app,db,scan,retired,documents,cards,nested):
     discovery = app.load("place_discovery",r.ROOT)
     pins = discovery.recovery_pins(r,app,db,scan,retired) if documents else {}
     scope = discovery.safe_scope(r,app,scan,reviewed_copies=pins)
     physical = app.load("intake",r.ROOT).scope(r,app,scan=scan,reviewed_copies=pins)["documents"] if documents else set()
+    if documents and nested:
+        pins.update(nested)
+        physical.update(nested)
     live = {}
     def resolve(src):
         key = src.get("path")
         if not key:
             return "citation_only"
-        if not scope(key) and key not in r.REGISTERS:
+        if not scope(key) and key not in r.REGISTERS and not (nested and key in nested):
             return "outside_scope"
         if key in pins and pins[key]!=src["sha256"]:
             return "stale"
@@ -192,6 +197,8 @@ def record(a,r,app,db,cards,policy,root,guard,resolve,people,report,scope,restri
         require(a.previous is None and not os.path.lexists(r.ROOT/key))
     base = report["revision"]
     plan = [root,base,policy,a.record[1],key,previous,r.sha(body),states,a.documents]
+    if a.registered:
+        plan.append("registered")
     pin = r.sha(json.dumps(plan,sort_keys=True).encode())
     report.update(plan_sha256=pin,next_action="review_then_apply",ready=False)
     if a.apply is None:
@@ -272,7 +279,10 @@ def run(a,r,app,db,recheck,output=None):
     base = r.revision(db)
     report = dict(schema=1,revision=base,network_authorized=False,kinship_verified=False,
                   written=False,coverage_complete=False,automatic_claims=False)
-    resolve,live,scope = sources(r,app,db,scan,retired,a.documents and not a.discover,cards)
+    discovery = app.load("place_discovery",r.ROOT)
+    nested = discovery.current_nested_pins(r,app,db,scan,retired) if a.registered else None
+    report["include_registered"] = a.registered
+    resolve,live,scope = sources(r,app,db,scan,retired,a.documents and not a.discover,cards,nested)
     roots = r.case_format["other_roots"](scan["files"])
     def identity():
         recheck()
@@ -289,6 +299,8 @@ def run(a,r,app,db,recheck,output=None):
             # discover also checks the workspace marker against the archive.
             current,existing,now = app.load("register_sync",r.ROOT).discover(r,app)
             require(existing and r.case_format["other_roots"](current["files"])==roots)
+            if a.registered:
+                require(discovery.current_nested_pins(r,app,db,current,retired)==nested)
         else:
             require(r.read(app.MARK,exact=True)==app.manifest(r))
         if finished and a.tree:
@@ -308,8 +320,7 @@ def run(a,r,app,db,recheck,output=None):
             except ValueError as exc:
                 raise TreeSelectionError("tree_invalid_gedcom") from exc
             del raw
-        discovery = app.load("place_discovery",r.ROOT)
-        report.update(discovery.discover(a,db,r,app,scan,retired,cards,live,output,fields=fields))
+        report.update(discovery.discover(a,db,r,app,scan,retired,cards,live,output,fields=fields,nested=nested))
         del fields
         if tree_scope:
             report["stats"]["matched_case_trees"] = 1

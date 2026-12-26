@@ -18,10 +18,11 @@ FIELDS = {
     "topics":{"civil","rename","parish","registry","settlement","recorded_place"},
     "stats":{"unread_total","references","documents_checked","identical_inputs","pdf_pages","cached_ocr",
              "matched_case_trees","pdf_pages_total","pdf_pages_empty","pdf_pages_unsafe",
-             "pdf_pages_unread","pdf_unknown_length"},
+             "pdf_pages_unread","pdf_unknown_length","registered_candidates","registered_verified",
+             "registered_not_selected"},
     "gaps":{"long_lines","unsafe_lines","unread_print","human_reading","encoding","unsafe","limit",
             "unsupported","no_safe_fields","unread_text","partial_text","unverified_locator",
-            "redacted_names","not_private","oversize","unmapped_tree_places","recovered_mismatch"},
+            "redacted_names","not_private","oversize","unmapped_tree_places","recovered_mismatch","registered_mismatch"},
 }
 
 
@@ -72,6 +73,12 @@ def validate(info):
         counts = summary[key]
         require(isinstance(counts,dict) and counts.keys()<=allowed and all(integer(v) for v in counts.values()))
     require(summary["references"]==summary["stats"].get("references",0))
+    stats = summary["stats"]
+    if "registered_not_selected" in stats:
+        require(summary["include_documents"] and "registered_candidates" not in stats)
+    if "registered_candidates" in stats or "registered_verified" in stats:
+        require(summary["include_documents"] and "registered_candidates" in stats and "registered_verified" in stats
+                and stats["registered_verified"]<=stats["registered_candidates"])
     selection = info["selection"]
     require(isinstance(selection,dict) and set(selection)=={"name","year","also","tree"})
     require(selection["name"] is None or isinstance(selection["name"],str))
@@ -273,6 +280,9 @@ def page(directory,info,a,r,app):
     if pending:
         complete_copies(directory,info,r,pending)
     result = {k:summary[k] for k in COUNTS}
+    result["include_registered"] = "registered_candidates" in summary["stats"]
+    if summary["stats"].get("registered_not_selected"):
+        result["registered_option"] = ["--documents","--registered"]
     selection = info["selection"]
     result.update(next_offset=end if not a.brief and matched>end else None,
                   next_unread_offset=end if not a.brief and skipped>end else None,

@@ -407,6 +407,14 @@ Follow `next_offset` and `next_unread_offset` independently with `--offset`. Che
 
 Kit reads places on individual and family events, including education, engagement, banns and divorce filings. The count in `gaps.unmapped_tree_places` covers place tags outside recognized event structures. With `--documents`, a recovered document is eligible only while its path and digest agree with the current register. A mismatch during reading excludes the file and increments `gaps.recovered_mismatch`. Images without a local OCR cache and PDFs without `--pdf` can be skipped earlier under `unread_print`. Use `project open --json` to check material integrity separately. Other files in a recovery folder stay out of scope.
 
+**A registered attachment is in an older case folder.** The default document survey skips folders marked by other registers or a GEDCOM. A positive `stats.registered_not_selected` counts additional paths in the inventory named with a hash in your active register. Place discovery excluded the contents of those attachments. If you have permission to read them, include them in the original search.
+
+```sh
+python3 -IB -X utf8 toolkit.py --workspace "$w" project places --discover --documents --registered --json --brief
+```
+
+Only the exact files and components pinned in the active register qualify. Other files and trees stay separate. Use the same options to review and save a card or check its sources. For discovery, `stats.registered_candidates` counts eligible paths found across that boundary. `stats.registered_verified` counts those read with matching bytes. Check `gaps.registered_mismatch` and the unread items. The counters may change after a transfer when an attachment becomes a regular case file. Compare the paths, hashes and source locations. A case export does not contain every note in the original project.
+
 A matching digest verifies the bytes. A register entry marked `lead-only` remains a lead, even if a place card calls the attachment an original. Look for `register_lead_only` on a source and `lead_only_sources` in the summary. Such material can guide a search. It cannot confirm a parish, add an independent source or close a page range.
 
 **When your working tree lives inside an earlier case copy.** Select the exact relative path with `--tree "older case/gedcom-working/tree.ged" SHA256` after checking that you have the right file. Kit audits both register sets, compares the nonempty people, relationships and claims registers byte for byte and requires matching source IDs and titles. A value of 1 in `stats.matched_case_trees` means that Kit read the selected tree only. Neighboring material stays outside the case. For `tree_outside_verified_case`, check the path and the case it belongs to. Review different cases in separate workspaces. For `tree_digest_mismatch`, verify the file version and its hash.

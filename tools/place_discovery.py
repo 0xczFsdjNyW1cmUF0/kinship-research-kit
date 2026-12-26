@@ -82,20 +82,58 @@ def registered_recoveries(r,app,scan,raw,retired=()):
     return pins
 
 
-def safe_scope(r,app,scan,active="registers",*,reviewed_copies=()):
-    """Keep foreign cases, agent controls and private caches out of discovery."""
+def nested_pins(r,app,scan,raw,retired=(),active="registers"):
+    """Only exact, active pins may cross a register or GEDCOM boundary."""
+    names = scan["files"]
+    roots = r.case_format["other_roots"](names,active)
+    if not roots:
+        return {}
+    if Path(".") in roots:
+        raise ValueError("ambiguous register layout")
+    protected = {".krk-collection.json",".toolkit-v1",".research-store",".local-index",".research-archive"}
+    blocked = {Path(k).parent for k in names if k.rpartition("/")[2].casefold() in protected
+               and Path(k).parent!=Path(".")}
+    intake = app.load("intake",r.ROOT)
+    reader = app.load("onboard_text",r.ROOT)
+    local = intake.document_filter(r,app,app.load("local_index",r.ROOT),app.load("onboard_move",r.ROOT))
+    allowed = file_filter(r,app)
+    pins = {}
+    for _,row in r.boundary["register_records"]("artifacts",raw):
+        for key,digest in intake.artifact_pins(r,row):
+            if not key or key not in names or key in retired:
+                continue
+            path = Path(key)
+            if (roots.isdisjoint(path.parents) or not blocked.isdisjoint(path.parents)
+                    or not allowed(key) or not local(key) or reader.technical(path)
+                    or path.suffix.casefold() in {".ged",".gedcom",".gedz"}
+                    or re.search(r"(?i)(?:^|/)sources/place-[^/]+[.]md$",key)):
+                continue
+            if not re.fullmatch("[a-f0-9]{64}",digest) or pins.setdefault(key,digest)!=digest:
+                pins[key] = None
+    return pins
+
+
+def current_nested_pins(r,app,db,scan,retired):
+    key = "registers/artifact-register.csv"
+    head = r.head(db,key)
+    if not head or key in retired:
+        raise ValueError("a live material register is required")
+    raw = r.read(key,exact=True)
+    if r.sha(raw)!=head[1]:
+        raise ValueError("active register changed")
+    return nested_pins(r,app,scan,raw,retired)
+
+
+def file_filter(r,app,*,reviewed_copies=()):
+    """File exclusions apply to both ordinary and explicitly registered documents."""
     move = app.load("onboard_move",r.ROOT)
     index = app.load("local_index",r.ROOT)
-    other = r.case_format["other_roots"](scan["files"],active)
-    if Path(".") in other:
-        raise ValueError("ambiguous register layout")
     skip = move.RESERVED | index.SKIP | {"registers","unassigned-registers","imported-registers"}
     def allowed(key):
         path = Path(key)
         if (path.name.casefold() in r.boundary["POLICY_NAMES"] or path.stem.casefold() in move.CONTROL
                 or path.name.casefold() in {"start-here-agents.md","kit-updates.md"}
                 or path.name.casefold() in r.case_format["TABLES"]
-                or not other.isdisjoint(path.parents)
                 or r.boundary["RECOVERY_BUNDLE"].fullmatch(path.parts[0]) and key not in reviewed_copies):
             return False
         if any(part.casefold() in skip or part.startswith(".") for part in path.parts):
@@ -106,6 +144,15 @@ def safe_scope(r,app,scan,active="registers",*,reviewed_copies=()):
             return False
         return True
     return allowed
+
+
+def safe_scope(r,app,scan,active="registers",*,reviewed_copies=()):
+    """Keep foreign cases, agent controls and private caches out of discovery."""
+    other = r.case_format["other_roots"](scan["files"],active)
+    if Path(".") in other:
+        raise ValueError("ambiguous register layout")
+    allowed = file_filter(r,app,reviewed_copies=reviewed_copies)
+    return lambda key: other.isdisjoint(Path(key).parents) and allowed(key)
 
 
 def ocr_index(r,app,index):
@@ -331,7 +378,7 @@ class Leads:
                 record(line,extracted_line=number,format=source_type)
 
 
-def discover(a,db,r,app,scan,retired,cards,live,output=None,*,fields=None):
+def discover(a,db,r,app,scan,retired,cards,live,output=None,*,fields=None,nested=None):
     reader = app.load("onboard_text",r.ROOT)
     allowed = safe_scope(r,app,scan)
     data = Leads(a,r,reader,cards,output)
@@ -350,6 +397,12 @@ def discover(a,db,r,app,scan,retired,cards,live,output=None,*,fields=None):
             kind = r.REGISTERS[key]
             if kind not in {"people","artifacts","log","claims","search","history"}:
                 continue
+            if a.documents and not a.registered and kind=="artifacts" and vid==head and key not in retired:
+                # Count possible extensions using the already verified active register
+                # and inventory names. Never open an attachment just to offer this mode.
+                eligible = sum(bool(v) for v in nested_pins(r,app,scan,body,retired).values())
+                if eligible:
+                    data.stats["registered_not_selected"] = eligible
             original = dict(path=key,version=vid,sha256=digest,source="register",previous=vid!=head)
             for n,row in r.boundary["register_records"](kind,body):
                 for field in ("places","historical_jurisdictions","place_as_written","summary",
@@ -376,10 +429,19 @@ def discover(a,db,r,app,scan,retired,cards,live,output=None,*,fields=None):
         scope = app.load("intake",r.ROOT).scope(r,app,scan=scan,reviewed_copies=recovered)
         data.gaps["redacted_names"] += scope["redacted"]
         grouped = {}
-        for key in sorted(scope["documents"]-stored):
+        if nested is not None:
+            data.stats["registered_candidates"] = len(nested)
+            data.stats["registered_verified"] = 0
+        nested = nested or {}
+        # A registered attachment uses the live, checked file only. Do not
+        # expand a directory or consult stored versions from a different case.
+        for key in sorted((scope["documents"]-stored) | nested.keys()):
             path = Path(reader.original_path(key))
             ext = path.suffix.casefold()
-            if not allowed(key) or reader.technical(path):
+            if (key not in nested and not allowed(key)) or reader.technical(path):
+                continue
+            if key in nested and not nested[key]:
+                data.missed(key,"registered_mismatch")
                 continue
             if ext in IMAGES and not data.ocr or ext==".pdf" and not a.pdf:
                 data.missed(key,"unread_print")
@@ -401,6 +463,11 @@ def discover(a,db,r,app,scan,retired,cards,live,output=None,*,fields=None):
                 continue
             grouped.setdefault(bound,[]).append(key)
         def inspect(key,body,digest):
+            if key in nested:
+                if nested[key]!=digest:
+                    data.missed(key,"registered_mismatch")
+                    return
+                data.stats["registered_verified"] += 1
             if key in recovered and recovered[key]!=digest:
                 data.missed(key,"recovered_mismatch")
                 return
@@ -412,9 +479,12 @@ def discover(a,db,r,app,scan,retired,cards,live,output=None,*,fields=None):
                   references=data.stats["references"],topics=dict(data.subjects),stats=dict(data.stats),
                   gaps=dict(data.gaps),next_offset=end if not a.brief and len(data.groups)>end else None,
                   next_unread_offset=end if not a.brief and data.stats["unread_total"]>end else None,
-                  include_documents=a.documents,include_history=a.history,include_tree=bool(a.tree),read_pdf=a.pdf,
+                  include_documents=a.documents,include_registered=a.registered,
+                  include_history=a.history,include_tree=bool(a.tree),read_pdf=a.pdf,
                   automatic_claims=False,coverage_complete=False,ready=True,
                   next_action="review_place_sources" if data.groups else "review_scope_and_unread_inputs")
+    if result["stats"].get("registered_not_selected"):
+        result["registered_option"] = ["--documents","--registered"]
     if not a.brief:
         for item in data.gathered.values():
             item["next_location_offset"] = LOCATIONS if item["locations_total"]>LOCATIONS else None

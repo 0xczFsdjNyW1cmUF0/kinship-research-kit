@@ -905,6 +905,217 @@ class Places(unittest.TestCase):
         self.assertIn(b"Red",person.read_bytes())
         self.assertFalse(target.exists())
 
+    def nested_materials(self,*,conflict=False):
+        body = "Село Красное, Ближняя волость, 1895.\n".encode()
+        digest = sha256(body).hexdigest()
+        primary = "earlier/register-notes.txt"
+        part = "earlier/folio.txt"
+        peer = "earlier/folio-copy.txt"
+        other = "Село Речное, Дальняя волость, 1895.\n".encode()
+        pin = sha256(other).hexdigest()
+        extra = f"A2,Diff,Y,1899,P1,ok,{primary},{'f'*64},\n" if conflict else ""
+        (self.src/"artifact-register.csv").write_text(
+            "artifact_id,source_title,archival_reference,record_date,person_ids,status,local_path,sha256,access_notes\n"
+            f"A1,Doc,X,1900,P1;P2,lead-only,{primary},{digest},{part} [{pin}] | {peer} [{pin}]\n"
+            +extra,encoding="utf-8")
+        self.start()
+        folder = self.w/"earlier"
+        (folder/"registers").mkdir(parents=True)
+        (folder/"registers/claims-register.csv").write_bytes((self.src/"claims-register.csv").read_bytes())
+        (folder/"other.ged").write_bytes(b"0 HEAD\n0 TRLR\n")
+        (folder/"other.txt").write_text("Село Чужое, другая волость 1842",encoding="utf-8")
+        (self.w/primary).write_bytes(body)
+        for key in (part,peer):
+            (self.w/key).write_bytes(other)
+        return primary,digest,part,pin
+
+    def test_registered_nested_survey_expands_only_exact_pins(self):
+        primary,digest,part,pin = self.nested_materials()
+        args = ["--discover","--documents","--history"]
+        default = self.places(*args)
+        self.assertNotIn("Красное",str(default))
+        self.assertNotIn("Речное",str(default))
+        self.assertNotIn(primary,str(default))
+        self.assertEqual(default["stats"]["registered_not_selected"],3)
+        self.assertEqual(default["registered_option"],["--documents","--registered"])
+        self.assertNotIn("registered_option",self.places("--discover"))
+        limited = self.home/"limited"
+        receipt = self.places(*args,"--report",limited)
+        reread = self.places("--from-report",limited,receipt["report_sha256"],"--brief")
+        self.assertEqual(reread["registered_option"],default["registered_option"])
+        self.assertFalse(reread["include_registered"])
+        self.cli("project","places","--json","--discover","--registered",ok=False)
+        out = self.home/"results"
+        result = self.places(*args,"--registered",profile=True)
+        self.assertTrue(result["include_registered"])
+        self.assertNotIn("registered_option",result)
+        self.assertEqual(result["stats"]["registered_candidates"],3)
+        self.assertEqual(result["stats"]["registered_verified"],3)
+        self.assertIn("Красное",str(result["hits"]))
+        self.assertNotIn("Чужое",str(result))
+        other, = [hit for hit in result["hits"] if "Речное" in hit["excerpt"]]
+        self.assertEqual(sorted(loc["path"] for loc in other["locations"]),sorted([part,"earlier/folio-copy.txt"]))
+        self.assertEqual({loc["sha256"] for loc in other["locations"]},{pin})
+        snapshot = self.places(*args,"--registered","--report",out)
+        read = self.places("--from-report",out,snapshot["report_sha256"])
+        self.assertTrue(read["include_registered"])
+        self.assertEqual(read["hits"],result["hits"])
+        self.assertNotIn(primary,str(snapshot))
+        (self.w/primary).write_text("Село Подмена, уезд 1860",encoding="utf-8")
+        stale = self.places(*args,"--registered")
+        self.assertEqual(stale["gaps"]["registered_mismatch"],1)
+        self.assertEqual(stale["stats"]["registered_verified"],2)
+        self.assertNotIn("Подмена",str(stale))
+        self.assertNotIn("Красное",str(stale))
+
+    def test_registered_nested_conflicts_never_choose_one_pin(self):
+        primary,digest,part,pin = self.nested_materials(conflict=True)
+        report = self.places("--discover","--documents","--registered")
+        self.assertNotIn("Красное",str(report))
+        self.assertIn("Речное",str(report))
+        self.assertEqual(report["gaps"]["registered_mismatch"],1)
+        self.assertEqual(report["stats"]["registered_verified"],2)
+        card = self.card()
+        card["sources"]["S1"].update(path=primary,sha256=digest)
+        self.places("--documents","--registered",*self.record(card),ok=False)
+
+    def test_registered_place_receipt_and_source_survive_exchange(self):
+        primary,digest,part,pin = self.nested_materials()
+        card = self.card()
+        card["sources"]["S1"].update(path=primary,sha256=digest,line=1)
+        card["sources"]["S2"].update(path=part,sha256=pin,line=1)
+        args = ["--documents",*self.record(card)]
+        self.places(*args,ok=False)
+        review = self.places(*args,"--registered")
+        self.assertEqual(review["registered_lead_sources"],2)
+        self.places(*args,"--registered","--apply",review["plan_sha256"])
+        query = ["--documents","--id","L1","--year","1895"]
+        before = self.places(*query)
+        self.assertEqual(before["places"][0]["sources"]["S1"]["state"],"outside_scope")
+        checked = self.places(*query,"--registered")
+        self.assertEqual(checked["places"][0]["lead_only_sources"],2)
+        self.assertFalse(checked["ready"])
+        for src in checked["places"][0]["sources"].values():
+            self.assertEqual(src["state"],"verified")
+        package = self.home/"transfer"
+        export = ["case","export",package,"--with-materials","--place-sources","--json"]
+        limited = json.loads(self.cli(*export))
+        self.assertFalse(limited["materials"])
+        self.assertIn("place_source_outside_inventory",str(limited["gaps"]))
+        export.append("--registered")
+        full = json.loads(self.cli(*export))
+        self.assertEqual(full["gaps"],[])
+        self.assertEqual(len(full["materials"]),3)
+        self.cli(*export,"--approve",full["sha256"])
+        fresh = self.home/"receiver"
+        inspect = json.loads(self.cli("case","inspect",package,"--with-materials","--place-sources","--json",root=fresh))
+        self.assertEqual(inspect["gaps"],[])
+        self.cli(*inspect["first_run_argv"],root=fresh)
+        after = self.places(*query,root=fresh)
+        self.assertEqual(checked["places"][0]["sources"],after["places"][0]["sources"])
+        self.assertFalse(after["ready"])
+        (self.w/primary).write_bytes(b"changed")
+        stale = self.places(*query,"--registered")
+        self.assertEqual(stale["places"][0]["sources"]["S1"]["state"],"stale")
+
+    def test_registered_source_beside_transferred_tree(self):
+        tree = b"0 HEAD\n0 @I500@ INDI\n1 BIRT\n2 PLAC TreeTown\n0 TRLR\n"
+        raw = "Село Красное, Ближняя волость, 1895.\n".encode()
+        digest = sha256(raw).hexdigest()
+        primary = "earlier/register-notes.txt"
+        (self.src/"artifact-register.csv").write_text(
+            "artifact_id,source_title,archival_reference,record_date,person_ids,status,local_path,sha256\n"
+            f"A1,Doc,X,1900,P1;P2,ok,{primary},{digest}\n"
+            f"A2,Tree,Y,1900,P1,ok,earlier/tree.ged,{sha256(tree).hexdigest()}\n",encoding="utf-8")
+        self.start()
+        folder = self.w/"earlier"
+        (folder/"registers").mkdir(parents=True)
+        (folder/"registers/person-register.csv").write_bytes((self.src/"person-register.csv").read_bytes())
+        (folder/"tree.ged").write_bytes(tree)
+        (self.w/primary).write_bytes(raw)
+        card = self.card()
+        card["sources"]["S1"].update(path=primary,sha256=digest,line=1)
+        args = ["--documents","--registered",*self.record(card)]
+        review = self.places(*args)
+        self.places(*args,"--apply",review["plan_sha256"])
+        package = self.home/"exchange"
+        export = ["case","export",package,"--with-materials","--registered","--place-sources","--json"]
+        preview = json.loads(self.cli(*export))
+        self.assertEqual(preview["gaps"],[])
+        self.assertEqual(len(preview["materials"]),2)
+        self.cli(*export,"--approve",preview["sha256"])
+        fresh = self.home/"receiver"
+        plan = json.loads(self.cli("case","inspect",package,"--with-materials","--place-sources","--json",root=fresh))
+        self.assertEqual(plan["gaps"],[])
+        self.cli(*plan["first_run_argv"],root=fresh)
+        for root in (self.w,fresh):
+            query = ["--id","L1","--year","1895","--documents"]
+            limited = self.places(*query,root=root)
+            self.assertEqual(limited["places"][0]["sources"]["S1"]["state"],"outside_scope")
+            full = self.places(*query,"--registered",root=root)
+            self.assertEqual(full["places"][0]["sources"]["S1"]["state"],"verified")
+            survey = self.places("--discover","--documents","--registered",root=root)
+            self.assertEqual(survey["stats"]["registered_candidates"],1)
+            self.assertIn("Красное",str(survey))
+            self.assertNotIn("TreeTown",str(survey))
+
+    def test_registered_boundaries_exclude_controls_and_technical_material(self):
+        import runpy
+        from types import SimpleNamespace
+        raw = "Село Закрытое, Ближняя волость, 1895.\n".encode()
+        digest = sha256(raw).hexdigest()
+        controls = ["earlier/AGENTS.md","earlier/kit-updates.md","earlier/start-here-agents.md",
+                    "earlier/sources/place-X.md","earlier/secret.py","earlier/collection/text.txt",
+                    "earlier/originals/text.txt","earlier/registers/notes.txt","earlier/log.txt"]
+        (self.src/"artifact-register.csv").write_text(
+            "artifact_id,source_title,archival_reference,record_date,person_ids,status,local_path,sha256\n"
+            +"".join(f"A{i},Text,X,1900,P1,ok,{key},{digest if i!=len(controls) else ''}\n"
+                     for i,key in enumerate(controls,1)),encoding="utf-8")
+        self.start()
+        for key in controls:
+            path = self.w/key
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_bytes(raw)
+        (self.w/"earlier/collection/.krk-collection.json").write_text("{}")
+        (self.w/"earlier/person-register.csv").write_bytes((self.src/"person-register.csv").read_bytes())
+        app = SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
+        r = app.load("research",self.w)
+        rules = app.load("place_discovery",self.w)
+        inventory = app.load("intake",self.w)._scan(r)
+        register = (self.w/"registers/artifact-register.csv").read_bytes()
+        self.assertEqual(rules.nested_pins(r,app,inventory,register),{"earlier/log.txt":None})
+
+    def test_registered_authorization_is_part_of_card_plan(self):
+        self.start()
+        args = ["--documents",*self.record(self.card())]
+        limited = self.places(*args)
+        full = self.places(*args,"--registered")
+        self.assertNotEqual(limited["plan_sha256"],full["plan_sha256"])
+        self.places(*args,"--registered","--apply",limited["plan_sha256"],ok=False)
+        self.assertFalse((self.w/"sources/place-L1.md").exists())
+
+    def test_registered_nested_survey_rechecks_current_register_before_publish(self):
+        from contextlib import closing
+        import runpy
+        from types import SimpleNamespace
+        self.nested_materials()
+        app = SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
+        r = app.load("research",self.w)
+        places = app.load("places",self.w)
+        target = self.home/"results"
+        args = places.options(["--discover","--documents","--registered","--report",str(target),"--json"])
+        output = app.load("place_report",self.w).staging(target,r,app)
+        finish = output.finish
+        register = self.w/"registers/artifact-register.csv"
+        def changed(*params):
+            finish(*params)
+            register.write_bytes(register.read_bytes().replace(b"Doc,",b"Old,"))
+        output.finish = changed
+        with closing(r.connect(r.DB)) as db,self.assertRaises(ValueError):
+            places.run(args,r,app,db,lambda:None,output)
+        self.assertIn(b"Old,",register.read_bytes())
+        self.assertFalse(target.exists())
+
     def test_nested_markers_exclude_stored_and_live_documents(self):
         self.start()
         for i,name in enumerate(("Person-register.csv","Registers/CLAIMS-REGISTER.csv",

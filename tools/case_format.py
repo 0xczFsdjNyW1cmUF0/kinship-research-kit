@@ -543,9 +543,10 @@ def place_references(r,app,files,standard,incoming,plan):
     layout = "registers" if incoming is None or any(k.startswith("registers/") and
              k.removeprefix("registers/") in TABLES for k in scan["files"]) else "."
     discovery = app.load("place_discovery",r.ROOT)
-    copies = {}
+    copies,nested = {},{}
     if incoming is not None or plan.get("registered"):
         copies = discovery.registered_recoveries(r,app,scan,files["artifact-register.csv"])
+        nested = discovery.nested_pins(r,app,scan,files["artifact-register.csv"],active=layout)
     allowed = discovery.safe_scope(r,app,scan,layout,reviewed_copies=copies)
     local = intake.document_filter(r,app,app.load("local_index",r.ROOT),app.load("onboard_move",r.ROOT))
     for path,raw in sorted(files.items()):
@@ -564,7 +565,7 @@ def place_references(r,app,files,standard,incoming,plan):
                 if standard[key]!=src["sha256"]:
                     plan["gaps"].append(dict(reason="changed_place_source"))
                 continue
-            if not (allowed(key) and local(key) and key in scan["files"]
+            if not ((allowed(key) or nested.get(key)==src["sha256"]) and local(key) and key in scan["files"]
                     and (key not in copies or copies[key]==src["sha256"])):
                 plan["gaps"].append(dict(reason="place_source_outside_inventory"))
                 continue
