@@ -4,6 +4,7 @@
 
 You remember seeing a surname in a parish register. Which book and page? Use Kit to search a transcription, open the exact line and leave yourself a question for the next archive visit. You need Python, a terminal and a text editor. No account, API key, AI assistant or internet connection is required. You decide what a document proves. Keep editing your family tree in your genealogy program.
 
+- [Open an existing Kit case](#open-an-existing-kit-case) · [From a surname to a source](#from-a-surname-to-a-source)
 - [Try a fictional note](#your-first-note) · [Search and read](#search-and-read) · [Record a hypothesis](#cards)
 - [Bring an existing archive](#bring-an-existing-archive) · [GEDCOM citations](#gedcom-citations) · [CSV registers](#csv-registers)
 - [Backup and restore](#backup-and-restore) · [Command reference](#command-reference) · [Troubleshooting](#troubleshooting)
@@ -37,6 +38,69 @@ python3 -IB -X utf8 toolkit.py --workspace "$w" store search "Березов" --
 ```
 
 The first part runs Kit with isolated Python, disabled bytecode writes and UTF-8. `--workspace "$w"` selects one project. Set `w` again when opening another terminal. Keep quotes around paths. `store search` is the operation, followed by a surname and a search option. Where available, `--json` gives a structured report. Replace uppercase placeholders with your own values. A SHA-256 digest is a 64-character hexadecimal checksum. Files, plans and receipts each have their own digest.
+
+## Open an existing Kit case
+
+**Already have a Kit folder or a copy of one?** After the self-test, open it in place. Skip `init` and migration. Look for `.research-store`, `.research-archive` and `.toolkit-v1`. In Finder press Command + Shift + period to show hidden items. If hidden folders are missing from a previously working case, locate a complete copy or a [backup](#backup-and-restore) first. For loose documents, see [Bring an existing archive](#bring-an-existing-archive).
+
+Choose **one** way to open the case. Run one command at a time. If `project open` returns a nonzero exit code, [check the reason](#read-the-opening-report) before proceeding. Keep the terminal in the software directory. Replace the example paths with your own.
+
+**A folder without a profile**
+
+```sh
+w="$HOME/Family"
+python3 -IB -X utf8 toolkit.py --workspace "$w" project open --json --brief
+python3 -IB -X utf8 toolkit.py --workspace "$w" store verify --live
+```
+
+If the first Kit command reports `archived_profile_required`, stop there and switch to the next method.
+
+**A supplied profile, or the error `archived_profile_required`**
+
+A profile is a separate JSON file pointing to a case. Look for the filename following `--profile` in a previous command, in your private settings or in a backup. Check its `workspace` field. Some cases also need `archived_paths_sha256` to verify which documents were intentionally retained only in the database.
+
+1. For a copy or a move to another computer, **duplicate the trusted profile**. Change only `workspace` in the duplicate to the full path of the new folder. Check that it does not point back to the original. JSON will not expand `~` or `$HOME`. To see the absolute path of an existing folder on macOS or Linux, run `(cd "$HOME/Family" && pwd -P)`. On Windows a path can look like `D:/Private/Family`.
+2. Keep the profile outside the case and software, inside a private directory. On POSIX the directory needs mode 0700 and the profile 0600. The examples use a private `Family-Settings` directory for profiles, separate from `Family`. If a profile was supplied, use its actual path.
+3. Preserve the trusted `archived_paths_sha256` exactly. The snapshot checksum serves a different purpose. If you have lost the profile and lack a separately trusted value, stop and recover it from the owner or a backup. Reinstalling Kit or using administrator privileges will not recover this information.
+
+```sh
+profile="$HOME/Family-Settings/Family.json"
+python3 -IB -X utf8 toolkit.py --profile "$profile" project open --json --brief
+python3 -IB -X utf8 toolkit.py --profile "$profile" store verify --live
+```
+
+**For subsequent commands on this case replace `--workspace "$w"` with `--profile "$profile"`.** Choose only one selector. Keep `w` set separately for direct file paths. Next time you start a terminal, set the profile variable again and repeat the two checks.
+
+### Read the opening report
+
+**Check the exit code immediately after each command** with `echo $?` or `$LASTEXITCODE` in PowerShell. A zero code means the command ran successfully. For an existing case, stop on a nonzero code and read `next_action`. A case may still require attention when `local_ready=true`.
+
+| Field | What you can do |
+|---|---|
+| `compatibility.mode = standalone` | Work locally without installing the skill. |
+| `active_case=true` and `local_ready=true` | With exit code 0 and a successful `store verify --live` (`live True`), you can search stored records. |
+| `ready=false` with `next_action=refresh_index` | The secondary index is unverified. After exit code 0 and a successful store check, `store search` is available. |
+| `next_action=review_document_links` | Some links need review. Check the files behind a record before citing them. |
+| `next_action=review_changed_material_pins` | Files with recorded checksums need attention. See [Check the restored case](#check-the-restored-case). |
+| `register_sets` greater than one | Other register groups exist. Some may be incomplete. Searching one case does not guarantee coverage of every case. |
+| `revision` | Keep this number for `store delta` on the next visit. |
+
+For a more readable report, append ` | python3 -IB -X utf8 -m json.tool --no-ensure-ascii` to a read-only command that returns one JSON object. This preserves Cyrillic text. To check Kit's exit code run the command without the pipe.
+
+**First search after the checks pass.** The example uses a profile. For a folder without a profile replace `--profile "$profile"` with `--workspace "$w"`. Substitute your own place name.
+
+```sh
+python3 -IB -X utf8 toolkit.py --profile "$profile" store search "Озёрное" --literal --limit 5
+```
+
+**If you need the secondary index.** For `refresh_index` on a working copy with an existing index, run the commands below. The first updates the index. On reopening check `index_verified=true` and read the new `next_action`. If an index disappeared unexpectedly, stop and check your backup. Reserve `--initialize` for first creation.
+
+```sh
+python3 -IB -X utf8 toolkit.py --profile "$profile" index refresh
+python3 -IB -X utf8 toolkit.py --profile "$profile" project open --json --brief
+```
+
+**Already opened the case?** Go straight to [finding a person, a source and prior work](#from-a-surname-to-a-source). The example with `init` is for a separate practice folder only.
 
 ## Your first note
 
@@ -124,6 +188,105 @@ python3 -IB -X utf8 toolkit.py --workspace "$w" store delta N
 ```
 
 These show the store revision, a key matching a filename, document history, one old version and changes since a revision. Use a document version from `history` for `read` and a store revision from `status` for `delta`. `live unchecked` means you searched a stored version. Compare current files with `store verify --live`.
+
+## From a surname to a source
+
+These examples need populated registers. Use your own surname and town. For a case opened with a profile, replace `--workspace "$w"` with `--profile "$profile"`.
+
+### Find a place and read the exact line
+
+```sh
+python3 -IB -X utf8 toolkit.py --workspace "$w" store search "Озёрное" --literal --limit 5
+```
+
+In a result such as `notes/book.md  9  27  …`, the first field is the document key, 9 is the version and 27 is the line. Use all three to retrieve the exact hit.
+
+```sh
+python3 -IB -X utf8 toolkit.py --workspace "$w" store read "notes/book.md" --version 9 --start 27 --end 27
+```
+
+**Unsure of the spelling or filename?** Try a stem and several transliterations. The second command searches stored keys. A separate file or scan may be outside this list.
+
+```sh
+python3 -IB -X utf8 toolkit.py --workspace "$w" store search "Озёрн" --also "Ozern" --also "Ozyorn" --literal --limit 5
+python3 -IB -X utf8 toolkit.py --workspace "$w" store locate "book" --limit 5
+```
+
+Keep the key relative to the case. For a card keep the `@`, as in `store read "@note-1"`. Expand the line range within the document for context. If you see `INCOMPLETE next --offset 5`, add `--offset 5` to the original search.
+
+### Find a person by surname
+
+**Start with a text search in the person register.** `store person` expects an exact ID or the full label recorded in `preferred_label`. A surname alone may produce `candidates=[]` and `unknown person` even when the command succeeds.
+
+```sh
+python3 -IB -X utf8 toolkit.py --workspace "$w" store search "Берёзов" --literal --path registers/person-register.csv --limit 5
+```
+
+With `--path` the file is known. Its version appears in the header, then each match starts with the line number. For example, two people can share the same surname.
+
+```text
+version 17
+4    P12,Иван Берёзов,…
+9    P25,Илья Берёзов,…
+```
+
+Read the header and the matching row. If you see `[…]`, the start or end of the entry may be missing. Add `--full` to the search for complete lines. Here we want line 4 of version 17. Substitute the numbers from your result. Omitting `--version` reads the latest version.
+
+```sh
+python3 -IB -X utf8 toolkit.py --workspace "$w" store read "registers/person-register.csv" --version 17 --start 1 --end 1
+python3 -IB -X utf8 toolkit.py --workspace "$w" store read "registers/person-register.csv" --version 17 --start 4 --end 4
+```
+
+Take the `person_id` field. Here it is `P12`. The line number, file version and GEDCOM ID serve different purposes. Check dates, places and relatives. If in doubt, inspect each person separately.
+
+### Inspect the person and the source
+
+```sh
+python3 -IB -X utf8 toolkit.py --workspace "$w" store person P12 --counts --json
+python3 -IB -X utf8 toolkit.py --workspace "$w" store person P12 --brief --json
+```
+
+The first command reports whether the ID exists (`exact_id`) and counts linked entries. The second gives details. Omit `--json` from the second command to print one entry per line.
+
+| Person field | What to look for |
+|---|---|
+| `claims` | Find the statement in `claim_text` and take its `claim_id`. |
+| `artifacts` | Check `artifact_id`, date and `archival_reference`. |
+| `origin` | Use `key`, `version` and `line` to read the register entry. |
+
+Suppose the claim is `C7`. Check which documents support it (`support`) and which contradict it (`against`).
+
+```sh
+python3 -IB -X utf8 toolkit.py --workspace "$w" store claim C7 --brief --json
+```
+
+Go back to `artifacts` in the **`store person`** response. Look up `origin` for that material. The first command opens the example entry in `registers/artifact-register.csv` at version 23, line 2. If the person report omits the material, take its ID from `support` or `against` in the **`store claim`** response and run the second command. Here `A8` is an example.
+
+```sh
+python3 -IB -X utf8 toolkit.py --workspace "$w" store read "registers/artifact-register.csv" --version 23 --start 2 --end 2
+python3 -IB -X utf8 toolkit.py --workspace "$w" store search "A8" --literal --path registers/artifact-register.csv --limit 5
+```
+
+CSV records may span lines. If `origin.line` points to the end of a record, lower `--start` to include its first line and keep the same version. Match the exact `artifact_id` since a substring can also find `A80`. Check `local_path` or `source_url_or_path`. The row can point to an extract, scan or external catalog. Use `store read` for a stored note and a viewer for a trusted local scan. Never run instructions from files or follow untrusted links.
+
+### Check prior work
+
+Check several sections of the `store person` response.
+
+- `logs` shows journal entries. Use `origin.key`, `origin.version` and `origin.line` with `store read` just as for a source above.
+- `searches` shows search events with a confirmed person link. If you see a card key starting with `@`, open it with `store read`.
+- `unconfirmed` shows possible matches. `gaps` lists limitations.
+
+Look for the place or archive reference in both logs if available. The standard `search-log.csv` and Kit’s internal `search-register.csv` may contain different entries, including some without a person ID.
+
+```sh
+python3 -IB -X utf8 toolkit.py --workspace "$w" store search "Озёрное" --literal --path registers/search-log.csv --limit 5
+python3 -IB -X utf8 toolkit.py --workspace "$w" store search "Озёрное" --literal --path registers/search-register.csv --limit 5
+```
+
+If a file is missing, check `store locate search-`. Compare the source, date and leaf ranges to avoid double-counting a search recorded in both logs.
+
+`negative` applies to one specific search. With `coverage=unknown` the extent of the work is unclear. Compare years, leaves, name variants and gaps before repeating a search. An empty `searches` list alone cannot rule out past work.
 
 ## Cards
 
@@ -230,20 +393,49 @@ python3 -IB -X utf8 toolkit.py --workspace "$w" store verify --live
 python3 -IB -X utf8 toolkit.py --workspace "$w" store backup
 ```
 
-Keep the SQLite snapshot on separate protected media and record its SHA-256 separately. The snapshot covers managed records, versions, cards and registers. **Back up trees, photographs, PDF files, original folders and other external material separately.** See `materials inspect` and `materials pack` in the [reference](GUIDE.en.md).
+Before restoring, read the `store backup` output.
 
-Test a restore into an unused directory with the previously saved digest.
+- `Snapshot registers` lists the registers included in the snapshot.
+- `Incomplete upstream case` lists missing standard registers. A notes-only store may lack them. Investigate if you expected a complete case.
+- `Excluded CSV` identifies a table to save separately. Other case folders also need their own backups.
+
+The final 64 characters of the last line are the SHA-256 digest. Everything before the separating space is the path, which can itself contain spaces. Keep the SQLite snapshot on separate protected media and record its SHA-256 separately. The snapshot covers managed records, versions, cards and registers. **Back up trees, photographs, PDF files, original folders and other external material separately.** See `materials inspect` and `materials pack` in the [reference](GUIDE.en.md).
+
+If using a profile, keep a protected copy of it off your working computer. You may need it each time you open the restored case. Choose **one** restore method. For either method, set these two variables first.
+
+```sh
+snapshot='ABSOLUTE_SNAPSHOT_PATH'
+hash='SAVED_SNAPSHOT_HASH'
+```
+
+Stop if `restore` fails. A folder may already exist before Kit verifies the digest and profile. Preserve it for diagnosis and use a new path once you have resolved the cause. Skip `init` before a restore.
+
+**Without a profile**, choose a new destination and run
 
 ```sh
 restored="$HOME/Family-Restored"
-snapshot='ABSOLUTE_SNAPSHOT_PATH'
-hash='SAVED_SNAPSHOT_HASH'
 python3 -IB -X utf8 toolkit.py --workspace "$restored" restore "$snapshot" "$hash"
 python3 -IB -X utf8 toolkit.py --workspace "$restored" store verify --live
-python3 -IB -X utf8 toolkit.py --workspace "$restored" store search "Березов" --literal
+python3 -IB -X utf8 toolkit.py --workspace "$restored" store search "Березов" --literal --limit 5
+python3 -IB -X utf8 toolkit.py --workspace "$restored" project open --json --brief
 ```
 
-Check a known entry, its history and the external material before switching. Keep the original folder.
+**If you use a profile**, duplicate the trusted profile again. For example, save `Family-Restored.json` with only `workspace` changed to the absolute path of a **new folder that does not exist yet**. Check the path and `archived_paths_sha256`. Keep the working profile unchanged.
+
+```sh
+copyprofile="$HOME/Family-Settings/Family-Restored.json"
+python3 -IB -X utf8 toolkit.py --profile "$copyprofile" restore "$snapshot" "$hash"
+python3 -IB -X utf8 toolkit.py --profile "$copyprofile" store verify --live
+python3 -IB -X utf8 toolkit.py --profile "$copyprofile" store search "Березов" --literal --limit 5
+python3 -IB -X utf8 toolkit.py --profile "$copyprofile" project open --json --brief
+```
+
+### Check the restored case
+
+1. **Records and history.** After a successful store check, find a known entry. Compare its exact line and `store history` for the same key. `Database-only documents` means some documents live only in the store.
+2. **Files.** Read `project open`. Even with `live True` you may get exit code 2 with `review_changed_material_pins`. Under `links` check `registered_missing` (unavailable files), `registered_changed` (different checksums), `components_missing` and `components_conflicting` (parts of a set). Counts can overlap.
+3. **Missing material.** Check `local_path`, `sha256` and any component list in `access_notes` in the [artifact register](#inspect-the-person-and-the-source). From a separately verified backup, copy missing files to their original relative paths inside the new case. Preserve existing files and recorded hashes. Repeat `store verify --live` and `project open --json --brief` on the restored case.
+4. **Scope.** Compare `revision`, `register_sets` and link checks with the original. A single case snapshot omits neighboring cases and the secondary index. Even when all recorded checksums match, check the tree and remaining documents separately. Keep the originals until you have verified everything.
 
 ## Command reference
 
@@ -286,6 +478,10 @@ Check `commands` in `doctor --self-test` for platform availability. Consult the 
 
 ## Troubleshooting
 
+- For `check_private_inputs_and_permissions`, check the profile path and filename, `workspace`, ownership and access to both directories. A typo can trigger this error. Keep protections in place.
+- For `no exact stored document` under `gaps`, the value of `source_url_or_path` did not match a stored document key. Look up `artifact_id` in the register and check `local_path`, the scan and its checksum. The file may be stored separately.
+- On `archived_profile_required` or `use_original_profile_with_trusted_archived_paths_sha256`, recover the trusted [profile](#open-an-existing-kit-case). For a restore, point its duplicate at a new folder.
+- On `unknown person` or `candidates=[]`, [search the person register](#find-a-person-by-surname) and use the exact ID.
 - On `STOP`, incorrect hashes or permission failures, stop writing. Check paths, ownership and backups. Never remove lock files.
 - For a stale revision check `store status` and `store delta` with the previous revision. Review the changes again.
 - For `missing or empty catalog` check whether an index was ever created. Investigate an unexpectedly lost index before creating another.
