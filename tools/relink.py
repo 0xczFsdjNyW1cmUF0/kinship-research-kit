@@ -321,8 +321,6 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
             intake = app.load("intake",r.ROOT)
             records = list(r.boundary["register_records"]("artifacts",files["artifact-register.csv"]))
             repair = app.load("link_repair",r.ROOT)
-            shared = repair.shared(records)
-            suspects = {aid for group in shared if group["review_source"] for aid in group["artifact_ids"]}
             pins = list(records) if registered else []
             explicit = list(compare or [])+list(origins)+list(prints)
             for pair in visuals:
@@ -350,6 +348,11 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
             receipt_names = {item["receipt"] for item in receipts}
             if tree:
                 catalog["trees"] = {tree[0]:tree[1]}
+            snapshots = {line:info for line,row in records
+                         if (info:=r.case_format["source_snapshot"](row,selected if registered else hashes,retired))}
+            records = [(line,r.case_format["artifact_source"](row)) for line,row in records]
+            shared = repair.shared(records)
+            suspects = {aid for group in shared if group["review_source"] for aid in group["artifact_ids"]}
             index = indices(hashes,receipts)
             diagnostics = digest_diagnostics([v for _,v in records],hashes)
             counts = dict.fromkeys(STATES,0)
@@ -361,6 +364,7 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                 unresolved_kinds = defaultdict(int)
                 file_review = {}
                 counts.update(registered_bytes_verified=0,registered_missing=0,registered_changed=0,
+                              snapshots_verified=0,snapshots_missing=0,snapshots_changed=0,snapshots_invalid=0,
                               component_sets=0,complete_component_sets=0,
                               components=0,components_verified=0,components_missing=0,components_conflicting=0,malformed_component_sets=0)
             rows = []
@@ -381,6 +385,13 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                 ok = False
                 pin_issue = False
                 local = row.get("local_path")
+                snapshot = snapshots.get(line)
+                if snapshot:
+                    if registered:
+                        counts["snapshots_"+snapshot["state"]] += 1
+                    pin_issue = snapshot["state"]!="verified"
+                    if item is not None:
+                        item.update(source_snapshot=snapshot,reference_state="source_snapshot")
                 if registered and local and row.get("sha256","").strip():
                     if local not in selected or local in retired:
                         counts["registered_missing"] += 1
@@ -455,7 +466,7 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                                 "components_only" if complete else "no_complete_pins")
                     categories[row["artifact_id"].strip()] = category
                     coverage[category] += 1
-                    kind = reference_kind(row)
+                    kind = "source_snapshot" if snapshot else reference_kind(row)
                     aid = row["artifact_id"].strip()
                     if pin_issue or state in ("conflict","invalid_digest"):
                         status = "broken_pin_or_conflict"

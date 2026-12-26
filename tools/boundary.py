@@ -100,6 +100,28 @@ def read_private(path, *, limit=None):
         return data
 
 
+def csv_cells(raw):
+    """Split validated CSV without changing BOM, quoting, blank lines or line endings."""
+    start = i = 0
+    quoted = False
+    row = []
+    while i < len(raw):
+        b = raw[i]
+        if b == 34:
+            quoted = not quoted
+        if not quoted and b in (44, 13, 10):
+            row.append(raw[start:i])
+            if b != 44:
+                end = i + 1 + (raw[i:i+2] == b"\r\n")
+                yield row, raw[i:end]
+                row = []
+                i = end - 1
+            start = i + 1
+        i += 1
+    if row or start < len(raw):
+        yield row + [raw[start:]], b""
+
+
 def register_records(kind,data):
     fields=FIELDS[kind].split()
     try:

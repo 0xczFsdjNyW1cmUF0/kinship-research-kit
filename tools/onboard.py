@@ -505,6 +505,8 @@ def finish_start(r,app,result,destination,catalog,recheck):
         r,app,str(destination/".krk-migration.json"),pin,str(destination))
     report.pop("modified",None)
     report.update(link_summary=result["link_summary"],metadata_only=result["metadata_only"])
+    if "relationships" in result:
+        report["relationships"] = result["relationships"]
     report.update(self_test="passed", source_modified=False, destination_created=True, receipt_sha256=pin, catalog_sha256=None,
                   rollback="keep both folders, continue with original until accepted")
     tree = next((row for row in result["copied"] if row["kind"]=="tree"),None)
@@ -692,6 +694,13 @@ def main(args, r, app, recheck, *, isolate=False, defer_tree=False, selective=Fa
                              excluded=len(routing["excluded"])+len(data["excluded"]),
                              renamed=sum(x["path"]!=x["destination"] for x in routing["copy"]),
                              complete_registers=routing["complete_registers"])
+        if routing["complete_registers"]:
+            for row in routing["copy"]:
+                if row["destination"]==r.case_format["RELATION_PATH"]:
+                    raw = app.load("onboard_move",r.ROOT).checked_bytes(r,row)
+                    _,summary = r.case_format["relationships"](raw,r.boundary)
+                    if summary["corrected"] or summary["agent_tasks"]:
+                        brief["plan"]["relationships"] = summary
     if a.save:
         raw = encode(data)
         publish(output,raw,r,app,recheck)

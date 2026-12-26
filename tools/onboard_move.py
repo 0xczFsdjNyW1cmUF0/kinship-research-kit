@@ -93,8 +93,7 @@ def routing(r, app, report):
         for row in report["files"]:
             if row["path"]==register and row["kind"]=="register":
                 for _,item in r.boundary["register_records"]("artifacts",checked_bytes(r,row)):
-                    pinned.add((item.get("local_path"),item.get("sha256","").strip().lower()))
-                    pinned.update(intake.components(item) or ())
+                    pinned.update(intake.artifact_pins(r,item))
     allowed = intake.document_filter(r,app,app.load("local_index",r.ROOT),
                                                         app.load("onboard_move",r.ROOT))
 
@@ -369,11 +368,22 @@ def unresolved_links(app,new,copied,complete,assets,verified,read_row,*,details=
                     check(key,line,value)
         if complete and key=="registers/artifact-register.csv":
             records = list(new.boundary["register_records"]("artifacts",read_row(row)))
-            diagnostics = links.digest_diagnostics([v for _,v in records],documents)
+            diagnostics = links.digest_diagnostics([new.case_format["artifact_source"](v) for _,v in records],documents)
             for line,item in records:
                 aid = item["artifact_id"].strip()
                 start = len(unresolved)
                 state = "unspecified"
+                snapshot = new.case_format["source_snapshot"](item,documents)
+                if snapshot:
+                    state = "source_snapshot"
+                    summary[state] = summary.get(state,0)+1
+                    if snapshot["state"]!="verified":
+                        unresolved.append(dict(path=key,line=line,field="access_notes",
+                                               reason="source_snapshot_"+snapshot["state"]))
+                    if details:
+                        audit[aid] = dict(line=line,locator=state,needs_review=len(unresolved)>start,
+                                          source_snapshot=snapshot)
+                    continue
                 parts = intake.components(item)
                 if parts is None:
                     unresolved.append(dict(path=key,line=line,field="access_notes",reason="review_component_list"))
@@ -409,6 +419,7 @@ def unresolved_links(app,new,copied,complete,assets,verified,read_row,*,details=
 
 def link_report(app,r,links,records,audit,copied,documents,eligible,read_row):
     """Derived hints only. Never read a path supplied in a register."""
+    records = [(line,r.case_format["artifact_source"](item)) for line,item in records]
     rows = [item for _,item in records]
     semantics = app.load("link_origins",r.ROOT).semantics(
         rows,media=app.load("link_media",r.ROOT),bio=app.load("biography",r.ROOT))
@@ -417,7 +428,7 @@ def link_report(app,r,links,records,audit,copied,documents,eligible,read_row):
         if group["review_source"]:
             for aid in group["artifact_ids"]:
                 audit[aid]["review_shared_digest"] = True
-    targets = [row for row in rows if audit[row["artifact_id"].strip()]["locator"] not in {"registered","components","verified","by_digest"}]
+    targets = [row for row in rows if audit[row["artifact_id"].strip()]["locator"] not in {"registered","components","verified","by_digest","source_snapshot"}]
     reader = app.load("onboard_text",r.ROOT)
     module = app.load("link_sources",r.ROOT)
     def inputs():
@@ -473,8 +484,13 @@ def migrate(r,app,report,destination,review_sha256,rescan,*,review=None):
             initial[key] = checked_bytes(r,row)
         else:
             extra.append(row)
+    conversion = None
     if complete:
         r.case_format["audit"](initial,r.boundary)
+        name = r.case_format["RELATIONS"]
+        canonical,details = r.case_format["relationships"](initial[name],r.boundary)
+        if details["corrected"]:
+            conversion = dict(details,sha256=r.sha(canonical),bytes=len(canonical))
     onboard = app.load("onboard",r.ROOT)
     derived,details = onboard.derived_notes(r,app,copied)
     generated = {x["destination"]:x["sha256"] for x in details if x["destination"] is not None}
@@ -535,11 +551,15 @@ def migrate(r,app,report,destination,review_sha256,rescan,*,review=None):
         expected = {row["destination"]:row["sha256"] for row in copied}
         expected.update({row["registered_copy"]:row["sha256"] for row in copied if "registered_copy" in row})
         expected.update(generated)
+        if conversion:
+            expected[new.case_format["RELATION_PATH"]] = conversion["sha256"]
         verified = new.verified_digests(expected)
         require(verified==expected,"pending: migration copy mismatch")
         unresolved,link_counts,mapped,link_audit = check_links(app,new,copied,complete,verified)
         result = receipt(report,review_sha256,copied,excluded,complete,revision,index_revision,
                          unindexed,unresolved,summary if review else {})
+        if conversion:
+            result["relationships"] = conversion
         if "selection" in report:
             result["selection"] = report["selection"]
         if "biography" in report:

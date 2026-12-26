@@ -34,7 +34,8 @@ Two ways to save time and context on 100 known IDs, with the same 947 matches.
 | Start with years of unsorted files | Inventory the folder, group related materials and preview a transfer into a new workspace. See which texts were skipped and why. Keep originals and a receipt for recovery. |
 | Find a fact | Search names, places, dates and events. Follow a GEDCOM citation to a local copy. Keep family testimony, hypotheses and contradictory readings distinct. |
 | Repair a broken link | Verify individual files and multi-file references, search selected backups, compare archive and frame numbers. Preview a repair, then apply or undo the reviewed batch. |
-| Avoid repeating a search | Import a search log into history once, including rows without a person. Confirmed `cards-v2` events show reviewed ranges and gaps. Two agents can reserve ranges in one store and detect overlap. |
+| Avoid repeating a search | Bring in the old log once. See reviewed ranges and gaps from confirmed search events, reserve work across agents and return a linked attempt to the skill’s follow-up list. |
+| Keep working after a skill update | Kit checks the installed files offline. A version bump or an update to recognized regional guides can leave local work and data exchange available. It also fixes explicit relationship direction on import and keeps the original. |
 | Review difficult scans | Reuse local print OCR. On macOS, find possible crops and resized copies across the case. Reuse a verified analysis across visits. A flagged reading needs human review before a negative result. |
 | Correct a mistake | Trace affected claims and review decisions. Compare versions, keep the history and restore a verified snapshot into a separate directory. |
 
@@ -86,13 +87,13 @@ On an Intel Mac, we measured two known terms in one pass and five successive que
 
 | Files | Full files | Lines | Kit | Scan | Kit batch | 5 scans | Kit session |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 296 | 548 | 1428 | 593 |
-| 10000 | 5071 | 717 | 889 | 851 | 1308 | 4196 | 1620 |
-| 50000 | 5071 | 717 | 889 | 5865 | 4922 | 16706 | 5212 |
+| 1000 | 4951 | 711 | 877 | 330 | 565 | 1230 | 519 |
+| 10000 | 5071 | 717 | 889 | 751 | 1170 | 3831 | 1458 |
+| 50000 | 5071 | 717 | 889 | 3407 | 4525 | 16382 | 5091 |
 
 <!-- KRK benchmark 0.1.0-rc.3 -->
 
-The Kit session was faster on all three sizes. A single scan won at 1,000 and 10,000 files. Kit won at 50,000 in this run. Other local checks ran concurrently, so retest on your machine. A line filter gives the smallest response. Kit adds revision and file checks. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
+One verified session answered five successive questions **2.4–3.2× faster** than five scans. For two terms known up front, a single file scan was faster at every size. Kit used about **82% fewer response tokens** than sending whole matching files. A line filter returned fewer tokens still. Kit also reports the revision and checks whether each matching file has changed. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
 
 </details>
 
@@ -132,4 +133,4 @@ Run `store status --live`. Review differences privately with the writer using th
 
 </details>
 
-**Local RC.3 candidate** · Reviewed skill versions 1.80.0 and 1.81.0 · Standalone local search · Windows experimental · [Security](SECURITY.md) · [MIT](LICENSE)
+**Local RC.3 candidate** · Checked against skill releases 1.80.0 through 1.84.0 · Standalone local search · Windows experimental · [Security](SECURITY.md) · [MIT](LICENSE)

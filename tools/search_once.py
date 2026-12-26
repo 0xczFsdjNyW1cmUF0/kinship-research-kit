@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -26,7 +27,8 @@ def event_scope(event):
 
 
 def row_for(r, card, meta):
-    require(isinstance(meta,dict) and set(meta)=={"research_goal","language_locale","artifact_ids","blocker"})
+    fields = {"research_goal","language_locale","artifact_ids","blocker"}
+    require(isinstance(meta,dict) and set(meta) in (fields,fields|{"followups"}))
     require(card.get("schema")==2 and card["base"]==0 and len(card["searches"])==1
             and not card["id"].startswith(PREFIX) and r.review["active"](card))
     event, = card["searches"]
@@ -42,10 +44,22 @@ def row_for(r, card, meta):
     require(event["result"]!="found" or artifacts, "artifact_required")
     people = event["people"] if event["link"]=="confirmed" else []
     scope = event_scope(event)
-    return dict(meta,search_id=event["id"],timestamp=event["timestamp"],
+    status = event["result"]
+    if "followups" in meta:
+        # Bind the reviewed upstream question to this exact event. A marker
+        # records an attempt only. It never gives page credit or changes a card.
+        markers = meta["followups"]
+        require(len(people)==1 and isinstance(markers,list) and markers
+                and all(isinstance(m,str) and re.fullmatch("followup=[0-9a-f]{20}",m) for m in markers)
+                and len(set(markers))==len(markers),"invalid_followup_scope")
+        scope["followups"] = markers
+        if status=="not_found" and not artifacts and not meta["blocker"]:
+            require(event["coverage"]=="complete","invalid_followup_scope")
+            status = "not-found"
+    return dict({k:meta[k] for k in fields},search_id=event["id"],timestamp=event["timestamp"],
                 target_person_ids=";".join(people),query=event["query"],
                 source_or_domain=event["resource"],filters=json.dumps(scope,ensure_ascii=False,sort_keys=True,separators=(",",":")),
-                result_status=event["result"],artifact_ids=";".join(artifacts),
+                result_status=status,artifact_ids=";".join(artifacts),
                 captcha_attempts="",next_step=card["next"])
 
 
@@ -107,6 +121,7 @@ def project(db,r,files,*,new=None,prior=None):
 
 def export(target,data,r,app,recheck):
     r.boundary["location"](target)
+    require(not app.load("skill_changes",r.ROOT).protected_output(target,app),"destination_inside_skill")
     require(not os.path.lexists(target) and not any(
         os.path.lexists(p/name) for p in target.parents for name in (".toolkit-v1",".research-store",".local-index",".research-archive")),
         "new_destination_required")

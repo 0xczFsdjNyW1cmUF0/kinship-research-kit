@@ -79,28 +79,6 @@ def previous(r, row):
     return path, digest
 
 
-def cells(raw):
-    """Split validated CSV without changing BOM, quoting, blank lines or line endings."""
-    start = i = 0
-    quoted = False
-    row = []
-    while i < len(raw):
-        b = raw[i]
-        if b == 34:
-            quoted = not quoted
-        if not quoted and b in (44, 13, 10):
-            row.append(raw[start:i])
-            if b != 44:
-                end = i + 1 + (raw[i:i+2] == b"\r\n")
-                yield row, raw[i:end]
-                row = []
-                i = end - 1
-            start = i + 1
-        i += 1
-    if row or start < len(raw):
-        yield row + [raw[start:]], b""
-
-
 def rewrite(r, original, changes):
     records = list(r.boundary["register_records"]("artifacts", original))
     require(records, "empty artifact register")
@@ -110,7 +88,7 @@ def rewrite(r, original, changes):
     result = bytearray(BOM if original.startswith(BOM) else b"")
     expected = []
     number = -1
-    for parts, ending in cells(original.removeprefix(BOM)):
+    for parts, ending in r.boundary["csv_cells"](original.removeprefix(BOM)):
         if parts != [b""]:
             require(len(parts) == len(fields), "unexpected CSV layout")
             if number == -1:
@@ -156,6 +134,7 @@ def validate_request(r, request, records):
                 and key == Path(key).as_posix() and not any(p.startswith(".") for p in Path(key).parts)
                 and Path(key).suffix.casefold() != ".ged", "unsafe material path")
         prior = rows[aid]
+        require(not r.case_format["source_snapshot"](prior),"search result is not an original document")
         _, old = previous(r, prior)
         require(prior.get("local_path") != key or old != digest, "unchanged material pin")
         if item["basis"] == "human_correction":
@@ -384,7 +363,7 @@ def run(a, r, app, recheck, db):
         info = compat.inspect(None, r, app)
         review = link.inspect_instructions(r, app)
         if not rollback:
-            require(info["mode"] in ("compatible", "standalone") and not review["conflict"],
+            require(compat.allows_local(info) and not review["conflict"],
                     "review skill compatibility and local instructions")
         return r.sha(encode([info, review["review_sha256"]]))
     initial = policy()

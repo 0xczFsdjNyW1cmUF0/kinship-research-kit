@@ -22,6 +22,7 @@ class Snapshot:
         self.rows = defaultdict(dict)
         self.links = defaultdict(lambda: defaultdict(list))
         self.docs = {}
+        self.leads = set()
         files = {}
         for path, vid, checksum in db.execute("""
                 select v.path,v.id,v.digest from versions v join
@@ -41,8 +42,14 @@ class Snapshot:
                     entry = case["history_key"](key, row)
                     self.links[key]["history"].append(entry)
                     key = entry
+                if kind=="artifacts" and case["lead_only"](row):
+                    self.leads.add(key)
                 self.rows[kind][key] = dict(fields=row, key=path, line=line, version=vid,
                                             row_sha256=digest(row), file_sha256=checksum)
+                if kind=="relations":
+                    projected = case["relationship"](row)
+                    if projected is not row:
+                        self.rows[kind][key]["normalized"] = projected
                 field = {"relations":"claim_ids", "artifacts":"related_claim_ids"}.get(kind)
                 if field:
                     for claim in ids(row, field):
@@ -62,6 +69,9 @@ class Snapshot:
         against = ids(fields, "contradicting_artifact_ids")
         groups = defaultdict(list)
         for aid in support:
+            if aid in self.leads:
+                report["gaps"].append(dict(artifact_id=aid,reason="search lead only"))
+                continue
             group = artifacts[aid]["fields"].get("independence_group", "").strip()
             if group and not re.search("[;,]", group):
                 groups[group].append(aid)
@@ -76,6 +86,8 @@ class Snapshot:
             record = artifacts[aid]
             # No filesystem access. Resolve literal stored keys only.
             path = record["fields"].get("source_url_or_path", "")
+            if aid in self.leads:
+                return dict(record,document=None,lead_only=True)
             return dict(record, document=self.docs.get(path))
 
         related = sorted(set(links["artifacts"]).difference(support, against))

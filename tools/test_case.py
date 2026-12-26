@@ -31,7 +31,7 @@ class Exchange(unittest.TestCase):
         for name, text in TABLES.items():
             (self.src/name).write_bytes(text.replace("\n","\r\n").encode("utf-8-sig"))
 
-    def cli(self, *args, root=None, profile=False, ok=True):
+    def cli(self, *args, root=None, profile=False, ok=True, stdin=None):
         dest = root or self.w
         location = ["--workspace", dest]
         if profile:
@@ -39,7 +39,7 @@ class Exchange(unittest.TestCase):
             path.write_text(json.dumps({"workspace":str(dest)}))
             location = ["--profile", path]
         p = subprocess.run([sys.executable, "-IB", CODE/"toolkit.py", *location, *args],
-                           capture_output=True, encoding="utf-8", cwd=self.home)
+                           capture_output=True, encoding="utf-8", cwd=self.home, input=stdin)
         self.assertNotIn("Traceback", p.stderr)
         self.assertEqual(p.returncode == 0, ok, p.stdout+p.stderr)
         return p.stdout+p.stderr
@@ -372,6 +372,204 @@ class Exchange(unittest.TestCase):
                 self.assertEqual(p.read_bytes(),(target/p.relative_to(self.src)).read_bytes())
         self.assertFalse((target/"photos/private.jpg").exists())
         self.assertFalse((target/"search-register.csv").exists())
+
+    def test_relationship_conversion_is_lossless(self):
+        path = self.src/"relationship-register.csv"
+        header = "relationship_id,person_b_id,relationship_type,person_a_id,claim_ids,status,custom"
+        original = (header+'\r\nR1,"P2",child_of,P1,C1,hypothesis,"a,\nb"\r\n\r\n'
+                    'R2,P2,parent_of,P1,C1,refuted,"keep ""this"""\r\n'
+                    'R3,P1,spouse_of,P2,C1,hypothesis,x\n'
+                    'R4,P1,sibling-of,P2,C1,unknown,custom').encode("utf-8-sig")
+        canonical = (original.replace(b'"P2",child_of,P1',b'P1,parent-of,"P2"')
+                     .replace(b"parent_of",b"parent-of").replace(b"spouse_of",b"spouse-of"))
+        path.write_bytes(original)
+        report = json.loads(self.cli("case","inspect",self.src,"--json"))
+        self.assertEqual(report["relationships"]["corrected"],3)
+        self.assertEqual(report["relationships"]["reversed"],1)
+        self.assertNotIn("review_relationship_types",report["warnings"])
+        self.assertEqual(path.read_bytes(),original)
+        self.create()
+        self.assertEqual(path.read_bytes(),original)
+        self.assertEqual((self.w/"registers"/path.name).read_bytes(),canonical)
+        audit = json.loads(self.cli("case","audit","--json"))
+        self.assertTrue(audit["references_valid"])
+        self.assertFalse(audit["kinship_verified"])
+        self.assertEqual(audit["relationships"]["corrected"],0)
+        self.cli("store","verify","--live")
+        for mode,expected in (("normal",canonical),("rollback",original)):
+            dest = self.home/mode
+            self.cli("case","export",dest,*(["--original-relations"] if mode=="rollback" else []))
+            self.assertEqual((dest/path.name).read_bytes(),expected)
+        snap,pin = self.cli("store","backup").splitlines()[-1].rsplit(" ",1)
+        target = self.home/"restored"
+        self.cli("restore",snap,pin,root=target)
+        self.cli("case","export",self.home/"undo","--original-relations",root=target)
+        self.assertEqual((self.home/"undo"/path.name).read_bytes(),original)
+
+    def test_changed_relationship_export_does_not_claim_rollback(self):
+        name = "relationship-register.csv"
+        path = self.src/name
+        path.write_bytes(path.read_bytes().replace(b"parent-of",b"child_of"))
+        self.create()
+        live = self.w/"registers"/name
+        latest = live.read_bytes()+b"R2,P1,P2,spouse-of,C1,A1\n"
+        live.write_bytes(latest)
+        self.cli("store","import","--base",self.cli("store","status").split()[1],"--author","editor",
+                 "--file","registers/"+name,sha256(latest).hexdigest())
+        target = self.home/"requested-original"
+        self.assertIn("store history",self.cli("case","export",target,"--original-relations",ok=False))
+        self.assertFalse(target.exists())
+        self.cli("case","export",self.home/"updated")
+        self.assertEqual((self.home/"updated"/name).read_bytes(),latest)
+
+    def test_existing_relationships_are_corrected_only_in_export(self):
+        self.create()
+        name = "relationship-register.csv"
+        live = self.w/"registers"/name
+        edited = (live.read_bytes().replace(b"parent-of",b"Child_Of")
+                  +b'R2,P1,P2,wife,C1,A1\nR3,P1,P2,parent,C1,A1\n'
+                  +b'R4,P1,P2,married\tto,C1,A1\nR5,P1,P2,sibling-of,C1,A1\n')
+        live.write_bytes(edited)
+        self.cli("store","import","--base",self.cli("store","status").split()[1],"--author","editor",
+                 "--file","registers/"+name,sha256(edited).hexdigest())
+        audit = json.loads(self.cli("case","audit","--json"))["relationships"]
+        self.assertFalse(audit["live_csv_changed"])
+        self.assertEqual(audit["projected"],3)
+        self.assertEqual(audit["corrected"],0)
+        expected = (edited.replace(b"P1,P2,Child_Of",b"P2,P1,parent-of")
+                    .replace(b",wife,",b",spouse-of,").replace(b",married\tto,",b",spouse-of,"))
+        dest = self.home/"exchange"
+        args = ("case","export",dest,"--with-materials","--json")
+        preview = json.loads(self.cli(*args))
+        self.assertFalse(preview["published"])
+        report = json.loads(self.cli(*args,"--approve",preview["sha256"]))
+        self.assertEqual(report["relationships"]["corrected"],3)
+        self.assertEqual(report["relationships"]["reversed"],1)
+        self.assertEqual([x["line"] for x in report["relationships"]["agent_tasks"]],[4])
+        self.assertEqual((dest/name).read_bytes(),expected)
+        self.assertEqual(live.read_bytes(),edited)
+        self.cli("store","verify","--live")
+
+    def test_invalid_snapshot_without_extra_files(self):
+        token = "b"*64
+        key = f"sources/manual/{token}.json"
+        notes = f"source_key={token}; snapshot={key}; sha256_of=snapshot"
+        header = "artifact_id,source_title,archival_reference,record_date,person_ids,status,source_url_or_path,sha256,access_notes,local_path\n"
+        for marker,local in ((notes.replace("manual/","../"),""),
+                             (notes.replace(token,"a"*64,1),""),
+                             (notes.replace("=snapshot","=other.pdf"),"scan.pdf"),
+                             (notes.replace("=snapshot","=wrong"),""),
+                             (notes,"scan.pdf"),(notes+"; snapshot="+key,"")):
+            (self.src/"artifact-register.csv").write_text(
+                header+f"A1,Doc,X,1900,P1,lead-only,https://example.org/a,{token},{marker},{local}\n")
+            self.cli("case","inspect",self.src,"--with-materials","--json",ok=False)
+        self.assertFalse(self.w.exists())
+
+    def test_snapshot_is_never_an_original(self):
+        token = "b"*64
+        key = f"sources/manual/{token}.json"
+        payload = b'{"record":"lead"}'
+        digest = sha256(payload).hexdigest()
+        notes = f"source_key={token}; snapshot={key}; sha256_of="
+        src = self.src/key
+        src.parent.mkdir(parents=True)
+        src.write_bytes(payload)
+        for i,(tag,local) in enumerate((("snapshot",""),(key,key))):
+            self.w = self.home/("case"+str(i))
+            (self.src/"artifact-register.csv").write_text(
+                "artifact_id,source_title,archival_reference,record_date,person_ids,status,source_url_or_path,sha256,access_notes,local_path\n"
+                +f"A1,Doc,X,1900,P1,lead-only,https://example.org/a,{digest},{notes+tag},{local}\n")
+            args = ("--with-materials","--json")
+            plan = json.loads(self.cli("case","inspect",self.src,*args))
+            self.cli("case","import",self.src,plan["sha256"],*args)
+            (self.w/"other.json").write_bytes(payload)
+            for status in ("verified","missing"):
+                if status=="missing":
+                    (self.w/key).unlink()
+                result = json.loads(self.cli("local-first","--claim","C1","--registered","--json"))
+                link = result["support"][0]
+                self.assertEqual(link["source_snapshot"]["state"],status)
+                self.assertTrue(link["source_snapshot"]["lead_only"])
+                self.assertEqual(link["registered"]["primary"],"not_pinned")
+                self.assertEqual(link["match_count"],0)
+                self.assertEqual(result["hash_matches"]["support"],0)
+                first = json.loads(self.cli("local-first","--with-document","--json"))
+                self.assertEqual(first["state"],"no_hash_matched_claim")
+                audit = json.loads(self.cli("project","relink","--registered","--json"))
+                self.assertEqual(audit["counts"]["registered_bytes_verified"],0)
+                self.assertEqual(audit["rows"][0]["matches"],[])
+                self.assertEqual(audit["rows"][0]["source_snapshot"]["state"],status)
+                inventory = json.loads(self.cli("investigate","--registered",stdin='{"scope":"inventory"}'))
+                self.assertEqual(inventory["source_snapshots"],{"A1":status})
+                for field in ("mismatch","no_path","verified","duplicates"):
+                    self.assertEqual(inventory[field],[])
+                self.assertEqual("A1" in inventory["warnings"],status!="verified")
+
+    def test_scoped_local_copy_remains_an_original(self):
+        token = "b"*64
+        key = f"sources/manual/{token}.json"
+        payload = b"synthetic local document"
+        (self.src/"scan.pdf").write_bytes(payload)
+        digest = sha256(payload).hexdigest()
+        notes = f"source_key={token}; snapshot={key}; sha256_of=scan.pdf"
+        (self.src/"artifact-register.csv").write_text(
+            "artifact_id,source_title,archival_reference,record_date,person_ids,status,source_url_or_path,sha256,access_notes,local_path\n"
+            +f"A1,Doc,X,1900,P1,ok,https://example.org/a,{digest},{notes},scan.pdf\n")
+        flags = ("--with-materials","--json")
+        plan = json.loads(self.cli("case","inspect",self.src,*flags))
+        self.assertEqual([x["path"] for x in plan["materials"]],["scan.pdf"])
+        self.cli("case","import",self.src,plan["sha256"],*flags)
+        inventory = json.loads(self.cli("investigate","--registered",stdin='{"scope":"inventory"}'))
+        self.assertEqual(inventory["verified"],["A1"])
+        self.assertNotIn("A1",inventory.get("source_snapshots",{}))
+
+    def test_scoped_search_snapshot(self):
+        token = "b"*64
+        key = f"sources/manual/{token}.json"
+        payload = b'{"source":"manual","record":{"frame":"5v"}}\n'
+        digest = sha256(payload).hexdigest()
+        snapshot = self.src/key
+        snapshot.parent.mkdir(parents=True)
+        snapshot.write_bytes(payload)
+        path = self.src/"artifact-register.csv"
+        header = "artifact_id,source_title,archival_reference,record_date,person_ids,status,source_url_or_path,sha256,access_notes\n"
+        def artifact(marker):
+            path.write_text(header+f"A1,Doc,X,1900,P1,lead-only,https://example.org/a,{digest},{marker}\n")
+        notes = f"source_key={token}; snapshot={key}; sha256_of=snapshot"
+        opts = ("--with-materials","--json")
+        for bad in (notes.replace("manual/","../"),notes.replace(token,"a"*64,1),
+                    notes+"; snapshot="+key, notes.replace("=snapshot","=other.pdf"),
+                    notes.replace("manual/","other/")):
+            artifact(bad)
+            self.cli("case","inspect",self.src,*opts,ok=False)
+        artifact(notes)
+        plain = json.loads(self.cli("case","inspect",self.src,"--json"))
+        self.assertIn(key,plain["excluded"])
+        self.assertIn("local_materials_incomplete",plain["warnings"])
+        info = json.loads(self.cli("case","inspect",self.src,*opts))
+        self.assertEqual(info["materials"],[dict(path=key,bytes=len(payload),sha256=digest)])
+        self.assertEqual(info["gaps"],[])
+        snapshot.write_bytes(b"{}")
+        self.cli("case","import",self.src,info["sha256"],*opts,ok=False)
+        self.assertFalse(self.w.exists())
+        snapshot.write_bytes(payload)
+        self.cli("case","import",self.src,info["sha256"],*opts,profile=True)
+        dest = self.home/"export"
+        args = ("case","export",dest,*opts)
+        preview = json.loads(self.cli(*args))
+        self.assertEqual(preview["materials"],info["materials"])
+        self.cli(*args,"--approve",preview["sha256"])
+        self.assertEqual((dest/key).read_bytes(),payload)
+        self.assertEqual((dest/path.name).read_bytes(),path.read_bytes())
+        self.assertEqual(json.loads(self.cli("project","open","--json","--brief"))["links"]["snapshots_verified"],1)
+        for changed in (True,False):
+            if changed:
+                (self.w/key).write_bytes(b"{}")
+            else:
+                (self.w/key).unlink()
+            check = json.loads(self.cli("project","open","--json","--brief",ok=False))
+            self.assertEqual(check["next_action"],"review_changed_material_pins")
+            self.assertEqual(check["links"]["snapshots_changed" if changed else "snapshots_missing"],1)
 
     def test_registered_materials_roundtrip(self):
         files = {"листы/лист 1.jpg":b"synthetic\x00\xff", "листы/лист 2.png":b"second\r\n"}

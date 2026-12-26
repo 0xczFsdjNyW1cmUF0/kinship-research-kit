@@ -265,7 +265,18 @@ def check(r,app,receipt_path,digest,destination):
             source = file_state(r,key,row)
         else:
             source = "unavailable" if os.path.lexists(r.ROOT/key) else "missing"
-        actual = file_state(target,row["destination"],row)
+        output = row
+        if row["destination"]==target.case_format["RELATION_PATH"] and "relationships" in receipt:
+            output = receipt["relationships"]
+            # The destination has normalized cells. Verify its byte-for-byte
+            # predecessor and recompute the expected output independently.
+            with closing(target.connect(target.DB)) as db:
+                original = db.execute("select v.body from baseline b join versions v using(id) "
+                                      "where b.path=?",(row["destination"],)).fetchone()
+                require(original and target.sha(original[0])==row["sha256"] and len(original[0])==row["bytes"])
+            converted,details = target.case_format["relationships"](original[0],target.boundary)
+            require(details["corrected"] and output==dict(details,sha256=target.sha(converted),bytes=len(converted)))
+        actual = file_state(target,row["destination"],output)
         if source!="matched":
             source_changes.append(dict(path=key,state=source))
         if actual!="matched":

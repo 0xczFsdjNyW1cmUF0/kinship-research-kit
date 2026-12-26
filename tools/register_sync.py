@@ -190,9 +190,9 @@ def main(args, r, app, recheck, policy_sha256=None, discovery=None):
                 with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
                     for name, raw in files.items():
                         app.write_new(Path(tmp)/name, raw)
-                    fmt["run"](["import", tmp, digest], r, app, cards_v2=True)
+                    fmt["run"](["import", tmp, digest], r, app, cards_v2=True,recheck=recheck)
             else:
-                fmt["run"](["import", str(source), digest], r, app, cards_v2=True)
+                fmt["run"](["import", str(source), digest], r, app, cards_v2=True,recheck=recheck)
     report["written"] = True
     with redirect_stdout(io.StringIO()) as out:
         fmt["run"](["audit", "--json"], r, app)

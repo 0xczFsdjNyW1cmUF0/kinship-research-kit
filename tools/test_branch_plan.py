@@ -20,6 +20,18 @@ class Branch(unittest.TestCase):
         if not rc:
             return json.loads(text)
 
+    def test_refuted_relationships_do_not_extend_branch(self):
+        from types import SimpleNamespace
+        import branch_plan, case_format
+        owner = SimpleNamespace(review={"persons":lambda _:{"P1","P2"}},
+                                case_format=vars(case_format))
+        for status in ("refuted","contradicted","REJECTED","withdrawn","superseded","опровергнута","retracted"):
+            row = dict(person_a_id="P2",person_b_id="P1",relationship_type="son-of",status=status)
+            data = {"relations":[(None,1,1,row)]}
+            self.assertEqual(branch_plan.members(owner,data,"P2",1),({"P2":0},1))
+            row["status"] = "corroborated"
+            self.assertEqual(branch_plan.members(owner,data,"P2",1),({"P2":0,"P1":1},0))
+
     def test_branch(self):
         data = self.dispatch_plan()
         search = data["search"].copy()

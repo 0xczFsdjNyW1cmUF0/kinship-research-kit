@@ -184,6 +184,7 @@ def build(a,r,index,gate,validate,*,checks=None):
                 r.events["text"](label,r.UNSAFE_CARD)
                 require(label not in seen)
                 seen.add(label)
+                row = r.case_format["artifact_source"](row)
                 if row.get("sha256"):
                     declared[label] = row["sha256"].strip().lower()
                     names[label] = [row.get(k,"") for k in ("local_path","source_url_or_path")]

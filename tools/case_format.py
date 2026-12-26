@@ -106,6 +106,86 @@ def column_report(files, boundary):
     return result
 
 
+RELATIONS = "relationship-register.csv"
+RELATION_PATH = "registers/" + RELATIONS
+
+
+def relationship(row):
+    """Translate explicit A-to-B roles only. Never infer a relationship or its status."""
+    raw = row["relationship_type"]
+    if raw in ("parent-of","spouse-of","spouse") or "\n" in raw or "\r" in raw:
+        return row
+    kind = re.sub(r"[-_\s]+","-",raw.strip().casefold())
+    reverse = kind in {"child-of","son-of","daughter-of"}
+    if reverse or kind in {"parent-of","father-of","mother-of","parents-of"}:
+        target = "parent-of"
+    elif kind in {"spouse","spouses","spouse-of","husband","wife","husband-of","wife-of","married-to"}:
+        target = "spouse-of"
+    else:
+        return row
+    a,b = row["person_a_id"],row["person_b_id"]
+    # Do not silently turn a malformed or self-referential row into a usable edge.
+    if not a.strip() or not b.strip() or a.strip()==b.strip() or re.search(r"[;,]",a+b):
+        return row
+    return dict(row,relationship_type=target,person_a_id=b if reverse else a,person_b_id=a if reverse else b)
+
+
+def relationships(raw,boundary):
+    """Keep the original byte layout outside the corrected CSV cells."""
+    changes = {}
+    tasks = []
+    summary = dict(corrected=0,reversed=0,agent_tasks=tasks)
+    records = boundary["register_records"]
+    for index,(line,row) in enumerate(records("relations",raw)):
+        result = relationship(row)
+        if result is not row:
+            reverse = row["person_a_id"]!=result["person_a_id"]
+            changes[index] = (result["relationship_type"].encode(),reverse)
+            summary["reversed"] += int(reverse)
+        elif (not row["relationship_type"].strip() or re.search(r"[\r\n]",row["relationship_type"]) or
+              row["relationship_type"].strip().casefold() in
+              {"parent","father","mother","child","son","daughter"} or
+              row["person_a_id"].strip()==row["person_b_id"].strip()):
+            tasks.append(dict(line=line,action="resolve_direction_from_claims_and_sources"))
+    if not changes:
+        return raw,summary
+    summary["corrected"] = len(changes)
+    fields = headers(raw)
+    a,b,t = (fields.index(k) for k in ("person_a_id","person_b_id","relationship_type"))
+    bom = b"\xef\xbb\xbf"
+    out = bytearray(bom if raw.startswith(bom) else b"")
+    number = -1
+    for parts,ending in boundary["csv_cells"](raw.removeprefix(bom)):
+        if parts!=[b""]:
+            if len(parts)!=len(fields):
+                raise ValueError("unexpected relationship layout")
+            if number in changes:
+                parts[t],reverse = changes[number]
+                if reverse:
+                    parts[a],parts[b] = parts[b],parts[a]
+            number += 1
+        out.extend(b",".join(parts)+ending)
+    updated = bytes(out)
+    # Reparse and compare every cell. Additional columns, claims and confidence
+    # survive direction changes, including multiline and quoted fields.
+    expected = ((line,relationship(row)) for line,row in records("relations",raw))
+    for before,after in zip(expected,records("relations",updated),strict=True):
+        if before!=after:
+            raise ValueError("relationship conversion mismatch")
+    return updated,summary
+
+
+def original_relations(db,current,boundary,*,strict=False):
+    """Return a reversible pair only while the whole current file equals the conversion."""
+    result = db.execute("select v.body from baseline b join versions v using(id) where b.path=?",
+                        (RELATION_PATH,)).fetchone()
+    if result and (result[0]==current or relationships(result[0],boundary)[0]==current):
+        return result[0]
+    if strict:
+        raise ValueError("relationship register changed since import, inspect store history before rollback")
+    return current
+
+
 def audit(files, boundary):
     """Check identifiers across the entire revision, including forward references."""
     missing = REQUIRED.difference(files)
@@ -318,12 +398,63 @@ def copy_materials(source, staged, app, plan, initial):
         checked_material(staged, item)
 
 
-def material_plan(opt, r, app, files, revision, *, incoming=None):
+def source_snapshot(row,inventory=None,retired=()):
+    """Separate the saved result of a search from the original it describes.
+
+    Return None only for ordinary artifacts or explicitly scoped local-copy
+    digests. A malformed snapshot marker must never fall back to digest search.
+    """
+    notes = row.get("access_notes","").strip()
+    if not re.search(r"(?:^|[;\s])(?:source_key|snapshot|sha256_of)\s*=",notes,re.I):
+        return None
+    invalid = dict(state="invalid",lead_only=True)
+    parsed = re.fullmatch(r"source_key=([a-f0-9]{64}); snapshot=(sources/(?:manual|familysearch|gwar)/"
+                          r"\1\.json); (?:sha256_of=([^;\r\n]+)|local_copy_hash=unavailable)"
+                          r"(?:; source_key=[a-f0-9]{64}; reindexed_as=[^;\r\n]+)*",notes)
+    if not parsed:
+        return invalid
+    _,key,scope = parsed.groups()
+    local = row.get("local_path","")
+    locator = row.get("source_url_or_path","")
+    named = locator if not re.match(r"(?i)^[a-z][a-z0-9+.-]*://",locator) else ""
+    if local and named and local!=named:
+        return invalid
+    path = local or named
+    digest = row.get("sha256","").strip().lower()
+    if path and path!=key:
+        # A true local copy may have its own digest. The JSON is then unpinned.
+        if (scope==path and scope!="snapshot" and re.fullmatch("[a-f0-9]{64}",digest)
+                or scope is None and not digest):
+            return None
+        return invalid
+    if scope not in ("snapshot",key) or not re.fullmatch("[a-f0-9]{64}",digest):
+        return invalid
+    state = "unverified"
+    if inventory is not None:
+        actual = inventory.get(key) if key not in retired else None
+        state = "missing" if actual is None else "verified" if actual==digest else "changed"
+    return dict(state=state,lead_only=True,file=key,sha256=digest)
+
+
+def lead_only(row):
+    return bool(source_snapshot(row)) or any(row.get(k,"").strip().casefold()=="lead-only"
+                                           for k in ("status","directness"))
+
+
+def artifact_source(row):
+    """Exclude search-result digests and paths from original-document matching."""
+    if source_snapshot(row):
+        return dict(row,local_path="",source_url_or_path="",sha256="")
+    return row
+
+
+def material_plan(opt, r, app, files, revision, *, incoming=None, conversion=None):
     """Join register values to independent, scoped inventory keys. Never open a locator."""
     rows = r.boundary["register_records"]("artifacts", files["artifact-register.csv"])
     standard = {key:r.sha(data) for key,data in files.items()}
     plan = dict(schema=1, revision=revision, standard=standard, materials=[], gaps=[],
                 warnings=[], scope="standard_case", material_bytes=0)
+    plan["relationships"] = conversion if conversion is not None else relationships(files[RELATIONS],r.boundary)[1]
     candidates = {}
     intake = app.load("intake", r.ROOT)
     if opt.with_materials:
@@ -345,7 +476,15 @@ def material_plan(opt, r, app, files, revision, *, incoming=None):
         check_key = app.load("windows_fs", r.ROOT).check_key
     def material_rows():
         for line,row in rows:
-            yield line,row
+            snapshot = source_snapshot(row)
+            if snapshot and snapshot["state"]=="invalid":
+                if opt.with_materials:
+                    raise ValueError(f"invalid source snapshot metadata at line {line}")
+                plan["gaps"].append(dict(line=line,reason="resolve_snapshot_scope"))
+            elif snapshot:
+                yield line,dict(local_path=snapshot["file"],sha256=snapshot["sha256"])
+            else:
+                yield line,row
             parts = intake.components(row)
             if parts is None:
                 plan["gaps"].append(dict(line=line,reason="review_component_list"))
@@ -409,7 +548,7 @@ def material_plan(opt, r, app, files, revision, *, incoming=None):
     return plan
 
 
-def run(args, r, app, *, cards_v2=True):
+def run(args, r, app, *, cards_v2=True, recheck=None):
     parser = argparse.ArgumentParser(prog="case")
     sub = parser.add_subparsers(dest="action", required=True)
     for cmd in ("inspect", "import", "export"):
@@ -419,6 +558,8 @@ def run(args, r, app, *, cards_v2=True):
         p.add_argument("--with-materials", action="store_true",
                        help="include registered local copies with --json")
         if cmd == "export":
+            p.add_argument("--original-relations", action="store_true",
+                           help="preserve the source direction and spelling in a separate export")
             p.add_argument("--registered", action="store_true",
                            help="also review digest-verified local_path files in nested groups")
             p.add_argument("--approve", metavar="SHA256", help="apply the reviewed materials plan")
@@ -441,6 +582,14 @@ def run(args, r, app, *, cards_v2=True):
         other = opt.directory
         if root == other or root in other.parents or other in root.parents:
             raise ValueError("use separate case directories")
+    def guard_output():
+        if recheck is not None:
+            recheck()
+        target = other if opt.action=="export" else root
+        if app.load("skill_changes",root).protected_output(target,app):
+            raise ValueError("keep output outside skill installation")
+    if opt.action in ("import","export"):
+        guard_output()
     if opt.action in ("audit", "export", "readiness"):
         app.check_folder(root)
         if r.read(app.MARK, exact=True) != app.manifest(r):
@@ -456,9 +605,18 @@ def run(args, r, app, *, cards_v2=True):
                 files["search-log.csv"] = app.load("search_once",root).project(db,r,files)[0]
             counts = audit(files, boundary)
             if opt.action == "export":
-                plan = material_plan(opt, r, app, files, r.revision(db))
+                if opt.original_relations:
+                    files[RELATIONS] = original_relations(db,files[RELATIONS],boundary,strict=True)
+                    conversion = dict(original=True,corrected=0,reversed=0,agent_tasks=[])
+                else:
+                    files[RELATIONS],conversion = relationships(files[RELATIONS],boundary)
+                audit(files,boundary)
+                plan = material_plan(opt, r, app, files, r.revision(db),conversion=conversion)
             if opt.action == "audit" and opt.json:
+                _,projection = relationships(files[RELATIONS],boundary)
+                projection.update(projected=projection["corrected"],corrected=0,live_csv_changed=False)
                 print(json.dumps(dict(schema=1, revision=r.revision(db), rows=counts,
+                                      relationships=projection,
                                       references_valid=True, kinship_verified=False)))
             elif not opt.json:
                 print("revision", r.revision(db), "references checked", counts)
@@ -490,6 +648,7 @@ def run(args, r, app, *, cards_v2=True):
                                       first_run_argv=(["case","import",str(other),digest,"--with-materials","--json"]
                                                       if opt.with_materials else ["start","--json","--into","NEW_DIRECTORY"]),
                                       review_exclusions=bool(excluded), warnings=plan["warnings"],
+                                      relationships=plan["relationships"],
                                       gaps=plan["gaps"], materials=plan["materials"],
                                       included={key:r.sha(data) for key,data in files.items()}),
                                  sort_keys=True))
@@ -503,6 +662,7 @@ def run(args, r, app, *, cards_v2=True):
         if digest != opt.sha256:
             raise ValueError("case changed or digest not approved")
         target = root
+    guard_output()
     if shutil.disk_usage(target.parent).free <= 3 * 1024**3:
         raise ValueError("insufficient free disk")
     boundary["location"](target)
@@ -550,6 +710,8 @@ def run(args, r, app, *, cards_v2=True):
                 app.write_new(dest, data)
             if plan["materials"]:
                 copy_materials(r, app.load("research", stage), app, plan, files)
+        guard_output()
+        boundary["location"](target)
         publish(stage, target)
     if opt.json:
         if opt.action == "import":

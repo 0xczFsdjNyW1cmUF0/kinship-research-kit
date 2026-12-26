@@ -18,6 +18,8 @@ LAUNCHERS = frozenset(base + suffix for base in ("ledger", "krk")
 TOKEN = b"krk-agent-link"
 # Historical managed bodies shipped by this codebase. Never trust a self-hash alone.
 PRIOR_BODIES = {
+    "487cfd3009ffe4f2476172e0158e5d97eb13ae1eb7a4d30a77063b6e03e9d428",  # shipped RC.2
+    "635fdb64215b00422b31e545749ce528c4c53a1185e10155e0a7bbc2882d5be2",  # earlier RC.3
     "e8d74be491c6016375e877445ac1e58b66d720702503f58955dcc72e138a64d2",
     "2584d385cc1321f053c7cc95a6ed28343d1ba732cb9df3fbc60d704189848cba",
     "274d1a1eec1ef097cfa3f1147e3b07736b4429b1673fa4a21bada0a2965d6ddc",
@@ -69,6 +71,13 @@ Start with project open --json. Review the installed skill, revision, drift and 
 For one known claim in a compatible open case, with registered files authorized,
 use investigate --registered and one stdin JSON object {"claim":"C1"}.
 Omit --visit if already open. Preview project close separately in that case.
+For data_compatible continue local work and exchange. No update, downgrade or
+issue is needed. This grants no trust to changed files or permission to run them.
+Use the normal case import or migration to correct directed relationship aliases.
+Verify the result with case audit. For existing cases use the normalized export.
+Resolve remaining agent_tasks from claims and sources. Never guess a direction.
+Search snapshots are leads only. For a reviewed single-person follow-up, pass
+the skill's exact marker in followups alongside card. Check the exported attempt.
 Check doctor.skill_contract before any Kit initialization. Target the exact required_tag
 and required_revision, never latest. If older, obtain consent, preserve originals,
 stage the pinned skill externally, check project compat --candidate PATH --json,

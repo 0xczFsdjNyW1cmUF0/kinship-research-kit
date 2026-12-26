@@ -27,6 +27,7 @@ class Fact(unittest.TestCase):
         root = Path(__file__).parent
         module = runpy.run_path(str(root/"investigate.py"))
         r = SimpleNamespace(events=runpy.run_path(str(root/"search_events.py")),
+                            case_format=runpy.run_path(str(root/"case_format.py")),
                             UNSAFE_CARD=__import__("re").compile("://"))
         fields = [(0,"F","FAM","",1),(1,None,"CHIL","@I@",2),(0,"I","INDI","",3),
                   (1,None,"BIRT","",4),(2,None,"SOUR","inline",5),(2,None,"SOUR","@S@",6),
@@ -37,7 +38,8 @@ class Fact(unittest.TestCase):
         self.assertEqual(report["omitted_lines"],[5,7,9])
         self.assertNotIn("example.invalid",json.dumps(report))
         self.assertFalse(report["members"][0]["reciprocal"])
-        relation = dict(person_a_id="P1",person_b_id="P2",supporting_artifact_ids="A1;A2",claim_ids="",
+        relation = dict(person_a_id="P1",person_b_id="P2",relationship_type="child_of",
+                        supporting_artifact_ids="A1;A2",claim_ids="",
                         status="https://example.invalid")
         tables = dict(relations={"R":relation},artifacts={"A1":dict(independence_group="A"),
                       "A2":dict(independence_group="A;B")})
@@ -46,6 +48,16 @@ class Fact(unittest.TestCase):
         self.assertEqual(report["risk"],["R"])
         self.assertEqual(report["unknown_group"],["A2"])
         self.assertNotIn("example.invalid",json.dumps(report))
+        self.assertEqual(report["relations"][0]["people"],["P2","P1"])
+        for i,row in enumerate(tables["artifacts"].values()):
+            token = str(i)*64
+            row.update(independence_group=str(i),sha256=token,
+                       access_notes=f"source_key={token}; snapshot=sources/manual/{token}.json; sha256_of=snapshot")
+        report = module["relations"](tables,ids,r)
+        self.assertEqual(report["risk"],["R"])
+        self.assertEqual(report["relations"][0]["support"],["A1","A2"])
+        self.assertEqual(report["relations"][0]["groups"],[])
+        self.assertEqual(report["relations"][0]["lead_only"],["A1","A2"])
 
     def test_branch_change_during_final_catalog_check(self):
         from pathlib import Path
@@ -101,7 +113,8 @@ class Fact(unittest.TestCase):
                              filters=json.dumps(scope,sort_keys=True,separators=(",",":"))),**extra)
         rows = dict(S1=row(),S2=row("new review"),S3=row(range="20-40"),
                     S4=row(target_person_ids=""),S5=row(period="1920",artifact_ids="A2"))
-        report = history(dict(log=rows,artifacts={"A1":{}}),ids)
+        status = runpy.run_path(str(root/"search_review.py"))["search_status"]
+        report = history(dict(log=rows,artifacts={"A1":{}}),ids,status)
         self.assertEqual(report["repeat_candidates"],[["S1","S2"]])
         self.assertEqual(report["statuses"],{"unread":5})
         self.assertEqual(report["unassigned"],["S4"])
@@ -379,16 +392,18 @@ class Fact(unittest.TestCase):
         import test_drift
         path = self.work/"registers/search-log.csv"
         path.write_text("search_id,timestamp,target_person_ids,research_goal,result_status,artifact_ids,locator,reviewed\n"
-                        "S1,0,P1,birth,not_found,,Book 1,21-30\nS2,0,P2,birth,not_found,,Book 1,21-30\n")
+                        "S1,0,P1,birth,not_found,,Book 1,21-30\nS2,0,P2,birth,not_found,,Book 1,21-30\n"
+                        "S3,0,P1,birth,not-found,,Book 1,21-30\nS4,0,P1,birth,no_results,,Book 1,21-30\n")
         claims = self.work/"registers/claims-register.csv"
         claims.write_bytes(claims.read_bytes().replace(b"low,A1,",b"low,A1,A1"))
         self.cli(*test_drift.Drift.manifest(self,test_drift.Drift.report(self)))
         self.decide(self.identity("queue")["head"])
         result = self.fact()
         self.assertEqual(result["next_step"],"compare_original_and_counterevidence")
-        self.assertEqual([x["id"] for x in result["searches"]],["S1"])
-        self.assertIn(dict(kind="possible_negative_overlap",scope="locator_only",search="S1",
-                           page_line=8),result["conflicts"])
+        self.assertEqual([x["result"] for x in result["searches"]],["not_found","not-found","no_results"])
+        for key in ("S1","S3","S4"):
+            self.assertIn(dict(kind="possible_negative_overlap",scope="locator_only",search=key,
+                               page_line=8),result["conflicts"])
         self.assertIn(dict(kind="counterevidence",scope="person_context",claim_id="C1",
                            against=["A1"]),result["conflicts"])
         self.assertFalse(result["coverage_complete"])

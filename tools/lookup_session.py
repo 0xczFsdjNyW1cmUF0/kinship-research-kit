@@ -416,7 +416,7 @@ def main(args,r,app,*,investigation=False):
     policy = app.load("agent_link",r.ROOT)
     skill = compat.inspect(None,r,app)
     instructions = policy.inspect_instructions(r,app)
-    require(skill["mode"] in ("compatible","standalone") and not instructions["conflict"])
+    require(compat.allows_local(skill) and not instructions["conflict"])
     workspace = r.workspace_id()
     app.check_folder(r.HOME)
     visit_summary = None

@@ -39,6 +39,27 @@ class Intake(unittest.TestCase):
         result = self.start("--brief",*plan["append_argv"],ok=False)
         self.assertEqual(result["unresolved_links"],1)
 
+    def test_relationship_migration_and_resume(self):
+        from hashlib import sha256
+        name = "relationship-register.csv"
+        path = self.src/name
+        original = path.read_bytes().replace(b"parent-of",b"child_of")
+        path.write_bytes(original)
+        plan = self.start("--brief")
+        self.assertEqual(plan["plan"]["relationships"]["reversed"],1)
+        done = self.start("--brief",*plan["append_argv"])
+        self.assertEqual(done["relationships"]["corrected"],1)
+        receipt = self.w/".krk-migration.json"
+        pin = sha256(receipt.read_bytes()).hexdigest()
+        state = json.loads(self.cli("project","resume","--receipt",receipt,pin,
+                                    self.w,"--json",root=self.src))
+        self.assertTrue(state["transfer_verified"] and state["all_copies_matched"])
+        self.assertEqual(path.read_bytes(),original)
+        converted = original.replace(b"P1,P2,child_of",b"P2,P1,parent-of")
+        self.assertEqual((self.w/"registers"/name).read_bytes(),converted)
+        self.cli("case","export",self.home/"undo","--original-relations")
+        self.assertEqual((self.home/"undo"/name).read_bytes(),original)
+
     def test_active_registers_first_wal_read(self):
         self.create()
         self.src = self.w

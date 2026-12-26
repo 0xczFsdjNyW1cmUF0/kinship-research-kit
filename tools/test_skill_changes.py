@@ -1,7 +1,11 @@
 """Drift can be simulated without installing or running the upstream package."""
+import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
+import preflight
 import test_case
 import skill_changes
 
@@ -65,6 +69,86 @@ class Changes(unittest.TestCase):
         self.assertNotIn(str(root),str(result))
         self.assertFalse((self.src/".toolkit-v1").exists())
 
+    def test_release_file_sets(self):
+        manifest = skill_changes.contract()
+        self.assertEqual(manifest["version"],"1.84.0")
+        versions = {"1.80.0":74,"1.81.0":74,"1.82.0":74,"1.83.0":80,"1.84.0":85}
+        self.assertEqual(set(manifest["alternatives"])|{manifest["version"]},set(versions))
+        for version,count in versions.items():
+            with self.subTest(version=version):
+                selected = skill_changes.select_contract(manifest,version)
+                self.assertEqual(selected["version"],version)
+                self.assertRegex(selected["revision"],r"^[a-f0-9]{40}$")
+                self.assertEqual(len(selected["files"]),count)
+                self.assertEqual("scripts/source_followups.py" in selected["files"],count>=80)
+                self.assertEqual("references/vgd-places.tsv" in selected["files"],count==85)
+                for name,digest in selected["files"].items():
+                    self.assertRegex(digest,r"^[a-f0-9]{64}$")
+                    if name in manifest["columns"] or name=="scripts/build_register_db.py":
+                        self.assertEqual(digest,manifest["files"][name])
+        self.assertEqual(manifest,skill_changes.contract())
+
+    def test_future_reference_updates_only(self):
+        root = self.home/"example"
+        def descriptor(version):
+            return f'---\nname: example\nmetadata:\n  version: "{version}"\n---\n# Local test\n'.encode()
+        files = {"SKILL.md":descriptor("1.84.0"),"references/changelog.md":b"log",
+                 "references/privacy-and-safety.md":b"rules","references/research-coordination.md":b"rules",
+                 "references/evidence-protocol.md":b"evidence","scripts/build_register_db.py":b"pass",
+                 "scripts/audit_evidence.py":b"pass","assets/research-state.template.md":b"template"}
+        for key,data in files.items():
+            path = root/key
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_bytes(data)
+        contract = dict(version="1.84.0",revision="a"*40,columns={},alternatives={},
+                        files={k:hashlib.sha256(v).hexdigest() for k,v in files.items()})
+        def inspect():
+            with patch.object(skill_changes,"contract",return_value=contract):
+                return skill_changes.inspect(root,SimpleNamespace(ROOT=self.src),
+                                             SimpleNamespace(load=lambda *args:preflight,KIT_VERSION="test"))
+        self.assertEqual(inspect()["mode"],"compatible")
+        descriptor_file = root/"SKILL.md"
+        log = root/"references/changelog.md"
+        log.write_bytes(b"edited")
+        self.assertEqual(inspect()["mode"],"review")
+        for version in ("1.84.1","1.85.0"):
+            descriptor_file.write_bytes(descriptor(version))
+            report = inspect()
+            self.assertEqual(report["mode"],"data_compatible")
+            self.assertTrue(skill_changes.allows_local(report))
+            self.assertFalse(report["full_integration"] or report["trust_granted"] or report["integration_paused"])
+            self.assertEqual(report["version_relation"],"newer")
+            self.assertNotIn("temporary_downgrade",report)
+            self.assertNotIn("developer_alert",report)
+            self.assertEqual(report["required_tag"],"v1.84.0")
+        log.write_bytes(b"more changes")
+        self.assertNotEqual(inspect()["observed_sha256"],report["observed_sha256"])
+        log.write_bytes(files["references/changelog.md"])
+        self.assertEqual(inspect()["mode"],"data_compatible")
+        for key,original in files.items():
+            if key in ("SKILL.md","references/changelog.md"):
+                continue
+            with self.subTest(file=key):
+                (root/key).write_bytes(b"changed")
+                self.assertEqual(inspect()["mode"],"review")
+                (root/key).write_bytes(original)
+        extra = root/"scripts/another.py"
+        extra.write_bytes(b"pass")
+        self.assertEqual(inspect()["mode"],"review")
+        extra.unlink()
+        for value in (b"\x00",b"\xff",b""):
+            log.write_bytes(value)
+            self.assertNotEqual(inspect()["mode"],"data_compatible")
+        log.unlink()
+        self.assertEqual(inspect()["mode"],"review")
+        log.write_bytes(b"updated")
+        for value in (descriptor("2.0.0"),descriptor("1.85.0")+b"new instruction",
+                      descriptor("1.70.0"),descriptor("1.085.0"),descriptor("1.84.01")):
+            descriptor_file.write_bytes(value)
+            self.assertFalse(skill_changes.allows_local(inspect()))
+        descriptor_file.write_bytes(descriptor("1.85.0").replace(b"metadata:",b"metadata: {}"))
+        self.assertEqual(inspect()["mode"],"disabled")
+
     def test_changed(self):
         root = self.fake()
         info = json.loads(self.cli("project","compat","--skill-root",root,"--json",root=self.src,ok=False))
@@ -83,6 +167,20 @@ class Changes(unittest.TestCase):
                      "--alert-out",alert,"--issue-out",issue,root=self.src,ok=False)
             self.assertFalse(issue.exists())
             self.assertFalse(alert.exists())
+
+    def test_export_protects_even_an_inactive_skill_location(self):
+        self.cli("case","import",self.src,self.inspect())
+        target = Path.home()/".codex/skills/ex-ussr-kinship-research"
+        target.parent.mkdir(parents=True)
+        self.cli("case","export",target,"--json",ok=False)
+        self.assertFalse(target.exists())
+
+    def test_contract_must_remain_stable(self):
+        info = dict(mode="data_compatible",observed_sha256="a"*64)
+        edited = dict(info,observed_sha256="b"*64)
+        with patch.object(skill_changes,"inspect",return_value=edited):
+            with self.assertRaisesRegex(ValueError,"skill changed"):
+                skill_changes.recheck_contract(info,None,None,None)
 
     def test_removed_header(self):
         root = self.fake()

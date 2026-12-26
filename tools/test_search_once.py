@@ -38,6 +38,48 @@ class SearchOnce(unittest.TestCase):
         self.assertIn("export pending search events",self.stderr)
         self.assertFalse(target.exists())
 
+    def test_explicit_followup_is_linked_once_and_scoped(self):
+        tag = "followup="+"a"*20
+        self.request["followups"] = [tag]
+        self.event.update(id="S-2",filters="birth",resource_version="one",fonds="1",inventory="1")
+        self.rev = self.run_once()["revision"]
+        target = self.home/"exchange"
+        self.run_once(target)
+        data = (target/"search-log.csv").read_bytes()
+        rows = list(csv.DictReader(data.decode().splitlines()))
+        self.assertNotIn("followups",rows[1])
+        fields = json.loads(rows[1]["filters"])
+        self.assertEqual(fields["followups"],[tag])
+        self.assertEqual(fields["filters"],"birth")
+        self.assertEqual(rows[1]["result_status"],"not-found")
+        self.assertEqual(rows[1]["target_person_ids"],"P1")
+        self.path.write_bytes(data)
+        self.cli(*self.manifest(self.report()))
+        self.rev = self.report()["revision"]
+        self.assertEqual(self.run_once(self.home/"again")["added"],0)
+        history = json.loads(self.cli("investigate",data='{"scope":"history"}'))
+        connected = json.loads(self.cli("investigate","--visit","--registered","--ids-only",
+                                        "--rollup","--claims","C1"))
+        for result in (history,connected["log"]):
+            self.assertEqual(result["by_status"]["not_found"],[rows[1]["search_id"]])
+        self.assertEqual(connected["log"]["page_coverage"],"unknown")
+        self.assertEqual(self.path.read_bytes(),data)
+        self.path.write_bytes(data.replace(tag.encode(),("followup="+"c"*20).encode()))
+        self.cli("sync-registers","--json",rc=1)
+        self.assertIn("search_log_conflict",self.stderr)
+
+    def test_followup_must_be_explicit_and_unambiguous(self):
+        marker = "followup="+"a"*20
+        for bad in (None,marker,[],[marker,marker],[marker.upper()],[marker+"!"],[{}],["private"]):
+            self.request["followups"] = bad
+            self.run_once(rc=1)
+        self.request["followups"] = [marker]
+        self.event["people"] = ["P1","P2"]
+        self.run_once(rc=1)
+        self.event.update(people=["P1"],link="unconfirmed")
+        self.run_once(rc=1)
+        self.assertEqual(self.report()["revision"],self.rev)
+
     def test_roundtrip(self):
         raw = self.path.read_bytes()
         base = self.rev

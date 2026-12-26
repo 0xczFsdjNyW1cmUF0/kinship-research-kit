@@ -243,8 +243,7 @@ def connected(items,reg,r,scans,offset,limit):
     for sid,line,row,targets in matched[offset:end]:
         for pid in targets:
             by_person[pid].append(sid)
-        status = row.get("result_status","").strip().casefold()
-        statuses[status if status in {"partial","found","negative","not_found","unread","blocked"} else "other"].append(sid)
+        statuses[r.review["search_status"](row.get("result_status",""))].append(sid)
     log = dict(total=len(seen),unique=len(matched),unassigned=unassigned,by_person=by_person,by_status=dict(statuses),
                next_offset=end if end<len(matched) else None,page_coverage="unknown")
     if matched:
@@ -267,6 +266,7 @@ def relations(tables,ids,r):
     uses = Counter()
     risk,ambiguous,redacted = [],set(),[]
     for key,row in tables["relations"].items():
+        row = r.case_format["relationship"](row)
         claims = ids(row,"claim_ids")
         direct = set(ids(row,"supporting_artifact_ids"))
         support = direct.copy()
@@ -277,7 +277,8 @@ def relations(tables,ids,r):
             against.update(ids(claim,"contradicting_artifact_ids"))
         uses.update(sorted(support))
         groups = set()
-        for aid in support:
+        leads = {aid for aid in support if r.case_format["lead_only"](tables["artifacts"][aid])}
+        for aid in support-leads:
             group = safe(r,tables["artifacts"][aid].get("independence_group","").strip())
             if not group or re.search("[;,]",group):
                 ambiguous.add(aid)
@@ -290,7 +291,7 @@ def relations(tables,ids,r):
             risk.append(key)
         output.append(dict(id=key,people=[row["person_a_id"],row["person_b_id"]],claims=claims,
             support=sorted(support),against=sorted(against),groups=sorted(groups),
-            only_claim=sorted(support-direct),status=status))
+            only_claim=sorted(support-direct),lead_only=sorted(leads),status=status))
     return dict(relations=output,shared=sorted(k for k,n in uses.items() if n>1),risk=risk,
                 automatic_proof=False,independence_verified=False,
                 unknown_group=sorted(ambiguous),redacted_status=redacted,
@@ -304,10 +305,14 @@ def conditions_key(row):
     try:
         scope = json.loads(raw)
         if (isinstance(scope,dict) and required <= scope.keys()
-                and scope.keys() <= required | {"filters","fonds","inventory","resource_version"}
+                and scope.keys() <= required | {"filters","fonds","inventory","resource_version","followups"}
                 and json.dumps(scope,ensure_ascii=False,sort_keys=True,separators=(",",":"))==raw):
             for field in ("repeat_reason","reviewed","coverage"):
                 del scope[field]
+            markers = scope.get("followups")
+            if isinstance(markers,list) and markers and all(
+                    isinstance(m,str) and re.fullmatch("followup=[0-9a-f]{20}",m) for m in markers):
+                del scope["followups"]
             raw = json.dumps(scope,sort_keys=True)
     except (ValueError,RecursionError):
         pass
@@ -316,13 +321,12 @@ def conditions_key(row):
         "fonds","inventory","range","variants")))
 
 
-def history(tables,ids):
+def history(tables,ids,search_status):
     """Group recorded conditions without treating identical requests as proof of coverage."""
     statuses, people, sources, same = defaultdict(list), defaultdict(list), set(), defaultdict(list)
     unassigned, linked, missing, blockers = [], {}, {}, []
     for key,row in tables["log"].items():
-        status = row.get("result_status","").strip().casefold()
-        statuses[status if status in {"found","partial","blocked","unread","negative","not_found"} else "other"].append(key)
+        statuses[search_status(row.get("result_status",""))].append(key)
         targets = sorted(ids(row,"target_person_ids"))
         if not targets:
             unassigned.append(key)
@@ -352,6 +356,7 @@ def history(tables,ids):
 
 def inventory(tables,ids,catalog,lookup):
     verified,no_path,mismatch,counter,unassigned = [],[],[],[],[]
+    snapshots = {}
     logs,forward,digests = defaultdict(set),defaultdict(set),defaultdict(list)
     warnings = {}
     for key,row in tables["artifacts"].items():
@@ -361,14 +366,19 @@ def inventory(tables,ids,catalog,lookup):
         if digest:
             digests[digest].append(key)
         state = registered["primary"]
-        if not row.get("local_path"):
+        if "source_snapshot" in info:
+            snapshots[key] = info["source_snapshot"]["state"]
+        elif not row.get("local_path"):
             no_path.append(key)
         elif state=="verified":
             verified.append(key)
         else:
             mismatch.append(key)
         issues = []
-        if state!="verified":
+        if key in snapshots:
+            if snapshots[key]!="verified":
+                issues.append("source_snapshot_"+snapshots[key])
+        elif state!="verified":
             issues.append(state)
         if info["hash_state"] in ("invalid","conflict"):
             issues.append(info["hash_state"])
@@ -400,6 +410,7 @@ def inventory(tables,ids,catalog,lookup):
         if key in focus:
             links.append(dict(id=key,logs=sorted(logs[key]),claims=sorted(forward[key]),reverse_only=extra))
     return dict(verified=verified,no_path=no_path,mismatch=mismatch,duplicates=duplicates,
+                source_snapshots=snapshots,
                 unassigned=unassigned,links=links,counter=counter,discrepancies=discrepancies,
                 warnings=warnings,verification_scope="primary file bytes only",
                 foreign_cases=catalog["foreign_cases"],redacted=catalog["redacted"],
@@ -588,7 +599,7 @@ def investigate(raw,options,r,app,db,retired,header,guard):
             if name=="relations":
                 report = relations(tables,api.ids,r)
             elif name=="history":
-                report = history(tables,api.ids)
+                report = history(tables,api.ids,r.review["search_status"])
             elif name=="inventory":
                 report = inventory(tables,api.ids,catalog,lookup)
             else:

@@ -145,7 +145,7 @@ def main(args, r, app, recheck):
                 argv += ["--skill-root", a.skill_root]
             report["next_argv"] = argv
         return finish("resume_with_external_pin")
-    if info["mode"] not in ("compatible", "standalone"):
+    if not compat.allows_local(info):
         return finish(info["next_action"])
 
     if policy["conflict"]:

@@ -270,6 +270,8 @@ def lifecycle(action,args,r,app,recheck):
                   kinship_verified=False,coverage_complete=False,compatibility=info)
     def finish(step,code):
         recheck()
+        if action=="resume":
+            compat.recheck_contract(info,a.skill_root,r,app)
         report["next_action"] = step
         print(r.search_json(report,sort_keys=True))
         return code
@@ -287,7 +289,7 @@ def lifecycle(action,args,r,app,recheck):
             raise ValueError("baseline changed")
     if action=="resume":
         state = app.load("onboard_check",r.ROOT).check(r,app,*a.receipt)
-        compatible = info["mode"] in ("compatible","standalone")
+        compatible = compat.allows_local(info)
         report.update(text_summary=state["text_summary"],text_coverage=state["text_coverage"])
         report.update(status=state["status"],progress=state["progress"],manual_review=len(state["manual_review"]) if a.brief else state["manual_review"],
                       ready=state["ready"] and compatible,local_ready=state["local_ready"],
@@ -303,11 +305,12 @@ def lifecycle(action,args,r,app,recheck):
             return finish(info["next_action"],2)
         return finish(state["next_action"],0 if state["ready"] else 2)
     policy = app.load("agent_link",r.ROOT).inspect_instructions(r,app)
+    visit_pin = r.sha(json.dumps([policy["review_sha256"],info],sort_keys=True).encode())
     if action=="open":
         report["instruction_review"] = policy if not a.brief else {
             k:policy[k] for k in ("managed","conflict","conflicts","launcher_present","launcher_executed",
                                    "next_action","update_available")}
-    if info["mode"] in ("disabled","review"):
+    if not compat.allows_local(info):
         return finish(info["next_action"],2)
     if policy["conflict"]:
         if action!="open":
@@ -336,7 +339,7 @@ def lifecycle(action,args,r,app,recheck):
             recheck_policy()
             if info!=compat.inspect(a.skill_root,r,app):
                 raise ValueError("skill changed during migration")
-        code,result = capture(app.load("intake",r.ROOT).main,options_in,r,app,guard,policy["review_sha256"])
+        code,result = capture(app.load("intake",r.ROOT).main,options_in,r,app,guard,visit_pin)
         report.update(result)
         if a.brief:
             report.pop("optional_skills_argv",None)
@@ -377,7 +380,7 @@ def lifecycle(action,args,r,app,recheck):
     if action=="open" and a.apply:
         sync_args.extend(["--apply",a.apply])
     discovery = (scan,existing,groups) if action=="open" and not a.apply else None
-    code,state = capture(sync.main,sync_args,r,app,check,policy["review_sha256"] if action=="open" else None,discovery)
+    code,state = capture(sync.main,sync_args,r,app,check,visit_pin if action=="open" else None,discovery)
     if state["written"]:
         report.update(written=True,revision=state["revision"])
         if "index_verified" in state:
@@ -402,6 +405,12 @@ def lifecycle(action,args,r,app,recheck):
             return finish("revision_changed",2)
         if action=="open" and state["cards_v2"]:
             files = r.case_format["stored"](db)
+            fmt = r.case_format
+            _,conversion = fmt["relationships"](files[fmt["RELATIONS"]],r.boundary)
+            if conversion["corrected"] or conversion["agent_tasks"]:
+                report["relationships"] = dict(projected=conversion["corrected"],reversed=conversion["reversed"],
+                    live_csv_changed=False,normalized_on_export=True,
+                    agent_tasks=len(conversion["agent_tasks"]) if a.brief else conversion["agent_tasks"])
             history = list(r.boundary["register_records"]("log",files["search-log.csv"]))
             if history:
                 report["history_rows"] = len(history)
@@ -438,7 +447,7 @@ def lifecycle(action,args,r,app,recheck):
             return finish("check_index",2)
         if a.export:
             with redirect_stdout(io.StringIO()):
-                r.case_format["run"](["export",str(a.export)],r,app)
+                r.case_format["run"](["export",str(a.export)],r,app,recheck=stable)
             stable()
             report["export_created"] = True
         if pending:
@@ -491,7 +500,8 @@ def lifecycle(action,args,r,app,recheck):
         report["registered_claim_argv"] = ["lookup","--claim","CLAIM_ID","--registered"]
     if pending:
         return finish("reconcile_export",2)
-    changed = any(counts[key] for key in ("registered_missing","registered_changed","components_missing",
+    changed = any(counts[key] for key in ("registered_missing","registered_changed","snapshots_missing",
+                                         "snapshots_changed","snapshots_invalid","components_missing",
                                          "components_conflicting","malformed_component_sets"))
     need_review = links["review_shared_sources"] or links["file_review"].get("review_local_reference",0)
     if changed or need_review or counts["conflict"] or counts["invalid_digest"]:

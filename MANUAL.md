@@ -384,6 +384,10 @@ python3 -IB -X utf8 toolkit.py --workspace "$w" case export "$HOME/Case-Checked"
 
 `references_valid=true` confirms structural links. You still assess kinship. Export into a new directory. For several cases preview `sync-registers --all --into NEW --json`. Incomplete groups may stay as byte-preserved CSV copies for review.
 
+**Which person is the parent?** If the source says `Anna child_of Maria`, the new working copy will say `Maria parent-of Anna`. Kit keeps the original CSV and preserves the relationship’s status, including a rejected hypothesis. An empty role has no safe direction to reverse. Follow the claim and document listed on that row.
+
+For an exact copy of the imported relationship register, add `--original-relations` to `case export` and choose a new folder. If later changes prevent a lossless reversal, use `store history registers/relationship-register.csv` to locate the original revision. The source folder and GEDCOM stay untouched.
+
 ## Backup and restore
 
 Before significant edits and after each session run

@@ -29,6 +29,15 @@ def document_filter(r,app,index,move):
     return allowed
 
 
+def artifact_pins(r,row):
+    snapshot = r.case_format["source_snapshot"](row)
+    if snapshot is None:
+        yield row.get("local_path"),row.get("sha256","").strip().lower()
+    elif "file" in snapshot:
+        yield snapshot["file"],snapshot["sha256"]
+    yield from components(row) or ()
+
+
 def components(row):
     """Parse a trailing, fully pinned list. Never open a path from prose."""
     notes = row.get("access_notes","").strip()
@@ -72,8 +81,7 @@ def _pinned(r,app,scan,rows,tree,compare):
     allowed = document_filter(r,app,index,app.load("onboard_move",r.ROOT))
     pins = set()
     for _,row in rows:
-        pins.add((row.get("local_path"),row.get("sha256","").strip().lower()))
-        pins.update(components(row) or ())
+        pins.update(artifact_pins(r,row))
     for pin in (tree,*(compare or ())):
         if pin and not allowed(pin[0],tree=Path(pin[0]).suffix.casefold()==".ged"):
             raise ValueError("use a working copy")
@@ -192,8 +200,7 @@ def restrict(r,app,scan,group,existing,*,ranking=False,tree=None,registered_only
         records = list(r.boundary["register_records"]("artifacts",raw))
         pins = set()
         for _,row in records:
-            pins.add((row.get("local_path"),row.get("sha256","").strip().lower()))
-            pins.update(components(row) or ())
+            pins.update(artifact_pins(r,row))
         outside = {k for k,h in pins if k in scan["files"] and re.fullmatch("[0-9a-f]{64}",h)
                    and any(Path(k).is_relative_to(p) for p in foreign)}
         actual = registered(r,app,records)
@@ -353,6 +360,9 @@ def brief(report,local):
         result["append_argv"] = ["--apply",report["plan_sha256"]]
     state = report.get("migration",{})
     if state:
+        if "relationships" in state:
+            details = state["relationships"]
+            result["relationships"] = {k:details[k] for k in ("corrected","reversed")}
         result.update(link_summary=state.get("link_summary"),metadata_only=state.get("metadata_only"),
                       text_summary=state.get("text_summary"),
                       progress=state.get("progress"),migration_status=state.get("status"),
@@ -475,7 +485,8 @@ def main(args,r,app,recheck,policy_sha256=None):
                       2 if a.apply else 0)
     if a.defer_excluded_tree and not report.get("tree_review"):
         return finish("recheck_excluded_tree_scope")
-    pin = r.sha(onboard.encode([str(a.into),selection,a.group,a.tree,preview["plan_sha256"]]))
+    pin = r.sha(onboard.encode([str(a.into),selection,a.group,a.tree,preview["plan_sha256"],
+                                preview.get("plan",{}).get("relationships")]))
     if a.defer_excluded_tree:
         pin = r.sha(onboard.encode([pin,"defer_excluded_tree",report["tree_review"]["outside_scope"]]))
     if policy_sha256 is not None:

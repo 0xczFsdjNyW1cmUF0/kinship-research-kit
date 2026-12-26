@@ -46,6 +46,27 @@ class Bridge(unittest.TestCase):
         self.assertIn("mismatch",self.query("missing",False))
         self.query(ok=False,pin="0"*64)
 
+    def test_only_complete_relationship_projections(self):
+        path = self.src/"relationship-register.csv"
+        path.write_bytes(path.read_bytes().replace(b"parent-of",b"child_of")+b"R2,P2,P1,child-of,C1,A1\n")
+        self.w = self.home/"converted"
+        self.create()
+        with closing(sqlite3.connect(self.path)) as db,db:
+            db.execute("update relationships set relationship_type='child_of'")
+            db.execute("insert into relationships values('chosen','R2','P2','P1','child-of','C1','A1')")
+        self.assertEqual(json.loads(self.query())["relationship_format"],"source")
+        def convert(key):
+            with closing(sqlite3.connect(self.path)) as db,db:
+                db.execute("update relationships set relationship_type='parent-of', "
+                           "person_a_id=person_b_id,person_b_id=person_a_id where relationship_id=?",(key,))
+        convert("R1")
+        self.assertIn("mismatch",self.query(ok=False))
+        convert("R2")
+        self.assertEqual(json.loads(self.query())["relationship_format"],"current")
+        with closing(sqlite3.connect(self.path)) as db,db:
+            db.execute("update relationships set person_b_id=person_a_id")
+        self.assertIn("mismatch",self.query(ok=False))
+
     def test_busy_and_changed(self):
         side = self.home/"registers.sqlite-wal"
         side.write_bytes(b"busy")

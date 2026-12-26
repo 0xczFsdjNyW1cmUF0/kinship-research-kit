@@ -30,7 +30,7 @@ os.umask(0o077)
 CODE = Path(__file__).resolve().parent
 TOOLS = CODE / "tools"
 KIT_VERSION = "0.1.0-rc.3"
-CASE_FORMATS = ("1.79.0", "1.80.0", "1.81.0")
+CASE_FORMATS = ("1.79.0", "1.80.0", "1.81.0", "1.82.0", "1.83.0", "1.84.0")
 RESEARCH_SKILL = "ex-ussr-kinship-research"
 boundary = {} if sys.argv[1:2] in (["doctor"], ["versions"]) else runpy.run_path(str(TOOLS / "boundary.py"))
 MARK = ".toolkit-v1"
@@ -123,6 +123,11 @@ def initialize(r, files=None):
     importing = files is not None
     files = files or {}
     templates(r.ROOT, files)
+    original = files.get(r.case_format["RELATIONS"])
+    if original is not None:
+        corrected,_ = r.case_format["relationships"](original,r.boundary)
+        files = {**files,r.case_format["RELATIONS"]:corrected}
+        r.case_format["audit"](files,r.boundary)
     if importing:
         write_new(r.ROOT/"AGENTS.md", load("agent_link",r.ROOT).block(r,KIT_VERSION))
     for name, data in files.items():
@@ -134,7 +139,7 @@ def initialize(r, files=None):
         write_new(r.ROOT / name, b"")
     r.private(r.HOME)
     r.private(r.ARCH)
-    r.init()
+    r.init(original_relations=original)
 
 
 def restore(r, source, digest):
@@ -311,7 +316,8 @@ def doctor(args):
                   self_test="not-run", ocr=load("print_ocr",CODE).probe())
     skill = load("skill_changes",CODE).inspect(None,load("research",CODE),sys.modules[__name__])
     report["skill_contract"] = {key:skill[key] for key in ("version","baseline","version_relation",
-        "required_revision","required_tag","mode","full_integration","next_action","update_required","agent_action") if key in skill}
+        "required_revision","required_tag","mode","full_integration","next_action","update_required",
+        "compatibility_basis","observed_sha256","agent_action") if key in skill}
     if options.self_test and not problems:
         report["self_test"] = "passed"
         import tempfile
@@ -517,12 +523,17 @@ def main():
         if a.command=="init":
             parser.error("an archive pin requires a matching snapshot")
         r.ARCHIVE_SIGNATURE=pin
+    compatibility = None
+    def guard_skill():
+        if compatibility is not None:
+            compat.recheck_contract(compatibility,None,r,sys.modules[__name__])
     if (a.command in ("init","start","sync-registers","skill-db","search-once")
             or a.command=="case" and a.args[:1] in (["import"],["export"])
             or a.command=="onboard" and any(k in a.args for k in ("--migrate","--start","--auto","--collect","--draft"))
             or a.command=="project" and a.args[:1]==["link"] and not any(k in a.args for k in ("--remove","--restore"))):
-        compatibility = load("skill_changes",root).inspect(None,r,sys.modules[__name__])
-        if compatibility["mode"] in ("review","disabled"):
+        compat = load("skill_changes",root)
+        compatibility = compat.inspect(None,r,sys.modules[__name__])
+        if not compat.allows_local(compatibility):
             print(json.dumps(dict(schema=1,ready=False,network_authorized=False,
                         developer_alert=compatibility["developer_alert"],agent_action=compatibility.get("agent_action"),next_action=compatibility["next_action"])))
             return 2
@@ -530,17 +541,26 @@ def main():
         if pin and not os.path.lexists(root/MARK):
             parser.error("restore a pinned workspace before use")
         def check_source():
+            guard_skill()
             if a.profile and profile(checked_path(str(a.profile))) != (root,pin):
                 raise ValueError("profile changed")
             check_folder(checked_path(str(root)))
         if a.command in ("project","research"):
             check_source()
             return load("project_flow",root).main(a.command,a.args,r,sys.modules[__name__],check_source)
-        return load({"onboard":"onboard","start":"intake","sync-registers":"register_sync"}[a.command], root).main(a.args, r, sys.modules[__name__], check_source)
+        module = load({"onboard":"onboard","start":"intake","sync-registers":"register_sync"}[a.command], root)
+        if a.command=="onboard":
+            return module.main(a.args,r,sys.modules[__name__],check_source)
+        return module.main(a.args,r,sys.modules[__name__],check_source,
+                           policy_sha256=r.sha(json.dumps(compatibility,sort_keys=True).encode()))
     if a.command == "case":
         if pin and a.args[:1] == ["import"]:
             parser.error("restore a pinned workspace before use")
-        return r.case_format["run"](a.args, r, sys.modules[__name__])
+        def check_exchange():
+            if a.profile and profile(checked_path(str(a.profile)))!=(root,pin):
+                raise ValueError("profile changed")
+            guard_skill()
+        return r.case_format["run"](a.args, r, sys.modules[__name__],recheck=check_exchange)
     if a.command in ("init", "restore"):
         if shutil.disk_usage(root.parent).free <= 3 * 1024**3:
             raise ValueError("insufficient free disk")
@@ -548,6 +568,7 @@ def main():
         if cards_v2:
             a.args.pop()
         if a.command == "init" and not a.args:
+            guard_skill()
             initialize(r)
         elif a.command == "restore" and len(a.args) == 2:
             restore(r, checked_path(a.args[0]), a.args[1])
@@ -616,6 +637,7 @@ def main():
         load("local_index",root).check_disk()
         return load("library",root).run(folder,a.args[0],cfg)
     def recheck():
+        guard_skill()
         if a.profile and profile(checked_path(str(a.profile))) != (root,pin):
             raise ValueError("profile changed")
         checked_path(str(root))

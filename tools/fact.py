@@ -89,6 +89,9 @@ def reviewed_artifacts(found,snapshot,artifacts,sections,gaps):
         if row["sha256"] in direct_hashes:
             by_digest.setdefault(row["sha256"],set()).add(row["artifact_id"])
     linked = {next(iter(ids)) for ids in by_digest.values() if len(ids)==1}
+    if snapshot and linked.intersection(snapshot.leads):
+        gaps.add("search_lead_only")
+        linked.difference_update(snapshot.leads)
     if any(len(ids)>1 for ids in by_digest.values()):
         gaps.add("ambiguous_artifact_digest")
     for receipt in found.get("captures",[]):
@@ -96,6 +99,9 @@ def reviewed_artifacts(found,snapshot,artifacts,sections,gaps):
         row = snapshot.rows["artifacts"].get(aid) if snapshot else None
         if not row:
             gaps.add("unregistered_receipt")
+            continue
+        if aid in snapshot.leads:
+            gaps.add("search_lead_only")
             continue
         expected = row["fields"].get("sha256","").strip().lower()
         if not expected:
@@ -168,7 +174,7 @@ def person_context(db,r,pid,reg,snapshot,artifacts,sections,gaps):
     for search in sections["searches"]:
         line = page_overlap(review,search.get("locator",""),search.get("reviewed",""),fields)
         (overlapping if line else rest).append(search)
-        if line and search["result"] in ("not_found","negative"):
+        if line and review["search_status"](search["result"]) in ("not_found","negative"):
             sections["conflicts"].append(dict(kind="possible_negative_overlap",search=search["id"],
                 page_line=line,scope="locator_only"))
     sections["searches"] = overlapping + rest

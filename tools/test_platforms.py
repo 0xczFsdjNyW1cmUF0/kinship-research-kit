@@ -328,6 +328,7 @@ class Versions(unittest.TestCase):
         self.assertFalse(info["network_authorized"])
         self.assertRegex(info["payload_sha256"],"^[a-f0-9]{64}$")
         self.assertIn("1.80.0",info["tested_case_formats"])
+        self.assertIn("1.84.0",info["tested_case_formats"])
         isolated = subprocess.run([sys.executable,"-IBS","-X","utf8",CODE/"toolkit.py",
                                    "versions","--offline"],capture_output=True,check=True)
         self.assertEqual(json.loads(isolated.stdout),info)
@@ -349,7 +350,9 @@ class Versions(unittest.TestCase):
             pin = result["skill_set_sha256"]
             self.assertEqual(self.versions(root,"--expected",pin)["trust"],"matched")
             doc = root/name/"SKILL.md"
-            doc.write_text(doc.read_text().replace("1.80.0","1.82.0"))
+            doc.write_text(doc.read_text().replace("1.80.0","1.84.0"))
+            self.assertEqual(self.versions(root)["case_compatibility"]["status"],"tested")
+            doc.write_text(doc.read_text().replace("1.84.0","1.85.0"))
             untested = self.versions(root)["case_compatibility"]
             self.assertEqual(untested["status"],"unverified")
             self.assertTrue(untested["inspect_required"])

@@ -39,6 +39,7 @@ def compare(db,case,files,r):
     require(all(objects.get(t)=="table" for t in TABLES.values()))
     require(db.execute("pragma skill.integrity_check(1)").fetchall()==[("ok",)])
     counts = {}
+    relation_format = "current"
     for filename,kind in r.case_format["TABLES"].items():
         table = TABLES[kind]
         columns = list(db.execute(f"pragma skill.table_xinfo({table})"))
@@ -58,17 +59,33 @@ def compare(db,case,files,r):
                     key = (key,row["seq"])
                 expected[key] = dict(row,case_id=case)
         counts[table] = len(expected)
+        variants = {"current":expected}
+        if kind=="relations" and filename in files:
+            # One complete source or normalized register is admissible. Never
+            # mix cells or directions from different projections of the case.
+            original = r.case_format["original_relations"](db,raw,r.boundary)
+            alternative = original if original!=raw else r.case_format["relationships"](raw,r.boundary)[0]
+            if alternative!=raw:
+                other = {}
+                for _,item in r.boundary["register_records"](kind,alternative):
+                    item[primary] = key = item[primary].strip()
+                    other[key] = dict(item,case_id=case)
+                variants["source" if original!=raw else "normalized"] = other
         # Compare *all* cells, including extra columns from newer skill versions.
         # Columns only present in another case must be NULL here.
         for values in db.execute(f"select * from skill.{table} not indexed where case_id collate binary=?",(case,)):
             row = dict(zip(names,values))
             key = (row[primary],row["seq"]) if kind=="history" else row[primary]
-            record = expected.pop(key,None)
-            require(record is not None and all(record.get(k)==v for k,v in row.items()),
-                    "skill register mismatch, reconcile CSV and rebuild snapshot")
-        require(not expected,"skill register mismatch, reconcile CSV and rebuild snapshot")
+            for label,records in list(variants.items()):
+                record = records.pop(key,None)
+                if record is None or any(record.get(k)!=v for k,v in row.items()):
+                    del variants[label]
+            require(variants,"skill register mismatch, reconcile CSV and rebuild snapshot")
+        require(all(not rest for rest in variants.values()),"skill register mismatch, reconcile CSV and rebuild snapshot")
+        if kind=="relations":
+            relation_format = next(iter(variants))
     require(any(counts.values()),"empty case has no verifiable case ID")
-    return counts
+    return counts,relation_format
 
 
 def query(db,path,a,r,app):
@@ -81,9 +98,9 @@ def query(db,path,a,r,app):
     if r.extended_format(db):
         files["search-log.csv"] = app.load("search_once",r.ROOT).project(db,r,files)[0]
     db.execute("attach database ? as skill",(path.as_uri()+"?mode=ro&immutable=1",))
-    rows = compare(db,a.case,files,r)
+    rows,relation_format = compare(db,a.case,files,r)
     rev = r.revision(db)
-    report = dict(schema=1,case=a.case,revision=rev,rows=rows,sha256=a.sha256,
+    report = dict(schema=1,case=a.case,revision=rev,rows=rows,sha256=a.sha256,relationship_format=relation_format,
                   scope="selected case register rows only",read_only=True,kinship_verified=False)
     if a.claim:
         result = db.execute("""select s.claim_text,v.id,v.digest from skill.claims s

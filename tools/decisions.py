@@ -56,6 +56,8 @@ def origin_groups(snapshot,key,api):
     support = api.ids(fields,"artifact_ids")
     groups = []
     for aid in support:
+        if aid in snapshot.leads:
+            continue
         row = snapshot.rows["artifacts"][aid]["fields"]
         path = row.get("source_url_or_path","")
         group = row.get("independence_group","").strip()

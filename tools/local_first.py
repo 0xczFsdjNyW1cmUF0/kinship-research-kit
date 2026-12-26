@@ -57,7 +57,7 @@ def select_claim(snapshot,evidence,lookup):
     for key,record in snapshot.rows["claims"].items():
         for field in ("artifact_ids","contradicting_artifact_ids"):
             for aid in evidence.ids(record["fields"],field):
-                if lookup(aid)["hash_state"]=="match":
+                if aid not in snapshot.leads and lookup(aid)["hash_state"]=="match":
                     fields = snapshot.rows["artifacts"][aid]["fields"]
                     if fields.get("archival_reference","").strip():
                         return key
@@ -80,16 +80,21 @@ def claim_index(r,app,db,hashes,*,snapshot=None,pinned=None):
     links = app.load("relink",r.ROOT)
     paths = links.aliases(hashes)
     groups = app.load("link_repair",r.ROOT).shared(
-        (entry["line"],entry["fields"]) for entry in snapshot.rows["artifacts"].values())
+        (entry["line"],r.case_format["artifact_source"](entry["fields"])) for entry in snapshot.rows["artifacts"].values())
     shared = {aid for group in groups if group["review_source"] for aid in group["artifact_ids"]}
     def lookup(aid):
         row = snapshot.rows["artifacts"][aid]["fields"]
+        saved = r.case_format["source_snapshot"](row,pinned if pinned is not None else hashes)
+        if saved:
+            row = r.case_format["artifact_source"](row)
         info = documents(row,hashes,by_digest)
         info["identical_file_count"] = info["match_count"]
         state,files = links.resolve(row,paths,hashes)
         if state in {"digest_review","partial","ambiguous"} and info["hash_state"]!="invalid":
             info.update(hash_state="conflict",example_match=None,match_count=0,conflicts=sorted(set(info["conflicts"]+files)))
         info.update(reference_state=state,local_files=files)
+        if saved:
+            info.update(reference_state="source_snapshot",source_snapshot=saved)
         if aid in shared:
             info["shared_source_review"] = True
         if pinned is not None:
@@ -162,6 +167,8 @@ def report(a,r,app,db,hashes,*,index=None):
             row = snapshot.rows["artifacts"][aid]
             fields = row["fields"]
             info = lookup(aid)
+            if "source_snapshot" in info:
+                gaps.add("source_snapshot_"+info["source_snapshot"]["state"])
             if info.get("shared_source_review"):
                 gaps.add("shared_source_review")
             if "registered" in info:

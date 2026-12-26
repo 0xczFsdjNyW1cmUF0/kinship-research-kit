@@ -358,7 +358,7 @@ def inspect(r, app, target, recheck, include, recover_from=None):
     fmt = r.case_format
     compat = app.load("skill_changes", r.ROOT)
     skill = compat.inspect(None, r, app)
-    require(skill["mode"] in ("compatible", "standalone"), "check skill compatibility")
+    require(compat.allows_local(skill), "check skill compatibility")
     instructions = app.load("agent_link", r.ROOT).inspect_instructions(r, app)
     require(not instructions["conflict"], "review local instructions")
     source = app.load("onboard", r.ROOT).source_id(r)
@@ -404,6 +404,10 @@ def inspect(r, app, target, recheck, include, recover_from=None):
         entries.append(dict(directory=directory, destination=folder, active=current, mode=mode,
                             missing=missing, invalid=invalid, rows=counts, references_valid=valid,
                             files={name:r.sha(raw) for name,raw in files.items()}))
+        if valid:
+            _,summary = fmt["relationships"](files[fmt["RELATIONS"]],r.boundary)
+            if summary["corrected"] or summary["agent_tasks"]:
+                entries[-1]["relationships"] = summary
         del files
     boundaries = entries + [dict(directory=key,mode="excluded") for key in scan["held_groups"]]
     for group in entries:
@@ -495,7 +499,11 @@ def workspace_seal(target, app, group):
             target.verify_snapshot(db, True)
         stored = target.case_format["stored"](db)
         require(target.extended_format(db) and target.case_format["audit"](stored, target.boundary)==group["rows"])
-        require({k:target.sha(v) for k,v in stored.items()} == group["files"])
+        originals = dict(stored)
+        fmt = target.case_format
+        name = fmt["RELATIONS"]
+        originals[name] = fmt["original_relations"](db,stored[name],target.boundary)
+        require({k:target.sha(v) for k,v in originals.items()} == group["files"])
         require(all(target.read("registers/"+k, exact=True, limit=len(v))==v for k,v in stored.items()))
         revision = target.revision(db)
     return dict(revision=revision, markers=markers, database=identity(target.DB), archive=identity(target.ZIP))

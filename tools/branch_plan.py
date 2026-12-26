@@ -18,12 +18,13 @@ def members(r,reg,root,depth):
     parents = defaultdict(set)
     omitted = 0
     for _,_,_,row in reg.get("relations",[]):
+        row = r.case_format["relationship"](row)
         a,b = (row[k].strip() for k in ("person_a_id","person_b_id"))
-        kind = row["relationship_type"].strip()
-        if kind in {"parent-of","parent_of"}:
+        inactive = row.get("status","").strip().casefold() in {
+            "refuted","rejected","contradicted","withdrawn","disproved","superseded","retracted",
+            "опровергнута","опровергнуто","опровергнут","отклонена","отозвана"}
+        if row["relationship_type"]=="parent-of" and a!=b and not inactive:
             parents[b].add(a)
-        elif kind in {"child-of","child_of"}:
-            parents[a].add(b)
         else:
             omitted += 1
     levels = {root:0}

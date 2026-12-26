@@ -572,7 +572,7 @@ def verify_documents(db,retired,live=True,*,pending_artifacts=None):
     return files
 
 
-def init():
+def init(*, original_relations=None):
     """Create the immutable baseline of a fresh workspace."""
     if DB.exists() or ZIP.exists(): raise ValueError('already initialized')
     stage=HOME/'initial.tmp'
@@ -586,8 +586,15 @@ def init():
         with zipfile.ZipFile(temp,'x',zipfile.ZIP_DEFLATED) as z:
             for k in sorted(paths()):
                 data=read(k)
-                z.writestr(k,data)
-                db.execute('insert into baseline values(?,?)',(k,add(db,k,data)))
+                source = data
+                if k==case_format["RELATION_PATH"] and original_relations is not None:
+                    source = original_relations
+                    if case_format["relationships"](source,boundary)[0]!=data:
+                        raise ValueError("unexpected relationship conversion")
+                z.writestr(k,source)
+                db.execute('insert into baseline values(?,?)',(k,add(db,k,source)))
+                if source!=data:
+                    add(db,k,data,author="relationship-conversion")
         db.commit()
         db.execute("insert into lines(lines) values('integrity-check')")
         db.commit()

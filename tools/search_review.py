@@ -10,6 +10,16 @@ PLAN = {"people","query","resource","period","locator","variants","range"}
 INACTIVE = ("cancelled","withdrawn","superseded","retracted")
 
 
+def search_status(value):
+    """Classify a result for display only. Keep the receipt and CSV verbatim."""
+    status = value.strip().casefold()
+    if status in {"not-found","no_results"}:
+        return "not_found"
+    if status in {"found","partial","blocked","unread","negative","not_found"}:
+        return status
+    return "other"
+
+
 def norm(s):
     return " ".join(unicodedata.normalize("NFKC",s).casefold().replace("ё","е").split())
 

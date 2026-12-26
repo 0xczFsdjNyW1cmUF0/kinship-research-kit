@@ -7,11 +7,60 @@ from itertools import zip_longest
 import json
 import os
 from pathlib import Path
+import re
 import stat
+
+
+# Only these existing, inert references may change in a newer release without
+# a new review. Kit neither executes them nor interprets them as instructions.
+REFERENCE_DATA = frozenset("references/"+name for name in (
+    "changelog.md", "seed-sources.md", "regional-source-routes.md",
+    "vgd-places.tsv", "vgd-territories.tsv", "vgd-regional-guides.md",
+    "armenia-south-caucasus.md", "bessarabia-moldova.md", "black-sea-germans.md",
+    "chechnya-deportation.md", "germany-forced-labour.md", "habsburg-galicia-bukovina.md",
+    "kuban-black-sea-cossacks.md", "lithuania-belarus.md", "mennonites-russian-germans.md",
+    "nobility-and-18c-press.md", "orenburg-chelyabinsk-verkhneuralsk.md",
+    "regional-routes-mari-pavlodar-uzbekistan.md", "saint-petersburg-leningrad.md",
+    "uaroots.md", "ww1-search.md", "yizkor-books.md"))
 
 
 def contract():
     return json.loads(Path(__file__).with_name("skill_contract.json").read_bytes())
+
+
+def select_contract(known, version):
+    """Resolve one whole reviewed release, including files it did not yet have."""
+    alternate = known["alternatives"].get(version)
+    if not alternate:
+        return known
+    files = known["files"].copy()
+    for key in alternate["absent"]:
+        del files[key]
+    files.update(alternate["overrides"])
+    return dict(known,version=version,revision=alternate["revision"],files=files)
+
+
+def allows_local(report):
+    return report["mode"] in ("compatible","data_compatible","standalone")
+
+
+def recheck_contract(previous,root,r,app):
+    if inspect(root,r,app)!=previous:
+        raise ValueError("skill changed during operation")
+
+
+def version_only(raw, declared, known):
+    """Changing exactly one version scalar must reproduce the pinned descriptor."""
+    if not declared or declared.split(".")[0]!=known["version"].split(".")[0]:
+        return False
+    if any(len(part)>1 and part.startswith("0") for part in declared.split(".")):
+        return False
+    if tuple(map(int,declared.split(".")))<=tuple(map(int,known["version"].split("."))):
+        return False
+    pattern = rb'(?m)^  version: "'+re.escape(declared.encode())+rb'"$'
+    replacement = b'  version: "'+known["version"].encode()+b'"'
+    normalized,count = re.subn(pattern,replacement,raw,count=1)
+    return count==1 and hashlib.sha256(normalized).hexdigest()==known["files"]["SKILL.md"]
 
 
 def read(path):
@@ -36,6 +85,13 @@ def read(path):
                 or signature(before)!=signature(path.lstat()) or path.resolve(strict=True)!=path):
             raise ValueError("changed skill input")
     return raw
+
+
+def read_optional(path):
+    try:
+        return read(path)
+    except FileNotFoundError:
+        return None
 
 
 def area(name):
@@ -84,28 +140,28 @@ def inspect(root,r,app):
             if not root.is_absolute() or root!=root.resolve(strict=True) or not root.is_dir() or overlaps(root,r.ROOT):
                 raise ValueError("invalid installation")
             mode = "compatible"
-            # Select one complete manifest before comparing any other files.
-            # Never accept a mix of individually known hashes across releases.
-            files = known["files"]
-            for name in sorted(files,key=lambda name:name!="SKILL.md"):
-                try:
-                    raw = read(root/name)
-                except FileNotFoundError:
+            descriptor = read_optional(root/"SKILL.md")
+            if descriptor is not None:
+                declared = app.load("preflight",r.ROOT).declared_version(descriptor)
+                known = select_contract(known,declared)
+            compatible_data = version_only(descriptor,declared,known)
+            observed = {}
+            for name,expected in known["files"].items():
+                raw = descriptor if name=="SKILL.md" else read_optional(root/name)
+                if raw is None:
                     missing.append(name)
                     affected.add(area(name))
                     if name in known["columns"] or name=="SKILL.md":
                         mode = "disabled"
                     continue
-                if name=="SKILL.md":
-                    declared = app.load("preflight",r.ROOT).declared_version(raw)
-                    alternate = known["alternatives"].get(declared)
-                    if alternate:
-                        known.update(version=declared,revision=alternate["revision"])
-                        files.update(alternate["overrides"])
-                if hashlib.sha256(raw).hexdigest()==files[name]:
+                observed[name] = hashlib.sha256(raw).hexdigest()
+                if observed[name]==expected:
                     continue
                 changed.append(name)
                 affected.add(area(name))
+                if name!="SKILL.md" and compatible_data:
+                    compatible_data = (name in REFERENCE_DATA and b"\0" not in raw
+                                       and bool(raw.decode("utf-8-sig").strip()))
                 if name in known["columns"]:
                     header = next(csv.reader(io.StringIO(raw.decode("utf-8-sig")),strict=True),[])
                     kind = r.case_format["TABLES"][Path(name).name]
@@ -139,7 +195,7 @@ def inspect(root,r,app):
                 declared = None
                 mode = "disabled"
             if mode=="compatible" and (changed or missing or added or declared!=known["version"]):
-                mode = "review"
+                mode = "data_compatible" if compatible_data and not missing and not added else "review"
         except (ValueError,OSError,RuntimeError,csv.Error,OverflowError):
             mode = "disabled"
             affected.add("installation")
@@ -147,7 +203,7 @@ def inspect(root,r,app):
                   mode=mode,full_integration=mode=="compatible",affected=sorted(affected),columns=columns,
                   changed=changed,missing=missing,added_files=added,network_authorized=False,
                   remote_freshness="unknown",trust_granted=False,
-                  next_action={"standalone":"use_local_tools","compatible":"check_case",
+                  next_action={"standalone":"use_local_tools","compatible":"check_case","data_compatible":"check_case",
                                "review":"review_changed_skill_before_exchange",
                                "disabled":"stop_integration_notify_owner"}[mode])
     target = known["version"]
@@ -158,6 +214,14 @@ def inspect(root,r,app):
         relation = "exact" if declared==target else "older" if installed<required else "newer" if installed>required else "different"
     report.update(version_relation=relation,required_revision=known["revision"],
                   required_tag="v"+target,update_required=relation=="older")
+    if mode=="data_compatible":
+        # Include the observed content in every session/review comparison. A
+        # second edit to the same filenames must invalidate an earlier visit.
+        report.update(integration_paused=False, compatibility_basis="version_and_reference_data_only",
+                      observed_sha256=hashlib.sha256(json.dumps(observed,sort_keys=True).encode()).hexdigest(),
+                      agent_action=dict(action="continue_local_data_review_skill_separately",
+                                        automatic_downgrade=False, network_authorized=False))
+        return report
     if relation in {"older","newer","absent"}:
         report["agent_action"] = dict(
             action={"older":"update_to_pinned_skill","newer":"review_newer_skill_contract",
@@ -251,6 +315,11 @@ def roundtrip(args, protected, r, app):
         kind = r.case_format["TABLES"].get(name)
         if not kind:
             return result
+        if kind=="relations":
+            canonical,summary = r.case_format["relationships"](raw,r.boundary)
+            if canonical==updated[name]:
+                result["relationships"] = summary
+                continue
         headers = r.case_format["headers"]
         previous = headers(raw)
         original_fields = set(previous)
@@ -288,6 +357,8 @@ def main(args,r,app,recheck):
     p.add_argument("--brief",action="store_true")
     a = p.parse_args(args)
     report = inspect(a.skill_root,r,app)
+    initial = report.copy()
+    staged = None
     protected = [r.ROOT,installation(a.skill_root,app).resolve(),installation(None,app).resolve(),
                  Path.home()/".codex"/"skills"/app.RESEARCH_SKILL]
     if a.candidate is not None:
@@ -315,6 +386,9 @@ def main(args,r,app,recheck):
                 raise ValueError("use distinct outputs outside installations")
             destinations[output] = dest
     recheck()
+    recheck_contract(initial,a.skill_root,r,app)
+    if staged is not None:
+        recheck_contract(staged,a.candidate,r,app)
     if a.issue_out:
         if report["version_relation"]!="newer" or report["mode"] not in ("review","disabled"):
             raise ValueError("no newer skill compatibility issue")
@@ -328,6 +402,6 @@ def main(args,r,app,recheck):
         for key in ("changed","missing","columns"):
             report[key] = len(report[key])
     print(json.dumps(report,sort_keys=True))
-    return 0 if (report["full_integration"]
+    return 0 if (report["mode"] in ("compatible","data_compatible")
                  and (a.candidate is None or report["candidate"]["contract_matches"])
                  and (not a.roundtrip or report["roundtrip"]["verified"])) else 2
