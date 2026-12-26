@@ -542,7 +542,11 @@ def place_references(r,app,files,standard,incoming,plan):
     scan = intake._scan(r)
     layout = "registers" if incoming is None or any(k.startswith("registers/") and
              k.removeprefix("registers/") in TABLES for k in scan["files"]) else "."
-    allowed = app.load("place_discovery",r.ROOT).safe_scope(r,app,scan,layout)
+    discovery = app.load("place_discovery",r.ROOT)
+    copies = {}
+    if incoming is not None or plan.get("registered"):
+        copies = discovery.registered_recoveries(r,app,scan,files["artifact-register.csv"])
+    allowed = discovery.safe_scope(r,app,scan,layout,reviewed_copies=copies)
     local = intake.document_filter(r,app,app.load("local_index",r.ROOT),app.load("onboard_move",r.ROOT))
     for path,raw in sorted(files.items()):
         if not cards.CARD.fullmatch(path) or cards.OPEN.encode() not in raw:
@@ -560,7 +564,8 @@ def place_references(r,app,files,standard,incoming,plan):
                 if standard[key]!=src["sha256"]:
                     plan["gaps"].append(dict(reason="changed_place_source"))
                 continue
-            if not (allowed(key) and local(key) and key in scan["files"]):
+            if not (allowed(key) and local(key) and key in scan["files"]
+                    and (key not in copies or copies[key]==src["sha256"])):
                 plan["gaps"].append(dict(reason="place_source_outside_inventory"))
                 continue
             yield "place",dict(local_path=key,sha256=src["sha256"])

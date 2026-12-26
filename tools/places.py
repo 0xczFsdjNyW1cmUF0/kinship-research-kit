@@ -88,8 +88,10 @@ def check_line(r,src,raw):
 
 
 def sources(r,app,db,scan,retired,documents,cards):
-    scope = app.load("place_discovery",r.ROOT).safe_scope(r,app,scan)
-    physical = app.load("intake",r.ROOT).scope(r,app,scan=scan)["documents"] if documents else set()
+    discovery = app.load("place_discovery",r.ROOT)
+    pins = discovery.recovery_pins(r,app,db,scan,retired) if documents else {}
+    scope = discovery.safe_scope(r,app,scan,reviewed_copies=pins)
+    physical = app.load("intake",r.ROOT).scope(r,app,scan=scan,reviewed_copies=pins)["documents"] if documents else set()
     live = {}
     def resolve(src):
         key = src.get("path")
@@ -97,7 +99,9 @@ def sources(r,app,db,scan,retired,documents,cards):
             return "citation_only"
         if not scope(key) and key not in r.REGISTERS:
             return "outside_scope"
-        head = r.head(db,key)
+        if key in pins and pins[key]!=src["sha256"]:
+            return "stale"
+        head = None if key in pins else r.head(db,key)
         if head:
             # The full store and the live/retired boundary were verified on entry.
             if head[1]!=src["sha256"]:

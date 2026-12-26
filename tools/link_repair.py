@@ -159,11 +159,19 @@ def validate_request(r, request, records):
     return changes
 
 
-def plan(r, app, original, request, predecessor, policy):
+def plan(r, app, original, request, predecessor, policy, *, rollback=False):
     records = list(r.boundary["register_records"]("artifacts", original))
     changes = validate_request(r, request, records)
     updated = rewrite(r, original, changes)
     modified = list(r.boundary["register_records"]("artifacts", updated))
+    # A formerly implicit local path may be named by sha256_of. Moving its
+    # digest would invalidate the snapshot contract. Keep older journals
+    # reproducible for undo only, never for a new write or a forward resume.
+    if not rollback:
+        for _, row in modified:
+            if row["artifact_id"].strip() in changes:
+                require(not r.case_format["source_snapshot"](row),
+                        "snapshot metadata does not describe the proposed local copy")
     groups = shared(records) + shared(modified)
     suspect = {aid for group in groups if group["review_source"] for aid in group["artifact_ids"]}
     preview = []
@@ -408,7 +416,8 @@ def run(a, r, app, recheck, db, *, prepared=None):
         request = record["request"]
         if not rollback:
             require(record["policy"] == initial, "policy changed, review before recovery")
-        check, body = plan(r, app, original, request, record["prior_version"], record["policy"])
+        check, body = plan(r, app, original, request, record["prior_version"], record["policy"],
+                           rollback=rollback)
         require(record == check and updated == body, "repair journal is not reproducible")
     status = state(r, db, record, r.sha(disk))
     cancel = r.ARCH / ("repair-" + pin) / "cancelled"

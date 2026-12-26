@@ -48,14 +48,21 @@ class Reconcile(unittest.TestCase):
             self.assertNotIn(word,raw)
         return json.loads(raw)
 
-    def previous_media(self,body=b"\x89PNG\r\n\x1a\noriginal",*,legibility="good",duplicate=False,ref="Книга 1"):
+    def previous_media(self,body=b"\x89PNG\r\n\x1a\noriginal",*,legibility="good",duplicate=False,ref="Книга 1",
+                       scoped=False):
         digest = hashlib.sha256(body).hexdigest()
         names = ("artifact_id,source_title,archival_reference,record_date,person_ids,status,"
                  "local_path,sha256,source_url_or_path,legibility")
         with (self.src/"artifact-register.csv").open("w",newline="",encoding="utf-8-sig") as f:
             writer = csv.writer(f)
-            writer.writerow(names.split(","))
-            writer.writerow(["A1","Город",ref,"1912","P1","lead-only","",digest,"lost.png",legibility])
+            if scoped:
+                token = "1"*64
+                writer.writerow(names.replace("local_path,","").split(",")+["access_notes"])
+                writer.writerow(["A1","Город",ref,"1912","P1","lead-only",digest,"lost.png",legibility,
+                                 f"source_key={token}; snapshot=sources/manual/{token}.json; sha256_of=lost.png"])
+            else:
+                writer.writerow(names.split(","))
+                writer.writerow(["A1","Город",ref,"1912","P1","lead-only","",digest,"lost.png",legibility])
             if duplicate:
                 writer.writerow(["A2","Новая","Книга 2","1912","P1","ok","",digest,"second.png","good"])
         self.create()
@@ -97,12 +104,43 @@ class Reconcile(unittest.TestCase):
         self.assertFalse(prior.pop("local_path"))
         self.assertEqual(row,prior)
         self.assertEqual(self.run_match()["pins_without_path"],0)
+        fresh = json.loads(self.cli("project","open","--json"))
+        self.assertEqual(fresh["links"]["snapshots_invalid"],0)
+        package = self.home/"exchange"
+        export = ("case","export",package,"--with-materials","--registered","--json")
+        review = json.loads(self.cli(*export))
+        self.assertEqual([x["sha256"] for x in review["materials"]],[args[2]])
+        self.assertTrue(json.loads(self.cli(*export,"--approve",review["sha256"]))["published"])
+        self.assertEqual((package/dest.relative_to(self.w)).read_bytes(),image.read_bytes())
         self.run_match(*args,"--apply",plan["plan_sha256"],ok=False)
         back = ["project","repair","--json","--rollback",done["operation_sha256"]]
         pin = json.loads(self.cli(*back))["plan_sha256"]
         self.cli(*back,"--apply",pin)
         self.assertEqual(register.read_bytes(),before)
         self.assertEqual(dest.read_bytes(),image.read_bytes())
+        self.assertEqual(json.loads(self.cli("project","open","--json"))["links"]["snapshots_invalid"],0)
+
+    def test_scoped_local_digest_cannot_be_moved_to_another_path(self):
+        _,image,args = self.previous_media(scoped=True)
+        register = self.w/"registers/artifact-register.csv"
+        before = register.read_bytes()
+        self.assertNotIn(b"local_path",before)
+        self.run_match(*args,ok=False)
+        self.run_match(*args,"--line","2",ok=False)
+        dest = self.w/"renamed.png"
+        dest.write_bytes(image.read_bytes())
+        def direct(path,ok):
+            change = dict(artifact_id="A1",file=path,sha256=args[-1],basis="same_digest")
+            request = dict(schema=1,author="tester",revision=int(self.cli("store","status").split()[1]),changes=[change])
+            file = self.home/"pin.json"
+            file.write_bytes(json.dumps(request).encode())
+            self.cli("project","repair","--request",file,hashlib.sha256(file.read_bytes()).hexdigest(),"--json",ok=ok)
+        direct(dest.name,False)
+        dest.rename(self.w/"lost.png")
+        direct("lost.png",True)
+        self.assertEqual(register.read_bytes(),before)
+        self.assertFalse(list(self.w.glob("recovered-*")))
+        self.assertFalse(list((self.w/".research-archive").glob("repair-*")))
 
     def test_pinned_copy_rejects_drift_foreign_and_unreviewed_bytes(self):
         old,image,args = self.previous_media()

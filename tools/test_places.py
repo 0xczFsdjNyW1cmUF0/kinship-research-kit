@@ -650,6 +650,70 @@ class Places(unittest.TestCase):
             (self.w/folder/"Person-register.csv").write_bytes(b"")
             self.places(*args,"--tree",path,sha256(raw).hexdigest(),ok=False)
 
+    def test_family_and_person_event_coverage_and_unsupported_places(self):
+        self.start()
+        raw = ("0 HEAD\n0 @I1@ INDI\n1 NAME One\n1 FAMS @F1@\n1 GRAD\n2 DATE 1900\n2 PLAC Училище\n"
+               "1 _UNMAPPED\n2 PLAC Прочее\n0 @F1@ FAM\n1 HUSB @I1@\n1 ENGA\n2 PLAC Венцы\n"
+               "2 DATE 1900\n1 MARB\n2 DATE 1901\n2 PLAC Сосны\n1 DIVF\n2 PLAC Залив\n0 TRLR\n").encode()
+        (self.w/"tree.ged").write_bytes(raw)
+        params = ["--discover","--tree","tree.ged",sha256(raw).hexdigest()]
+        def events(data):
+            return {loc["event"]:item["excerpt"] for item in data["hits"]
+                    for loc in item["locations"] if loc["format"]=="gedcom"}
+        hits = self.places(*params)
+        self.assertEqual(events(hits),dict(GRAD="Училище",ENGA="Венцы",MARB="Сосны",DIVF="Залив"))
+        self.assertEqual(hits["gaps"]["unmapped_tree_places"],1)
+        self.assertNotIn("Прочее",str(hits))
+        self.assertEqual(events(self.places(*params,"--year","1900")),dict(GRAD="Училище",ENGA="Венцы"))
+
+    def test_only_current_verified_recoveries_are_available_for_places(self):
+        body = "Село Тайное, Зелёная волость, 1900.\n".encode()
+        digest = sha256(body).hexdigest()
+        target = "recovered-"+"2"*64+"/"+digest+".txt"
+        (self.src/"artifact-register.csv").write_text(
+            "artifact_id,source_title,archival_reference,record_date,person_ids,status,local_path,sha256\n"
+            f"A1,Doc,X,1900,P1;P2,lead-only,{target},{digest}\n",encoding="utf-8")
+        self.start()
+        dest = self.w/target
+        dest.parent.mkdir()
+        dest.write_bytes(body)
+        dest.with_name("discarded.txt").write_text("Село Чужое, Зелёная волость, 1900.\n",encoding="utf-8")
+        self.assertNotIn("Тайное",str(self.places("--discover")))
+        result = self.places("--discover","--documents")
+        self.assertIn("Тайное",str(result["hits"]))
+        self.assertNotIn("Чужое",str(result))
+        recovered, = [v for v in result["hits"] if "Тайное" in v["excerpt"]]
+        self.assertEqual(recovered["locations"][0]["sha256"],digest)
+        self.assertEqual(recovered["locations"][0]["path"],target)
+        card = self.card()
+        card["sources"]["S1"].update(path=target,sha256=digest,line=1)
+        args = ["--documents",*self.record(card)]
+        review = self.places(*args)
+        self.places(*args,"--apply",review["plan_sha256"])
+        package = self.home/"exchange"
+        export = ["case","export",package,"--with-materials","--place-sources","--json"]
+        limited = json.loads(self.cli(*export))
+        self.assertFalse(limited["materials"])
+        self.assertTrue(limited["gaps"])
+        export.append("--registered")
+        complete = json.loads(self.cli(*export))
+        self.assertEqual(complete["gaps"],[])
+        self.assertEqual(complete["materials"],[dict(path=target,sha256=digest,bytes=len(body))])
+        self.cli(*export,"--approve",complete["sha256"])
+        fresh = self.home/"restored"
+        plan = json.loads(self.cli("case","inspect",package,"--with-materials","--place-sources","--json",root=fresh))
+        self.assertEqual(plan["gaps"],[])
+        self.cli(*plan["first_run_argv"],root=fresh)
+        def state(root):
+            return self.places("--id","L1","--documents",root=root)["places"][0]["sources"]["S1"]["state"]
+        self.assertEqual(state(fresh),"verified")
+        dest.write_text("Село Подмена, Зелёная волость, 1900.\n",encoding="utf-8")
+        self.assertEqual(state(self.w),"stale")
+        changed = self.places("--discover","--documents")
+        self.assertNotIn("Подмена",str(changed))
+        self.assertNotIn("Тайное",str(changed))
+        self.assertEqual(changed["gaps"]["recovered_mismatch"],1)
+
     def historical_tree(self,*,nested=False):
         self.start()
         folder = self.w/"archive"/"previous"

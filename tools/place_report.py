@@ -21,7 +21,7 @@ FIELDS = {
              "pdf_pages_unread","pdf_unknown_length"},
     "gaps":{"long_lines","unsafe_lines","unread_print","human_reading","encoding","unsafe","limit",
             "unsupported","no_safe_fields","unread_text","partial_text","unverified_locator",
-            "redacted_names","not_private","oversize"},
+            "redacted_names","not_private","oversize","unmapped_tree_places","recovered_mismatch"},
 }
 
 

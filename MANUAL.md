@@ -382,6 +382,8 @@ python3 -IB -X utf8 toolkit.py --workspace "$w" project reconcile --pinned-copy 
 
 For `same_digest`, Kit checks both register sets, the source and the actual bytes. Repeat the preview with the proposed `--line N`. Keep `operation_sha256` and check `plan_sha256`. Only then append `--apply PLAN_SHA256` to that command. Kit places a separate copy in the current case. Check `backup_verified`, the new revision and the file. To undo, preview `project repair --rollback OPERATION_SHA256 --json` first. Applying its plan restores the previous bindings and retains both copies.
 
+Some snapshot records explicitly name the file whose bytes were hashed (`sha256_of`). Kit rejects a move that would make this reference false. Keep the original file and check the recorded path. To transfer an active restored copy, review `case export NEW --with-materials --registered --json`. This option also reads other explicitly registered materials. Add `--place-sources` for cited local documents in place cards. Inspect the file list and `gaps` before approving.
+
 After an interruption, preserve any `.krk-transfer-*` directory and the operation journal. Follow the [recovery instructions](GUIDE.en.md) and check the current state before attempting another write.
 
 ## Historical geography
@@ -400,6 +402,8 @@ python3 -IB -X utf8 toolkit.py --workspace "$w" project places --discover --name
 The first command counts leads in saved material, including stored copies whose original file was retired. The second also checks eligible files in the active case and reuses local print OCR. Add `--also OLD_NAME` for spellings, `--history` for superseded versions or `--tree PATH SHA256` for event places in one reviewed local GEDCOM. Use a relative tree path. `--pdf` with `--documents` requests sandboxed PDF text extraction where available. There is no network lookup. Only review private text locally.
 
 Follow `next_offset` and `next_unread_offset` independently with `--offset`. Check the original line or field, page or frame. An extracted line refers to the extracted text. Read uncertain handwriting yourself. Discovery groups identical wording and keeps locations. It never writes a historical conclusion. A missing result can mean a file was skipped or text was unreadable.
+
+Kit reads places on individual and family events, including education, engagement, banns and divorce filings. The count in `gaps.unmapped_tree_places` covers place tags outside recognized event structures. With `--documents`, a recovered document is eligible only while its path and digest agree with the current register. A changed file is excluded and counted in `gaps.recovered_mismatch`. Other files in its recovery folder stay out of scope.
 
 **When your working tree lives inside an earlier case copy.** Select the exact relative path with `--tree "older case/gedcom-working/tree.ged" SHA256` after checking that you have the right file. Kit audits both register sets, compares the nonempty people, relationships and claims registers byte for byte and requires matching source IDs and titles. A value of 1 in `stats.matched_case_trees` means that Kit read the selected tree only. Neighboring material stays outside the case. For `tree_outside_verified_case`, check the path and the case it belongs to. Review different cases in separate workspaces. For `tree_digest_mismatch`, verify the file version and its hash.
 

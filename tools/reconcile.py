@@ -475,6 +475,9 @@ def run(a,r,app,recheck,db):
              for value in (hold["file"],hold["sha256"])}
     if a.pinned_copy:
         item,witness = pinned_media(r,app,db,scan,groups,records,retired,holds,*a.pinned_copy)
+        if not a.line:
+            # Also validate the exact destination when only listing a pinned proposal.
+            selected_plan(r,app,records,db,repair,rows,policy,original,[item])
         item_line = item["line"]
         found = {item_line:item}
         sources,conflicts,blocked,skipped,redacted = [],0,0,{},0

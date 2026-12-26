@@ -37,6 +37,12 @@ IMAGES = {".png",".jpg",".jpeg",".tif",".tiff",".djvu",".heic",".webp"}
 PLAIN = {".md",".markdown",".txt"}
 MAX_LINE = 4096
 LOCATIONS = 100
+# Event and attribute structures can both carry a place and an event date.
+TREE_EVENTS = frozenset((
+    "ADOP ANUL BAPM BARM BASM BIRT BLES BURI CAST CENS CHR CHRA CONF CREM DEAT DIV DIVF "
+    "DSCR EDUC EMIG ENGA EVEN FACT FCOM GRAD IDNO IMMI MARB MARC MARL MARR MARS MILI NATI "
+    "NATU NCHI NMR OCCU ORDN PROB PROP RELI RESI RETI SSN TITL WILL BAPL CONL ENDL INIL SLGC SLGS"
+).split())
 
 
 def topics(text):
@@ -52,7 +58,31 @@ def topics(text):
     return tuple(kinds)
 
 
-def safe_scope(r,app,scan,active="registers"):
+def recovery_pins(r,app,db,scan,retired):
+    """Only active, individually pinned recoveries may re-enter document discovery."""
+    if not any(key.casefold().startswith("recovered-") for key in scan["files"]):
+        return {}
+    key = "registers/artifact-register.csv"
+    if key in retired or not r.head(db,key):
+        return {}
+    raw, = db.execute("select v.body from current c join versions v using(id) where c.path=?", (key,)).fetchone()
+    return registered_recoveries(r,app,scan,raw,retired)
+
+
+def registered_recoveries(r,app,scan,raw,retired=()):
+    bundle = r.boundary["RECOVERY_BUNDLE"].fullmatch
+    intake = app.load("intake",r.ROOT)
+    pins = {}
+    for _,row in r.boundary["register_records"]("artifacts",raw):
+        for path,digest in intake.artifact_pins(r,row):
+            if not path or path not in scan["files"] or path in retired or not bundle(path.partition("/")[0]):
+                continue
+            if not re.fullmatch("[a-f0-9]{64}",digest) or pins.setdefault(path,digest)!=digest:
+                pins[path] = None
+    return pins
+
+
+def safe_scope(r,app,scan,active="registers",*,reviewed_copies=()):
     """Keep foreign cases, agent controls and private caches out of discovery."""
     move = app.load("onboard_move",r.ROOT)
     index = app.load("local_index",r.ROOT)
@@ -66,7 +96,7 @@ def safe_scope(r,app,scan,active="registers"):
                 or path.name.casefold() in {"start-here-agents.md","kit-updates.md"}
                 or path.name.casefold() in r.case_format["TABLES"]
                 or not other.isdisjoint(path.parents)
-                or r.boundary["RECOVERY_BUNDLE"].fullmatch(path.parts[0])):
+                or r.boundary["RECOVERY_BUNDLE"].fullmatch(path.parts[0]) and key not in reviewed_copies):
             return False
         if any(part.casefold() in skip or part.startswith(".") for part in path.parts):
             return False
@@ -184,7 +214,7 @@ class Leads:
         origin = dict(path=key,version=None,sha256=digest,source="tree",previous=False)
         self.stats["documents_checked"] += 1
         places,dates = [],[]
-        event = None
+        owner = event = None
         def finish():
             for name,line in places:
                 loc = dict(line=line,format="gedcom",event=event,year_lines=[n for _,n in dates])
@@ -194,9 +224,11 @@ class Leads:
                 finish()
                 places.clear()
                 dates.clear()
-                event = tag if depth==1 and tag in {
-                    "BIRT","BAPM","CHR","CHRA","MARR","DIV","DEAT","BURI","RESI","CENS",
-                    "EMIG","IMMI","NATU","EVEN","OCCU","MILI","ADOP","CONF","CREM"} else None
+                if depth==0:
+                    owner = tag
+                event = tag if depth==1 and owner in ("INDI","FAM") and tag in TREE_EVENTS else None
+            if tag=="PLAC" and value and owner in ("INDI","FAM") and not (event and depth==2):
+                self.gaps["unmapped_tree_places"] += 1
             elif event and depth==2:
                 if tag=="DATE":
                     dates.append((value[:MAX_LINE],line))
@@ -338,7 +370,10 @@ def discover(a,db,r,app,scan,retired,cards,live,output=None,*,fields=None):
         data.tree(key,digest,fields)
     if a.documents:
         # Never pass a source locator to the filesystem. Use only a verified inventory.
-        scope = app.load("intake",r.ROOT).scope(r,app,scan=scan)
+        recovered = recovery_pins(r,app,db,scan,retired)
+        if recovered:
+            allowed = safe_scope(r,app,scan,reviewed_copies=recovered)
+        scope = app.load("intake",r.ROOT).scope(r,app,scan=scan,reviewed_copies=recovered)
         data.gaps["redacted_names"] += scope["redacted"]
         grouped = {}
         for key in sorted(scope["documents"]-stored):
@@ -365,8 +400,13 @@ def discover(a,db,r,app,scan,retired,cards,live,output=None,*,fields=None):
                 data.missed(key,"oversize")
                 continue
             grouped.setdefault(bound,[]).append(key)
+        def inspect(key,body,digest):
+            if key in recovered and recovered[key]!=digest:
+                data.missed(key,"recovered_mismatch")
+                return
+            data.inspect(key,body,digest,"document")
         for bound,keys in sorted(grouped.items()):
-            live.update(r.verified_digests(keys,limit=bound,consume=lambda k,b,h:data.inspect(k,b,h,"document")))
+            live.update(r.verified_digests(keys,limit=bound,consume=inspect))
     end = a.offset+a.limit
     result = dict(total=len(data.groups),documents=len(data.roots),stored_only=len(data.roots & archive),
                   references=data.stats["references"],topics=dict(data.subjects),stats=dict(data.stats),
