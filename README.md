@@ -46,9 +46,9 @@ Two ways to save time and context on 100 known IDs, with the same 947 matches.
 
 **Old exports and notes.** On first use, Kit skips software and models, screens logs and JSON for research leads and checks backup contents for duplicates. It can repair unambiguous child–family backlinks in a separate copy. Earlier exports stay in history. Kit keeps them out of the selected tree and does not ask you to reconsider old hypotheses.
 
-**Recovery in a blind trial.** On a private copy, an agent checked six more files against their content and sources, raising verified links from 52 to 58 of 89. Kit also checks a saved digest when an earlier case has a missing scan. A matching file alone cannot establish kinship.
+**Recovery in a blind trial.** On a private copy, an agent checked six more files against their content and sources, raising verified links from 52 to 58 of 89. When a missing scan survives in an earlier copy of the same case, Kit checks the saved digest and the source references. If the hash points to one image and the register names another, Kit keeps both intact and stops the repair.
 
-**One village, several families.** Kit located all 474 event-place citations in the selected GEDCOM. The 164 distinct spellings remain leads. Use [a place card](MANUAL.md#historical-geography) to record changes in name, district or parish once, with dates and source pages. A page checked for one family stays open for the others.
+**One village, several families.** Kit located all 474 event-place mentions in the selected GEDCOM, with 164 distinct spellings. Use [a place card](MANUAL.md#historical-geography) to record changes in name, district or parish once, with dates and source pages. A page checked for one family stays open for the others.
 
 **Ready for local work?** After migration, check `transfer_verified` and `local_work_ready`. You can work on the verified subset while `optional_review` lists outstanding items. Keep both folders and the original receipt until review is complete. A successful import refreshes an existing index. If that step fails after the write, keep the reported revision and check the index before continuing.
 

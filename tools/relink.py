@@ -181,6 +181,64 @@ def binding(row,paths,hashes,parts,verified):
     return ("components" if parts else "registered"),sorted(pins)
 
 
+def media_owners(rows,components):
+    """Index explicit media names and abbreviated screenshot locators, never open them."""
+    def basename(key):
+        return normalized(previous_name(key).rsplit("/",1)[-1])
+    names = defaultdict(set)
+    prefixes = defaultdict(lambda:defaultdict(set))
+    for row in rows:
+        aid = row["artifact_id"].strip()
+        locator = row.get("source_url_or_path","")
+        refs = references(locator)
+        # A local folder can name several screenshots inside one annotation.
+        # These fragments can only flag competing references, never supply paths.
+        if any(c in locator for c in "[](){}"):
+            refs.extend(part.strip().replace("\\","/") for part in re.split(r"[\[\](){}+,;|]",locator)
+                        if "://" not in part)
+        for key in [row.get("local_path"),*refs,*(k for k,_ in components(row) or ())]:
+            if not key:
+                continue
+            name = basename(key)
+            if re.search(r"\.(?:png|jpe?g|tiff?|pdf)$",name):
+                names[name].add(aid)
+            short = re.fullmatch(r"(.{4,128}?)(?:…|[.]{3})[.]?(png|jpe?g|tiff?|pdf)",name)
+            if short:
+                prefixes[short[2]][short[1]].add(aid)
+    lengths = {ext:sorted({len(p) for p in starts}) for ext,starts in prefixes.items()}
+
+    def claims(key):
+        name = basename(key)
+        owners = set(names.get(name,()))
+        ext = name.rpartition(".")[2]
+        for length in lengths.get(ext,()):
+            if length>len(name):
+                break
+            owners.update(prefixes[ext].get(name[:length],()))
+        return owners
+    return claims
+
+
+def named_media(claims,inventory):
+    """Keep only one path per record. None marks several competing paths."""
+    named = {}
+    for path in inventory:
+        for aid in claims(path):
+            if named.setdefault(aid,path)!=path:
+                named[aid] = None
+    return named
+
+
+def media_conflicts(claims,named,aid,key):
+    """A matching digest alone cannot override competing names in the same case."""
+    reasons = []
+    if named.get(aid,key)!=key:
+        reasons.append("named_copy_present")
+    if claims(key)-{aid}:
+        reasons.append("selected_name_cited_elsewhere")
+    return reasons
+
+
 def digest_diagnostics(rows,hashes):
     """Distinguish a displaced copy from a pin pointing to another named document."""
     names = defaultdict(set)

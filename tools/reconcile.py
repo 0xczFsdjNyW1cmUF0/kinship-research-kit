@@ -338,6 +338,21 @@ def candidates(r,app,records,keys,holds,frame_review):
     return accepted,len(hits)-len(accepted),held,dict(skipped),fingerprints
 
 
+def media_inventory(r,app,scan,directory):
+    """Check competing names in the two authorized cases without reading other media."""
+    intake = app.load("intake",r.ROOT)
+    yield from intake.scope(r,app,scan=scan)["documents"]
+    move = app.load("onboard_move",r.ROOT)
+    root = move.root_of(directory)
+    other = r.case_format["other_roots"](scan["files"],directory)
+    allowed = intake.document_filter(r,app,app.load("local_index",r.ROOT),move)
+    for key in scan["files"]:
+        if not key.startswith(root.as_posix()+"/") or not allowed(key):
+            continue
+        if not any(parent in other and parent.is_relative_to(root) for parent in Path(key).parents):
+            yield key
+
+
 def pinned_media(r,app,db,scan,groups,records,retired,holds,key,digest):
     """Propose one reviewed media file only when both cases already pin the same bytes."""
     fmt = r.case_format
@@ -363,13 +378,17 @@ def pinned_media(r,app,db,scan,groups,records,retired,holds,key,digest):
     links = app.load("relink",r.ROOT)
     refs = links.references(row.get("source_url_or_path",""))
     require(len(refs)<=1 and None not in refs)
+    claims = links.media_owners([*(v for _,v in records),*previous.values()],intake.components)
+    def conflicts(current):
+        named = links.named_media(claims,media_inventory(r,app,current,witness[0]))
+        return links.media_conflicts(claims,named,row["artifact_id"].strip(),key)
     raw = r.read(key,exact=True,limit=registers.MAX_GROUP)
     ext = Path(key).suffix.casefold()
     require(r.sha(raw)==digest and app.load("capture",r.ROOT).suffix(raw)==
             {".jpeg":".jpg",".tiff":".tif"}.get(ext,ext))
     proposal = dict(line=line,source=key,sha256=digest,group="g-"+r.sha(witness[0].encode("utf-8"))[:16],
                     copy=True,basis="same_digest",lead_only=fmt["lead_only"](row),other_candidates=0)
-    return proposal,witness
+    return proposal,witness,conflicts
 
 
 def selected_plan(r,app,records,db,repair,rows,policy,original,selection):
@@ -455,6 +474,7 @@ def run(a,r,app,recheck,db):
             # atomic replacement. Keep every other active CSV bound too.
             registers.checked_files(r,dict(directory="registers",files={
                 k:v for k,v in active.items() if not repairing or k!=repair.NAME}))
+            require(not locator_conflicts(current))
             require(not scan_frames(r,app,current,records)(rows[item_line]))
             require(r.sha(r.read(a.pinned_copy[0],exact=True,limit=limit))==a.pinned_copy[1])
         else:
@@ -474,7 +494,16 @@ def run(a,r,app,recheck,db):
     holds = {value for hold in r.review["scan_rows"](db) if hold["status"]!="possible"
              for value in (hold["file"],hold["sha256"])}
     if a.pinned_copy:
-        item,witness = pinned_media(r,app,db,scan,groups,records,retired,holds,*a.pinned_copy)
+        item,witness,locator_conflicts = pinned_media(r,app,db,scan,groups,records,retired,holds,*a.pinned_copy)
+        reasons = locator_conflicts(scan)
+        if reasons:
+            recheck()
+            action = ("compare_named_and_hashed_files_before_human_correction" if "named_copy_present" in reasons
+                      else "compare_records_and_verify_file_origin")
+            return dict(schema=1,revision=r.revision(db),ready=False,network_authorized=False,
+                        kinship_verified=False,written=False,selected=0,changed=0,proposals=[],
+                        plan_sha256=None,error="pinned_copy_locator_conflict",line=item["line"],
+                        locator_conflicts=reasons,next_action=action)
         if not a.line:
             # Also validate the exact destination when only listing a pinned proposal.
             selected_plan(r,app,records,db,repair,rows,policy,original,[item])
@@ -561,7 +590,7 @@ def main(args,r,app,recheck):
         with r._sqlite_guard["directory_lock"](r.ROOT/"evidence-v1",root):
             require(os.path.samestat(root,r.ROOT.lstat()))
             report = run(a,r,app,recheck,db)
-    code = 0
+    code = 2 if report.get("error") else 0
     if report["written"] and not app.load("project_flow",r.ROOT).after_write(r,app,recheck,report):
         code = 2
     print(json.dumps(report,sort_keys=True))

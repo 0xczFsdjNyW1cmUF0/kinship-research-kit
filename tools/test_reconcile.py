@@ -49,7 +49,7 @@ class Reconcile(unittest.TestCase):
         return json.loads(raw)
 
     def previous_media(self,body=b"\x89PNG\r\n\x1a\noriginal",*,legibility="good",duplicate=False,ref="Книга 1",
-                       scoped=False):
+                       scoped=False,other_locator=None):
         digest = hashlib.sha256(body).hexdigest()
         names = ("artifact_id,source_title,archival_reference,record_date,person_ids,status,"
                  "local_path,sha256,source_url_or_path,legibility")
@@ -65,6 +65,8 @@ class Reconcile(unittest.TestCase):
                 writer.writerow(["A1","Город",ref,"1912","P1","lead-only","",digest,"lost.png",legibility])
             if duplicate:
                 writer.writerow(["A2","Новая","Книга 2","1912","P1","ok","",digest,"second.png","good"])
+            elif other_locator:
+                writer.writerow(["A2","Новая","Книга 2","1912","P1","ok","","",other_locator,"good"])
         self.create()
         old = self.w/"PrivateGroup"
         image = old/"saved"/"file.png"
@@ -207,6 +209,116 @@ class Reconcile(unittest.TestCase):
     def test_pinned_copy_rejects_suspect_hash(self):
         _,_,args = self.previous_media(duplicate=True)
         self.run_match(*args,ok=False)
+
+    def rejected_media(self,args,expected,*,profile=False):
+        result = self.run_match(*args,ok=False,profile=profile)
+        self.assertEqual(result["error"],"pinned_copy_locator_conflict")
+        self.assertEqual(result["line"],2)
+        if expected==["selected_name_cited_elsewhere"]:
+            self.assertEqual(result["next_action"],"compare_records_and_verify_file_origin")
+        self.assertEqual(result["locator_conflicts"],expected)
+        self.assertFalse(result["written"] or result["proposals"] or result["plan_sha256"])
+        self.assertFalse(result["network_authorized"])
+        self.assertNotIn("lost.png",str(result))
+        self.assertFalse(list(self.w.glob("recovered-*")))
+        self.assertFalse(list((self.w/".research-archive").glob("repair-*")))
+
+    def test_pinned_locator_conflict_during_review(self):
+        old,image,args = self.previous_media()
+        register = self.w/"registers/artifact-register.csv"
+        original = register.read_bytes()
+        args += ["--line","2"]
+        other = old/"elsewhere"
+        other.mkdir()
+        (other/"person-register.csv").write_bytes(b"nested case")
+        (other/"lost.png").write_bytes(b"unrelated")
+        plan = self.run_match(*args)
+        self.assertTrue(plan["plan_sha256"])
+        for folder in (old,self.w):
+            contender = folder/"LOST.PNG"
+            contender.write_bytes(b"unreviewed namesake")
+            self.rejected_media(args+["--apply",plan["plan_sha256"]],["named_copy_present"])
+            self.assertEqual(register.read_bytes(),original)
+            self.assertEqual(contender.read_bytes(),b"unreviewed namesake")
+            contender.unlink()
+        self.assertEqual(self.run_match(*args)["plan_sha256"],plan["plan_sha256"])
+
+    def test_pinned_locator_shortened_name_and_other_digest(self):
+        old,image,args = self.previous_media(other_locator="../old/снимок…png + фрагмент...jpg")
+        moving = image.with_name("СНИМОК-12.png")
+        image.rename(moving)
+        args[1] = moving.relative_to(self.w).as_posix()
+        self.rejected_media(args,["selected_name_cited_elsewhere"],profile=True)
+        (old/"lost.png").write_bytes(b"\x89PNG\r\n\x1a\nnot the hashed file")
+        self.rejected_media(args+["--line","2"],["named_copy_present","selected_name_cited_elsewhere"])
+        history = json.loads(self.cli("sync-registers","--all","--into",self.home/"groups",
+                                      "--recover-from",old.name,"--json"))
+        matched = {m["path"]:m["matches"] for m in history["historical_recovery"]["materials"]}
+        self.assertEqual(matched[args[1]]["A1"]["state"],"review_conflict")
+        self.assertEqual(matched[args[1]]["A2"]["state"],"review_candidate")
+
+    def test_pinned_locator_other_artifact_named_in_old_only(self):
+        old,_,args = self.previous_media(other_locator="other.png")
+        backup = old/"artifact-register.csv"
+        backup.write_bytes(backup.read_bytes().replace(b"other.png",b"../elsewhere/file.png (copy)"))
+        self.rejected_media(args,["selected_name_cited_elsewhere"])
+        history = json.loads(self.cli("sync-registers","--all","--into",self.home/"groups",
+                                      "--recover-from",old.name,"--json"))
+        material, = history["historical_recovery"]["materials"]
+        self.assertEqual(material["matches"]["A1"]["state"],"review_conflict")
+
+    def test_pinned_locator_two_named_files_in_one_older_case(self):
+        old,image,args = self.previous_media()
+        named = image.with_name("lost.png")
+        image.rename(named)
+        args[1] = named.relative_to(self.w).as_posix()
+        self.assertEqual(self.run_match(*args)["proposals"][0]["line"],2)
+        (old/"lost.png").write_bytes(b"\x89PNG\r\n\x1a\nnamed original")
+        self.rejected_media(args,["named_copy_present"])
+        history = json.loads(self.cli("sync-registers","--all","--into",self.home/"groups",
+                                      "--recover-from",old.name,"--json"))
+        matched = {m["path"]:m["matches"] for m in history["historical_recovery"]["materials"]}
+        self.assertEqual(matched[args[1]]["A1"]["state"],"review_conflict")
+
+    def test_pinned_locator_spaces_in_other_record(self):
+        _,image,args = self.previous_media(other_locator="../old/Снимок экрана 1911…png")
+        competing = image.with_name("Снимок экрана 1911-08.png")
+        image.rename(competing)
+        args[1] = competing.relative_to(self.w).as_posix()
+        self.rejected_media(args,["selected_name_cited_elsewhere"])
+        different = image.with_name("1911-08.png")
+        competing.rename(different)
+        args[1] = different.relative_to(self.w).as_posix()
+        self.assertEqual(self.run_match(*args)["proposals"][0]["line"],2)
+
+    def test_pinned_locator_list_inside_annotation(self):
+        old,image,args = self.previous_media(other_locator="folder (print-01…png, case-009...png, print-03…png)")
+        selected = image.with_name("case-009A.png")
+        image.rename(selected)
+        args[1] = selected.relative_to(self.w).as_posix()
+        self.rejected_media(args,["selected_name_cited_elsewhere"])
+        (old/"lost.png").write_bytes(b"named page")
+        self.rejected_media(args,["named_copy_present","selected_name_cited_elsewhere"])
+
+    def test_pinned_locator_direct_repair_must_not_relabel_media(self):
+        _,image,args = self.previous_media(other_locator="scan.png")
+        change = dict(artifact_id="A1",file="scan.png",sha256=args[-1],basis="same_digest")
+        found = self.w/change["file"]
+        found.write_bytes(image.read_bytes())
+        request = dict(schema=1,author="tester",revision=int(self.cli("store","status").split()[1]),changes=[change])
+        def direct(ok):
+            file = self.home/"pin.json"
+            file.write_bytes(json.dumps(request).encode())
+            self.cli("project","repair","--request",file,hashlib.sha256(file.read_bytes()).hexdigest(),"--json",ok=ok)
+        direct(False)
+        change["file"] = "renamed.png"
+        found.rename(self.w/change["file"])
+        direct(True)
+        (self.w/"lost.png").write_bytes(b"different original")
+        direct(False)
+        change.update(basis="human_correction",reviewer="curator",reason="images compared",
+                      previous_sha256=args[-1])
+        direct(True)
 
     def test_pinned_copy_rejects_scan_hold(self):
         _,_,args = self.previous_media(legibility="unreadable")

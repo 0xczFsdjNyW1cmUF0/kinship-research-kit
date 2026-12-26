@@ -371,6 +371,9 @@ def historical(r, app, scan, entries, directory):
                 yield key,raw
     hits,stats = module.fragments(list(rows.values()),inputs(),app.load("onboard_text",r.ROOT),r.UNSAFE_CARD)
     diagnostics = links.digest_diagnostics(list(rows.values()),hashes)
+    claims = links.media_owners([*(row for _,row in current),*previous.values()],
+                                app.load("intake",r.ROOT).components)
+    named = links.named_media(claims,hashes)
     matched = {}
     def add(key,aid,basis):
         row = rows[aid]
@@ -378,6 +381,8 @@ def historical(r, app, scan, entries, directory):
         prior = previous[aid].get("sha256","").strip().lower()
         digest = hashes[key]
         conflict = aid in shared or aid in diagnostics or any(v and v!=digest for v in (prior,pin))
+        if digest in (pin,prior) and links.media_conflicts(claims,named,aid,key):
+            conflict = True
         state = "review_conflict" if conflict else "digest_match" if pin==digest else "review_candidate"
         matched.setdefault(key,{})[aid] = dict(basis=basis,state=state)
     pins, prior_pins = {}, {}

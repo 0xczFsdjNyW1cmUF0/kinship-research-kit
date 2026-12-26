@@ -198,16 +198,25 @@ def verify_materials(r, app, db, record, original, retired):
     pins = [(x["file"], x["sha256"]) for x in items]
     intake = app.load("intake", r.ROOT)
     wanted = {k for k, _ in pins}
-    require(wanted <= intake.scope(r, app, reviewed_copies=wanted)["documents"], "use documents from the selected case")
+    scope = intake.scope(r, app, reviewed_copies=wanted)["documents"]
+    require(wanted <= scope, "use documents from the selected case")
     selected = intake.registered(r, app, [], compare=pins)
     require(all(key not in retired and selected.get(key) == h for key, h in pins),
             "missing, retired or changed material")
     reviews = list(r.review["scan_rows"](db))
     rows = {row["artifact_id"].strip(): row for _, row in
             r.boundary["register_records"]("artifacts", original)}
+    owners = None
     for item in items:
         row = rows[item["artifact_id"]]
         key, digest = item["file"], item["sha256"]
+        if item["basis"]=="same_digest" and not row.get("local_path"):
+            if owners is None:
+                links = app.load("relink",r.ROOT)
+                owners = links.media_owners(rows.values(),intake.components)
+                named = links.named_media(owners,scope)
+            require(not links.media_conflicts(owners,named,item["artifact_id"],key),
+                    "competing media locator requires a reviewed human correction")
         parts = intake.components(row)
         require(parts is not None, "malformed component list")
         require(all(k != key or h == digest for k, h in parts), "component conflict")

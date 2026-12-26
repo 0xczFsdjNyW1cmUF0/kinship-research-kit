@@ -380,6 +380,8 @@ If `pins_without_path` is positive, some entries have a digest but no local path
 python3 -IB -X utf8 toolkit.py --workspace "$w" project reconcile --pinned-copy "old/scans/page.png" SHA256 --json
 ```
 
+If you see `pinned_copy_locator_conflict`, Kit has withheld the repair. `named_copy_present` means a file named in the register is still present. `selected_name_cited_elsewhere` means another entry mentions the proposed file by full or shortened name. Compare the records and the available images against the page, frame and source description. Preserve the old digest. Leave the row open until a person can resolve the discrepancy. You can continue with the other records.
+
 For `same_digest`, Kit checks both register sets, the source and the actual bytes. Repeat the preview with the proposed `--line N`. Keep `operation_sha256` and check `plan_sha256`. Only then append `--apply PLAN_SHA256` to that command. Kit places a separate copy in the current case. Check `backup_verified`, the new revision and the file. To undo, preview `project repair --rollback OPERATION_SHA256 --json` first. Applying its plan restores the previous bindings and retains both copies.
 
 Some snapshot records explicitly name the file whose bytes were hashed (`sha256_of`). Kit rejects a move that would make this reference false. Keep the original file and check the recorded path. To transfer an active restored copy, review `case export NEW --with-materials --registered --json`. This option also reads other explicitly registered materials. Add `--place-sources` for cited local documents in place cards. Inspect the file list and `gaps` before approving.
