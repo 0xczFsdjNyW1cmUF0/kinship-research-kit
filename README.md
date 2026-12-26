@@ -88,13 +88,13 @@ On an Intel Mac, we measured two known terms in one pass and five successive que
 
 | Files | Full files | Lines | Kit | Scan | Kit batch | 5 scans | Kit session |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 330 | 565 | 1230 | 519 |
-| 10000 | 5071 | 717 | 889 | 751 | 1170 | 3831 | 1458 |
-| 50000 | 5071 | 717 | 889 | 3407 | 4525 | 16382 | 5091 |
+| 1000 | 4951 | 711 | 877 | 238 | 453 | 1183 | 500 |
+| 10000 | 5071 | 717 | 889 | 764 | 1211 | 3837 | 1328 |
+| 50000 | 5071 | 717 | 889 | 7554 | 4417 | 17222 | 5111 |
 
 <!-- KRK benchmark 0.1.0-rc.3 -->
 
-One verified session answered five successive questions **2.4–3.2× faster** than five scans. For two terms known up front, a single file scan was faster at every size. Kit used about **82% fewer response tokens** than sending whole matching files. A line filter returned fewer tokens still. Kit also reports the revision and checks whether each matching file has changed. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
+One verified session answered five successive questions **2.4–3.4× faster** than five scans. For two planned terms a file scan was faster at 1,000 and 10,000 files. Kit's batch was faster at 50,000 in this run. The two scans there took 6.27 and 8.84 s, so the exact advantage is uncertain. Kit used about **82% fewer response tokens** than sending whole matching files. A line filter returned fewer tokens still. Kit also reports the revision and checks whether each matching file has changed. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
 
 </details>
 
