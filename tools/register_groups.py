@@ -300,7 +300,9 @@ def historical(r, app, scan, entries, directory):
     allowed = app.load("intake",r.ROOT).document_filter(r,app,index,move)
     root = move.root_of(directory)
     other = r.case_format["other_roots"](scan["files"],directory)
-    require(root.parts and root not in other and not any(
+    blocked = r.case_format["protected_roots"](scan["files"])
+    folder = Path(directory)
+    require(root.parts and root not in other and blocked.isdisjoint((folder,*folder.parents)) and not any(
         p.startswith(".") or p.casefold() in move.RESERVED | index.SKIP | {"before"} for p in root.parts),
         "ambiguous or protected historical root")
 

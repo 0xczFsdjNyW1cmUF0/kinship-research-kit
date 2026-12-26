@@ -264,6 +264,23 @@ class RegisterSync(unittest.TestCase):
             self.assertFalse(report["written"])
             self.assertFalse(out.exists())
 
+    def test_historical_materials_require_an_unmarked_source_root(self):
+        active = self.src/"registers"
+        active.mkdir()
+        for name in test_case.TABLES:
+            (self.src/name).rename(active/name)
+        prior = self.src/"older"/"collection"/"registers"
+        shutil.copytree(active,prior)
+        (prior.parent/"text.txt").write_bytes(b"local note")
+        args = ("--all","--into",self.w,"--recover-from","older/collection/registers")
+        self.assertIn("historical_recovery",self.sync(*args,root=self.src))
+        for root in (prior,prior.parent,prior.parent.parent):
+            marker = root/".krk-collection.json"
+            marker.write_bytes(b"{}")
+            self.cli("sync-registers","--json",*args,root=self.src,ok=False)
+            self.assertFalse(self.w.exists())
+            marker.unlink()
+
     def test_historical_materials(self):
         from hashlib import sha256
         active = self.src/"registers"

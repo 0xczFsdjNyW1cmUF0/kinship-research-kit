@@ -372,7 +372,9 @@ A photo can stay in an old directory after a move. Open a working copy and previ
 python3 -IB -X utf8 toolkit.py --workspace "$w" project reconcile --brief --json
 ```
 
-For rows without a digest, review saved text candidates. Omit `--brief` in private and add `--from-group ID` only for an authorized group. Check the actual text, source and locator. A link in somebody else's notes is insufficient.
+For rows without a digest, look for saved text. A folder with just an old search log may contain the best citation. In private, run the command again without `--brief`. Review the folders under `sources`. Check permission for the entire `text_root`. A group in `Old/registers` can include `Old/note.txt` and eligible subfolders under `Old`. A group marked `partial` lacks one or more standard register filenames. You can still compare its text if the folder is in scope. Recovering media by digest requires a matching earlier case.
+
+If `text_scope.unselected_groups` is positive, review the omitted folders before choosing a file. Compare all permitted groups **in one search**. When every listed group is authorized, use the arguments in `text_scope.if_all_authorized_preview_argv` after the same workspace selector. For a smaller scope repeat `--from-group ID` once per permitted entry in one command. Check the actual text, citation and page again. A new search may favor a different file for the same row. A text copy from another group remains a lead.
 
 If `pins_without_path` is positive, some entries have a digest but no local path. For a PDF, PNG, JPEG or TIFF still present in an earlier case copy, supply its relative path and the prior digest in the register. The [historical case check](GUIDE.en.md) with `--recover-from` can help locate candidates.
 

@@ -15,10 +15,10 @@ class Reconcile(unittest.TestCase):
     create = test_case.Exchange.create
     inspect = test_case.Exchange.inspect
 
-    def fixture(self):
+    def fixture(self, *, status="lead-only"):
         names = ("artifact_id,source_title,archival_reference,record_date,person_ids,status,"
                  "local_path,sha256,source_url_or_path,summary,captured_at,legibility")
-        base = ["A1","Городские вести 1912","Книга 231","1912","P1","lead-only","","",
+        base = ["A1","Городские вести 1912","Книга 231","1912","P1",status,"","",
                 "https://example.invalid/page/231","Выписка из книги города","2024-01-03","good"]
         with (self.src/"artifact-register.csv").open("w",newline="",encoding="utf-8-sig") as f:
             writer = csv.writer(f)
@@ -405,6 +405,154 @@ class Reconcile(unittest.TestCase):
         self.assertEqual(source.read_bytes(),changed)
         self.assertTrue(image.is_file())
         self.assertFalse(list(self.w.glob("recovered-*")))
+
+    def test_review_authorized_text_together_before_choosing_a_copy(self):
+        first = self.fixture()
+        second = self.w/"Notes"
+        second.mkdir()
+        (second/"search-log.csv").write_bytes((first/"search-log.csv").read_bytes())
+        preferred = second/"letter.txt"
+        preferred.write_bytes(b"URL: "+(first/"new.txt").read_bytes())
+        other = self.w/"Dry"
+        other.mkdir()
+        (other/"search-log.csv").write_bytes((first/"search-log.csv").read_bytes())
+        held = self.w/"before"/"Old"
+        held.mkdir(parents=True)
+        (held/"search-log.csv").write_bytes((first/"search-log.csv").read_bytes())
+        (held/"note.txt").write_bytes(preferred.read_bytes()+b" restricted")
+        raw = self.cli("project","reconcile","--json",profile=True)
+        initial = json.loads(raw)
+        self.assertEqual([x["line"] for x in initial["proposals"]],[3])
+        self.assertNotIn("Old",raw)
+        scope = initial["text_scope"]
+        self.assertEqual(scope["eligible_groups"],2)
+        self.assertEqual(scope["selected_groups"],0)
+        self.assertEqual(scope["unselected_files"],5)
+        self.assertEqual(scope["groups_without_eligible_text"],1)
+        self.assertEqual(scope["excluded_register_groups"],1)
+        self.assertFalse(scope["same_case_required"])
+        self.assertTrue(scope["cross_group_leads_only"])
+        self.assertEqual(initial["next_action"],"review_authorized_text_groups_together")
+        offers = {item["group"]:item for item in initial["sources"]}
+        self.assertEqual(set(offers),{"PrivateGroup","Notes"})
+        self.assertEqual(offers["Notes"]["register_names"],"partial")
+        args = ("--from-group",offers["PrivateGroup"]["id"])
+        partial = self.run_match(*args)
+        self.assertEqual(partial["text_scope"]["unselected_groups"],1)
+        self.assertEqual(partial["text_scope"]["unselected_files"],1)
+        self.assertNotIn("if_all_authorized_preview_argv",partial["text_scope"])
+        self.assertFalse(partial["written"])
+        self.assertEqual(partial["proposals"][0]["sha256"],hashlib.sha256((first/"new.txt").read_bytes()).hexdigest())
+        partial_plan = self.run_match(*args,"--line","2")
+        preview = scope["if_all_authorized_preview_argv"]
+        self.assertEqual(preview,["project","reconcile","--json"]+
+                         [a for item in initial["sources"] for a in ("--from-group",item["id"])])
+        together = json.loads(self.cli(*preview))
+        self.assertEqual(together["text_scope"]["unselected_groups"],0)
+        self.assertNotIn("if_all_authorized_preview_argv",together["text_scope"])
+        self.assertFalse(together["coverage_inferred"] or together["written"])
+        self.assertEqual(together["proposals"][0]["sha256"],hashlib.sha256(preferred.read_bytes()).hexdigest())
+        self.assertEqual(together["proposals"][0]["other_candidates"],1)
+        self.assertTrue(together["proposals"][0]["lead_only"])
+        self.cli(*preview,"--line","2","--apply",partial_plan["plan_sha256"],ok=False)
+        self.assertFalse(list(self.w.glob("recovered-*")))
+
+    def test_text_selection_respects_collections_at_and_above_registers(self):
+        first = self.fixture()
+        second = self.w/"Separate"/"Sub"
+        second.mkdir(parents=True)
+        third = self.w/"Untouched"/"registers"
+        third.mkdir(parents=True)
+        for folder in (second,third):
+            (folder/"search-log.csv").write_bytes((first/"search-log.csv").read_bytes())
+        (second/"note.txt").write_bytes((first/"new.txt").read_bytes())
+        (third.parent/"sibling.txt").write_bytes((first/"new.txt").read_bytes())
+        initial = self.run_match()
+        self.assertEqual(len(initial["sources"]),3)
+        for folder in (first,second.parent,third):
+            (folder/".KrK-collection.json").write_bytes(b"{}")
+        excluded = json.loads(self.cli("project","reconcile","--json"))
+        self.assertFalse(excluded["sources"])
+        self.assertNotIn("if_all_authorized_preview_argv",excluded["text_scope"])
+        self.assertEqual(excluded["text_scope"]["protected_groups"],3)
+        self.assertEqual(excluded["text_scope"]["groups_without_eligible_text"],0)
+        self.assertEqual([x["line"] for x in excluded["proposals"]],[3])
+        for source in initial["sources"]:
+            self.run_match("--from-group",source["id"],ok=False)
+
+    @unittest.skipUnless(sys.platform in ("darwin","linux"),"POSIX copy verification")
+    def test_collection_boundary_added_before_publishing_text_copy(self):
+        from contextlib import closing
+        import runpy
+        from types import SimpleNamespace
+        folder = self.fixture()
+        group = self.run_match()["sources"][0]["id"]
+        app = SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
+        r = app.load("research",self.w)
+        cmd = app.load("reconcile",self.w)
+        opts = SimpleNamespace(pinned_copy=None,brief=True,line=[2],from_group=[group],
+                               apply=None,shared_component=[])
+        with closing(r.connect(r.DB)) as db:
+            opts.apply = cmd.run(opts,r,app,lambda:None,db)["plan_sha256"]
+        register = self.w/"registers/artifact-register.csv"
+        before = register.read_bytes()
+        write_new = r.boundary["write_child"]
+        marker = folder/".krk-collection.json"
+        def intervene(*values):
+            proof = write_new(*values)
+            marker.write_bytes(b"{}")
+            return proof
+        r.boundary["write_child"] = intervene
+        with closing(r.connect(r.DB,write=True)) as db,self.assertRaises(ValueError):
+            cmd.run(opts,r,app,lambda:None,db)
+        self.assertTrue(marker.exists())
+        self.assertEqual(register.read_bytes(),before)
+        self.assertFalse(list(self.w.glob("recovered-*")))
+
+    def test_selected_text_root_and_byte_coverage(self):
+        first = self.fixture()
+        registers = first/"registers"
+        registers.mkdir()
+        (first/"search-log.csv").rename(registers/"search-log.csv")
+        (first/"too-large.txt").touch()
+        with (first/"too-large.txt").open("wb") as stream:
+            stream.truncate(8*1024**2+1)
+        start = json.loads(self.cli("project","reconcile","--json"))
+        item, = start["sources"]
+        self.assertEqual((item["group"],item["text_root"]),("PrivateGroup/registers","PrivateGroup"))
+        self.assertEqual(item["hashed_files"],0)
+        self.assertEqual(start["text_scope"]["unselected_files"],5)
+        result = self.run_match("--from-group",item["id"],profile=True)
+        scope = result["text_scope"]
+        self.assertEqual((scope["selected_files"],scope["selected_hashed_files"]),(5,4))
+        self.assertEqual(result["scanned"],scope["active_hashed_files"]+scope["selected_hashed_files"])
+        self.assertEqual(result["sources"][0]["hashed_files"],4)
+        self.assertEqual(result["skipped"]["oversize"],1)
+        self.assertFalse(result["coverage_inferred"])
+
+    def test_foreign_text_does_not_inherit_documented_status(self):
+        self.fixture(status="ok")
+        group = self.run_match()["sources"][0]["id"]
+        args = ("--from-group",group,"--line","2")
+        preview = self.run_match(*args,profile=True)
+        self.assertTrue(preview["proposals"][0]["lead_only"])
+        self.assertEqual(preview["text_scope"]["selected_groups"],1)
+        if sys.platform in ("darwin","linux"):
+            result = self.run_match(*args,"--apply",preview["plan_sha256"])
+            self.assertTrue(result["backup_verified"])
+            with (self.w/"registers/artifact-register.csv").open(encoding="utf-8-sig") as src:
+                row = next(csv.DictReader(src))
+            self.assertEqual((row["status"],row["krk_copy_role"]),("ok","lead-only"))
+
+    def test_pinned_media_never_offer_text_expansion(self):
+        folder,_,opts = self.previous_media()
+        (folder/"text.txt").write_text("Local notes",encoding="utf-8")
+        screen = json.loads(self.cli("project","reconcile","--json"))
+        self.assertEqual(screen["sources"][0]["register_names"],"complete")
+        self.assertIn("if_all_authorized_preview_argv",screen["text_scope"])
+        result = json.loads(self.cli("project","reconcile","--json",*opts))
+        self.assertNotIn("text_scope",result)
+        self.assertEqual(result["proposals"][0]["basis"],"same_digest")
 
     def test_scope_and_conflicts(self):
         h = self.fixture()

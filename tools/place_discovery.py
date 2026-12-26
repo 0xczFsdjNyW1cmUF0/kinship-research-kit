@@ -90,9 +90,7 @@ def nested_pins(r,app,scan,raw,retired=(),active="registers"):
         return {}
     if Path(".") in roots:
         raise ValueError("ambiguous register layout")
-    protected = {".krk-collection.json",".toolkit-v1",".research-store",".local-index",".research-archive"}
-    blocked = {Path(k).parent for k in names if k.rpartition("/")[2].casefold() in protected
-               and Path(k).parent!=Path(".")}
+    blocked = r.case_format["protected_roots"](names)
     intake = app.load("intake",r.ROOT)
     reader = app.load("onboard_text",r.ROOT)
     local = intake.document_filter(r,app,app.load("local_index",r.ROOT),app.load("onboard_move",r.ROOT))

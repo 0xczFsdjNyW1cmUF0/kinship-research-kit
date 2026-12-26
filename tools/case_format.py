@@ -278,6 +278,20 @@ def group_root(directory):
     return p.parent if p.name.casefold()=="registers" else p
 
 
+PROTECTED_MARKERS = frozenset({".krk-collection.json",".toolkit-v1",".research-store",
+                               ".local-index",".research-archive"})
+
+
+def protected_roots(names):
+    """Nested collections stay separate even if their own registers are selected."""
+    roots = set()
+    for key in names:
+        parent,_,name = key.rpartition("/")
+        if parent and name.casefold() in PROTECTED_MARKERS:
+            roots.add(Path(parent))
+    return roots
+
+
 def other_roots(names, selected="registers", *, trees=True):
     """Conservative boundaries even for a partial, noncanonical or otherwise unreadable case.
 
@@ -292,7 +306,7 @@ def other_roots(names, selected="registers", *, trees=True):
         if lower in TABLES:
             if (parent or ".")!=selected or name not in TABLES:
                 roots.add(group_root(parent))
-        elif lower in {".krk-collection.json",".toolkit-v1",".research-store",".local-index",".research-archive"} or (
+        elif lower in PROTECTED_MARKERS or (
                 trees and lower.endswith((".ged",".gedcom",".gedz"))):
             folder = Path(parent)
             if folder!=own:

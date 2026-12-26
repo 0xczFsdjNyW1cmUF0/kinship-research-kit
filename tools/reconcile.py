@@ -46,7 +46,12 @@ def eligible_files(r,app,scan,groups,retired,selected):
             owners[move.root_of(group)].append(group)
     require(Path(".") not in owners)
     stops = r.case_format["other_roots"](scan["files"])
-    noncanonical = {move.root_of(group) for group in scan["held_groups"]}
+    protected = r.case_format["protected_roots"](scan["files"])
+    blocked = {move.root_of(group) for group in scan["held_groups"]}
+    for group in groups:
+        directory = Path(group)
+        if not protected.isdisjoint((directory,*directory.parents)):
+            blocked.add(move.root_of(group))
     scope = intake.scope(r,app,scan=scan)["documents"]
     buckets = defaultdict(list)
     keys = {}
@@ -69,7 +74,7 @@ def eligible_files(r,app,scan,groups,retired,selected):
         if len(parents)!=1 or len(owners[parents[0]])!=1:
             continue
         root = parents[0]
-        if root in noncanonical or any(p in stops and p!=root and p.is_relative_to(root) for p in path.parents):
+        if root in blocked or any(p in stops and p!=root for p in path.parents):
             continue
         group = owners[root][0]
         if group in groups:
@@ -83,7 +88,28 @@ def eligible_files(r,app,scan,groups,retired,selected):
             keys.update(dict.fromkeys(names,token))
     require(len({x["id"] for x in sources})==len(sources)
             and len(selected)==len(set(selected))==sum(x["selected"] for x in sources))
-    return sources,keys,skipped
+    withheld = sum(move.root_of(k) in blocked for k in groups if k!="registers")
+    return sources,keys,skipped,withheld
+
+
+def text_scope(sources,groups,scan,brief,hashed,withheld):
+    """Describe the selection without opening any unselected group's documents."""
+    remaining = [entry for entry in sources if not entry["selected"]]
+    scope = dict(eligible_groups=len(sources),selected_groups=len(sources)-len(remaining),
+                 unselected_groups=len(remaining),unselected_files=sum(entry["files"] for entry in remaining),
+                 selected_files=sum(entry["files"] for entry in sources if entry["selected"]),
+                 selected_hashed_files=sum(entry["hashed_files"] for entry in sources),
+                 active_hashed_files=hashed[None],
+                 protected_groups=withheld,
+                 groups_without_eligible_text=len(set(groups)-{"registers"})-len(sources)-withheld,
+                 excluded_register_groups=scan["excluded_groups"],same_case_required=False,
+                 cross_group_leads_only=True)
+    if remaining and not brief:
+        # A fresh read-only comparison. Never carry a row, prior plan, or approval
+        # into a different search scope. New groups require a fresh selection.
+        scope["if_all_authorized_preview_argv"] = ["project","reconcile","--json"] + [
+            arg for entry in sources for arg in ("--from-group",entry["id"])]
+    return scope
 
 
 def tokens(text):
@@ -251,6 +277,10 @@ def candidates(r,app,records,keys,holds,frame_review):
                 if key not in component_pins[digest] or why["basis"]!="source_and_content":
                     return
                 why.update(shared_component=True,lead_only=True)
+            if group:
+                # The text search does not establish that two register sets describe
+                # the same case. Never confer the target's evidentiary status on a copy.
+                why["lead_only"] = True
             candidate = dict(line=line,source=key,sha256=digest,group=group,copy=bool(group),**why)
             # Multiple physical copies of one digest confer no extra weight.
             current = hits[line].get(digest)
@@ -457,6 +487,7 @@ def run(a,r,app,recheck,db):
     policy = context(r,app)
     selection = []
     witness = None
+    writing = False
     registers = app.load("register_groups",r.ROOT)
     limit = registers.MAX_GROUP if a.pinned_copy else MAX_FILE
     def guard(*,repairing=False):
@@ -477,7 +508,12 @@ def run(a,r,app,recheck,db):
             require(not locator_conflicts(current))
             require(not scan_frames(r,app,current,records)(rows[item_line]))
             require(r.sha(r.read(a.pinned_copy[0],exact=True,limit=limit))==a.pinned_copy[1])
-        else:
+        elif selection:
+            if writing:
+                # The selected bytes may still match after their folder has
+                # become a separate collection. Recheck before publication too.
+                current,existing,sets = sync.discover(r,app)
+                require(existing and eligible_files(r,app,current,sets,retired,a.from_group)[1]==keys)
             for item in selection:
                 require(r.sha(r.read(item["source"],exact=True,limit=limit))==item["sha256"])
     guard()
@@ -512,20 +548,30 @@ def run(a,r,app,recheck,db):
         sources,conflicts,blocked,skipped,redacted = [],0,0,{},0
         hashes = {item["source"]:item["sha256"]}
     else:
-        sources,keys,redacted = eligible_files(r,app,scan,groups,retired,a.from_group)
+        sources,keys,redacted,withheld = eligible_files(r,app,scan,groups,retired,a.from_group)
         found,conflicts,blocked,skipped,hashes = candidates(r,app,records,keys,holds,scan_frames(r,app,scan,records))
+        hashed = Counter(keys[k] for k in hashes)
     require(len(set(a.line))==len(a.line) and set(a.line)<=found.keys())
     selection.extend(found[i] for i in sorted(a.line))
     require(len(set(a.shared_component))==len(a.shared_component) and
             set(a.shared_component)=={i["line"] for i in selection if i.get("shared_component")})
-    if a.brief:
-        for item in sources:
+    for item in sources:
+        item["hashed_files"] = hashed[item["id"]]
+        if a.brief:
             del item["group"]
+        else:
+            names = groups[item["group"]]
+            item["text_root"] = r.case_format["group_root"](item["group"]).as_posix()
+            item["register_names"] = "complete" if r.case_format["REQUIRED"].issubset(names) else "partial"
     report = dict(schema=1,revision=r.revision(db),network_authorized=False,kinship_verified=False,
         sources=sources,scanned=len(hashes),skipped=skipped,redacted=redacted,scan_holds=blocked,
         ambiguous=conflicts,coverage_inferred=False,ready=False,proposals=[],plan_sha256=None,
         selected=len(selection),changed=0,written=False,backup_verified=False,
         next_action="review_sources_and_select_lines" if found or sources else "review_local_references")
+    if not witness:
+        report["text_scope"] = text_scope(sources,groups,scan,a.brief,hashed,withheld)
+        if report["text_scope"]["unselected_groups"] and not selection:
+            report["next_action"] = "review_authorized_text_groups_together"
     report["pins_without_path"] = sum(not row.get("local_path") and bool(repair.HASH.fullmatch(
         row.get("sha256","").strip().lower())) for _,row in records)
     if report["pins_without_path"] and not witness:
@@ -552,11 +598,8 @@ def run(a,r,app,recheck,db):
         return report
     require(a.apply==pin and sys.platform in ("darwin","linux"))
     db.rollback()
+    writing = True
     guard()
-    # Re-check all scope boundaries before bringing only selected bytes across.
-    if not witness:
-        scan,existing,groups = sync.discover(r,app)
-        require(existing and eligible_files(r,app,scan,groups,retired,a.from_group)[1]==keys)
     copy_selected(r,app,folder,selection,guard,limit)
     opt = SimpleNamespace(rollback=None,apply=operation,resume=None,request=True)
     actual = repair.run(opt,r,app,lambda:guard(repairing=True),db,prepared=repair.encode(request))
@@ -573,7 +616,8 @@ def main(args,r,app,recheck):
     p.add_argument("--json",required=True,action="store_true")
     p.add_argument("--brief",action="store_true",help="omit file names, source text and artifact IDs")
     p.add_argument("--from-group",action="append",default=[],metavar="ID",
-                   help="also review eligible saved text from this approved isolated group")
+                   help="repeat for each authorized group in one text comparison, including partial sets. "
+                        "Cross-group text is a lead only. Pinned media require a matching earlier case")
     p.add_argument("--pinned-copy",nargs=2,metavar=("PATH","SHA256"),
                    help="review one missing media path with the same prior digest in both register sets")
     p.add_argument("--line",type=int,action="append",default=[],help="select a reviewed proposal by register line")
