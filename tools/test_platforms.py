@@ -350,9 +350,14 @@ class Versions(unittest.TestCase):
             pin = result["skill_set_sha256"]
             self.assertEqual(self.versions(root,"--expected",pin)["trust"],"matched")
             doc = root/name/"SKILL.md"
-            doc.write_text(doc.read_text().replace("1.80.0","1.84.0"))
+            original = doc.read_text()
+            def declare(version):
+                text = original.replace('version: "1.80.0"',f'version: "{version}"')
+                self.assertNotEqual(text,original)
+                doc.write_text(text)
+            declare("1.84.0")
             self.assertEqual(self.versions(root)["case_compatibility"]["status"],"tested")
-            doc.write_text(doc.read_text().replace("1.84.0","1.85.0"))
+            declare("1.85.0")
             untested = self.versions(root)["case_compatibility"]
             self.assertEqual(untested["status"],"unverified")
             self.assertTrue(untested["inspect_required"])
@@ -360,7 +365,7 @@ class Versions(unittest.TestCase):
             changed = self.versions(root,"--expected",pin,ok=False)
             self.assertEqual(changed["trust"],"mismatch")
             self.assertFalse(changed["skills"][name]["tested_case_format"])
-            doc.write_text(doc.read_text().replace("1.82.0","sensitive-example"))
+            declare("sensitive-example")
             self.assertIsNone(self.versions(root)["skills"][name]["version"])
             self.assertEqual(self.versions(root,"--expected",pin,root,ok=False)["trust"],"mismatch")
             self.assertEqual(self.versions("--sensitive-example",ok=False)["problems"],["invalid_arguments"])

@@ -286,10 +286,15 @@ class LocalFirst(unittest.TestCase):
         claims = {"C1":{"fields":{"artifact_ids":"A1"}},
                   "C2":{"fields":{"artifact_ids":"A2"}}}
         sources = {"A1":{"fields":{}},"A2":{"fields":{"archival_reference":"Book 1 p25"}}}
-        snapshot = SimpleNamespace(rows={"claims":claims,"artifacts":sources})
+        snapshot = SimpleNamespace(rows={"claims":claims,"artifacts":sources},leads=set())
         def lookup(aid):
             return {"hash_state":"match"}
         self.assertEqual(select(snapshot,evidence,lookup),"C2")
+        snapshot.leads.add("A2")
+        self.assertEqual(select(snapshot,evidence,lookup),"C1")
+        snapshot.leads.add("A1")
+        self.assertIsNone(select(snapshot,evidence,lookup))
+        snapshot.leads.clear()
         sources["A2"]["fields"]["archival_reference"] = " "
         self.assertEqual(select(snapshot,evidence,lookup),"C1")
 

@@ -498,6 +498,8 @@ python3 -IB -X utf8 toolkit.py --workspace "$workspace" store backup
 python3 -IB -X utf8 toolkit.py --workspace "$workspace" case export "$output_dir"
 ```
 
+**For a working transfer with documents**, start from the original case with its files available. The basic exchange above copies registers and standard texts. When transfer of verified files is authorized, run `case export NEW --with-materials --json`. Add `--registered` only within the authorized scope, including for component sets. Review the plan, files and hashes, then follow the [transfer procedure](MANUAL.md) to create a fresh working copy. For `refresh_index` initialize the missing index, reopen the case and compare the verified file and component counts with the source. If an earlier transfer contained only registers, retain it and create the complete copy separately from the source. A CSV locator cannot reconstruct missing bytes.
+
 **Relationship direction.** On import or migration to a new case Kit converts explicit forms such as `parent_of` and `child_of` to `parent-of`. For `child_of` the second person becomes the parent. IDs, sources, status and other columns survive. The original CSV remains in the baseline and history. For existing cases Kit projects the correction during branch planning and export, leaving live files alone. Resolve `relationships.agent_tasks` in `case audit --json` using the referenced claims and documents. Rejected links do not extend ancestor plans.
 
 `case export NEW --original-relations` returns the exact input relationship register if its conversion still matches the working file. If other edits intervene, review `store history registers/relationship-register.csv`. A rollback of one register does not undo other research.

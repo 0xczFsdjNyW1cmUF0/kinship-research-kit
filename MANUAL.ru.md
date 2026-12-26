@@ -403,6 +403,40 @@ python3 -IB -X utf8 toolkit.py --workspace "$w" case export "$HOME/Case-Checked"
 
 Чтобы получить точную копию исходного реестра связей, добавьте к `case export` параметр `--original-relations` и укажите новую папку. Если после импорта в реестр внесены другие правки, найдите исходную версию через `store history registers/relationship-register.csv`. Исходная папка и GEDCOM сохраняются без изменений.
 
+### Как забрать документы вместе с реестрами
+
+Обычный `case export` сохраняет ссылки на сканы. Чтобы сами файлы открывались и в новом деле, начните со **старого дела, где документы доступны**. В примере `profile` указывает на его проверенный профиль. Если открываете дело напрямую, в двух командах экспорта замените `--profile "$profile"` на `--workspace "$w"` с путём к старому делу. Создайте за пределами рабочего каталога новую папку с доступом только для вас. Если она уже существует, выберите другое имя.
+
+```sh
+transfer="$HOME/Kit-Transfer"
+mkdir -m 700 "$transfer"
+```
+
+Убедитесь, что папка создана с правами `0700`. Уже при подготовке плана `--registered` читает явно привязанные файлы с хешами, в том числе из вложенных групп. Используйте этот вариант только при разрешении на чтение и перенос таких файлов.
+
+```sh
+package="$transfer/Case-Package"
+dest="$transfer/Case-Working-Copy"
+python3 -IB -X utf8 toolkit.py --profile "$profile" case export "$package" --with-materials --registered --json
+```
+
+Проверьте список файлов `materials` и пропуски `gaps`. Подставьте значение `sha256` плана вместо `PLAN_SHA256`.
+
+```sh
+python3 -IB -X utf8 toolkit.py --profile "$profile" case export "$package" --with-materials --registered --json --approve PLAN_SHA256
+python3 -IB -X utf8 toolkit.py --workspace "$dest" case inspect "$package" --with-materials --json
+```
+
+Сверьте список файлов и хеши. Теперь возьмите `sha256` из ответа **`case inspect`** для `INSPECT_SHA256`. Пропущенные файлы нельзя восстановить из реестров.
+
+```sh
+python3 -IB -X utf8 toolkit.py --workspace "$dest" case import "$package" INSPECT_SHA256 --with-materials --json
+python3 -IB -X utf8 toolkit.py --workspace "$dest" case audit --json
+python3 -IB -X utf8 toolkit.py --workspace "$dest" project open --json --brief
+```
+
+Сравните `links.registered_bytes_verified` и `links.components_verified` с исходным делом. Если требуется `refresh_index` и индекса ещё нет, выполните `index refresh --initialize` для новой папки и снова откройте её. Храните отдельно историю Kit, дерево и непривязанные материалы. Для восстановления истории нужен снимок базы.
+
 ## Резервная копия
 
 Перед существенной правкой и после завершения работы выполните

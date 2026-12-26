@@ -388,6 +388,40 @@ python3 -IB -X utf8 toolkit.py --workspace "$w" case export "$HOME/Case-Checked"
 
 For an exact copy of the imported relationship register, add `--original-relations` to `case export` and choose a new folder. If later changes prevent a lossless reversal, use `store history registers/relationship-register.csv` to locate the original revision. The source folder and GEDCOM stay untouched.
 
+### Move a case with its documents
+
+Plain `case export` keeps references to scans. To open the files in the new case, start from the **original case that still has the documents**. In this example `profile` points to its trusted profile. If you open it directly, replace `--profile "$profile"` in both export commands with `--workspace "$w"` pointing to the original case. Create a private folder outside the workspace. If this name is taken, choose a new one.
+
+```sh
+transfer="$HOME/Kit-Transfer"
+mkdir -m 700 "$transfer"
+```
+
+Check that the folder was created with mode `0700`. Even the preview with `--registered` reads explicitly pinned files inside nested register groups. Use it only when reading and transferring these files is authorized.
+
+```sh
+package="$transfer/Case-Package"
+dest="$transfer/Case-Working-Copy"
+python3 -IB -X utf8 toolkit.py --profile "$profile" case export "$package" --with-materials --registered --json
+```
+
+Review the file list in `materials` and the omissions in `gaps`. Replace `PLAN_SHA256` with the plan’s `sha256`.
+
+```sh
+python3 -IB -X utf8 toolkit.py --profile "$profile" case export "$package" --with-materials --registered --json --approve PLAN_SHA256
+python3 -IB -X utf8 toolkit.py --workspace "$dest" case inspect "$package" --with-materials --json
+```
+
+Compare file lists and hashes. Use the `sha256` from **`case inspect`** for `INSPECT_SHA256`. Registers alone cannot reconstruct missing files.
+
+```sh
+python3 -IB -X utf8 toolkit.py --workspace "$dest" case import "$package" INSPECT_SHA256 --with-materials --json
+python3 -IB -X utf8 toolkit.py --workspace "$dest" case audit --json
+python3 -IB -X utf8 toolkit.py --workspace "$dest" project open --json --brief
+```
+
+Compare `links.registered_bytes_verified` and `links.components_verified` with the original case. For `refresh_index` when no index exists yet, run `index refresh --initialize` in the new workspace and reopen it. Keep Kit history, the tree and unregistered files separately. Restoring history requires a database snapshot.
+
 ## Backup and restore
 
 Before significant edits and after each session run
