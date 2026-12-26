@@ -46,7 +46,9 @@ Two ways to save time and context on 100 known IDs, with the same 947 matches.
 
 **Old exports and notes.** On first use, Kit skips software and models, screens logs and JSON for research leads and checks backup contents for duplicates. It can repair unambiguous child–family backlinks in a separate copy. Earlier exports stay in history. Kit keeps them out of the selected tree and does not ask you to reconsider old hypotheses.
 
-**Recovery on a real project copy.** An agent checked the source and contents of six additional files, bringing verified links from 52 to 58 of 89. The remaining 31 include references without a local original and candidates requiring review. A file match alone cannot establish kinship.
+**Recovery in a blind trial.** On a private copy, an agent checked six more files against their content and sources, raising verified links from 52 to 58 of 89. Kit also checks a saved digest when an earlier case has a missing scan. A matching file alone cannot establish kinship.
+
+**One village, several families.** Kit located all 474 event-place citations in the selected GEDCOM. The 164 distinct spellings remain leads. Use [a place card](MANUAL.md#historical-geography) to record changes in name, district or parish once, with dates and source pages. A page checked for one family stays open for the others.
 
 **Ready for local work?** After migration, check `transfer_verified` and `local_work_ready`. You can work on the verified subset while `optional_review` lists outstanding items. Keep both folders and the original receipt until review is complete. A successful import refreshes an existing index. If that step fails after the write, keep the reported revision and check the index before continuing.
 
@@ -88,13 +90,13 @@ On an Intel Mac, we measured two known terms in one pass and five successive que
 
 | Files | Full files | Lines | Kit | Scan | Kit batch | 5 scans | Kit session |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 253 | 490 | 1301 | 575 |
-| 10000 | 5071 | 717 | 889 | 887 | 1464 | 5064 | 1544 |
-| 50000 | 5071 | 717 | 889 | 8474 | 4459 | 17913 | 5178 |
+| 1000 | 4951 | 711 | 877 | 253 | 503 | 1301 | 550 |
+| 10000 | 5071 | 717 | 889 | 817 | 1310 | 4108 | 1425 |
+| 50000 | 5071 | 717 | 889 | 4887 | 4704 | 18193 | 5571 |
 
 <!-- KRK benchmark 0.1.0-rc.3 -->
 
-One verified session answered five successive questions **2.3–3.5× faster** than five scans. For two known terms, direct search was faster at 1,000 and 10,000 files. Kit's batch led at 50,000 in this run. The two scans took 7.11 and 9.84 s, and the lead reversed in an earlier run on the same fixtures. Single-batch speed depends on the machine and cache state. Kit used about **82% fewer response tokens** than sending whole matching files. A line filter returned fewer tokens still. Kit also reports the revision and checks whether each matching file has changed. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
+One verified session answered five successive questions **2.4–3.3× faster** than five scans. For two known terms, direct search was faster at 1,000 and 10,000 files. At 50,000, the 0.18 s difference was smaller than the variation between direct scans (4.50 and 5.27 s). Kit used about **82% fewer response tokens** than sending whole matching files. A line filter returned fewer tokens still. Kit also reports the revision and checks whether each matching file has changed. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
 
 </details>
 
