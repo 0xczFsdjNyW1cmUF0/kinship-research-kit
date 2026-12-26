@@ -132,6 +132,7 @@
 !/tools/places.py
 !/tools/place_cards.py
 !/tools/place_discovery.py
+!/tools/place_report.py
 !/tools/test_places.py
 !/tools/reconcile.py
 !/tools/test_reconcile.py

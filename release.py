@@ -37,7 +37,7 @@ tools/link_discovery.py
 tools/link_media.py
 tools/link_repair.py
 tools/reconcile.py tools/test_reconcile.py
-tools/places.py tools/place_cards.py tools/place_discovery.py tools/test_places.py
+tools/places.py tools/place_cards.py tools/place_discovery.py tools/place_report.py tools/test_places.py
 tools/link_archive.py
 tools/image_compare.swift
 tools/helper_skills.py

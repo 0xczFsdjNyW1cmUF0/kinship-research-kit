@@ -21,6 +21,10 @@ def options(args):
     p.add_argument("--brief",action="store_true",help="omit user text and paths")
     command = p.add_mutually_exclusive_group()
     command.add_argument("--discover",action="store_true",help="find unreviewed local mentions including stored-only documents")
+    command.add_argument("--from-report",nargs=2,metavar=("DIR","SHA256"),help="read a pinned discovery snapshot, without claiming current source verification")
+    p.add_argument("--report",metavar="NEW_DIR",help="save all discovery pages privately in one checked pass")
+    p.add_argument("--contains",action="append",default=[],metavar="TEXT",help="match any of these spellings within saved excerpts")
+    p.add_argument("--location-offset",type=int,help="read the next 100 locations per selected hit in a saved report")
     command.add_argument("--batch",action="store_true",help="read one JSON array of questions on stdin")
     command.add_argument("--record",nargs=2,metavar=("INPUT","SHA256"),help="preview one reviewed place card")
     p.add_argument("--documents",action="store_true",help="include active case files and existing OCR on discovery or verify local sources")
@@ -34,9 +38,21 @@ def options(args):
         p.add_argument("--"+option)
     p.add_argument("--year",type=int)
     p.add_argument("--pages",nargs=2,type=int,metavar=("FIRST","LAST"))
-    p.add_argument("--offset",type=int,default=0)
-    p.add_argument("--limit",type=int,default=25)
+    p.add_argument("--offset",type=int)
+    p.add_argument("--limit",type=int)
     a = p.parse_args(args)
+    if ((a.contains or a.location_offset is not None) and not a.from_report
+            or a.location_offset is not None and (a.brief or a.location_offset<0)
+            or len(a.contains)>100):
+        p.error("check saved report filters and location offset")
+    if a.report is not None:
+        if not (a.report and a.discover and a.offset is None and a.limit is None):
+            p.error("a complete discovery report requires a new folder and no page options")
+        a.brief = True
+    if a.offset is None:
+        a.offset = 0
+    if a.limit is None:
+        a.limit = 25
     if (a.pdf and not (a.documents and a.discover) or a.history and not a.discover
             or a.tree and not a.discover or a.also and not (a.name and a.discover and len(a.also)<=99)
             or (a.apply is not None or a.previous is not None) and not a.record
@@ -187,7 +203,7 @@ def record(a,r,app,db,cards,policy,root,guard,resolve,people,report,scope):
     report.update(revision=version,written=True,ready=True,next_action="review_place_chronology")
 
 
-def run(a,r,app,db,recheck):
+def run(a,r,app,db,recheck,output=None):
     cards = app.load("place_cards",r.ROOT)
     rules = app.load("reconcile",r.ROOT)
     root,policy = r.workspace_id(),rules.context(r,app)
@@ -202,14 +218,19 @@ def run(a,r,app,db,recheck):
                   written=False,coverage_complete=False,automatic_claims=False)
     resolve,live,scope = sources(r,app,db,scan,retired,a.documents and not a.discover,cards)
     roots = r.case_format["other_roots"](scan["files"])
-    def guard():
+    def guard(*,finished=False):
         recheck()
-        require(policy==rules.context(r,app) and root==r.workspace_id()
-                and r.read(app.MARK,exact=True)==app.manifest(r))
+        require(policy==rules.context(r,app) and root==r.workspace_id())
         db.check_paths()
-        if a.apply or live:
+        if finished or a.apply or live:
+            # discover also checks the workspace marker against the archive.
             current,existing,_ = app.load("register_sync",r.ROOT).discover(r,app)
             require(existing and r.case_format["other_roots"](current["files"])==roots)
+        else:
+            require(r.read(app.MARK,exact=True)==app.manifest(r))
+        if finished and a.tree:
+            require(a.tree[0] in app.load("intake",r.ROOT).scope(r,app,scan=current)["trees"]
+                    and r.sha(r.read(a.tree[0],exact=True))==a.tree[1])
         if live:
             require(r.verified_digests(live,limit=128*1024**2)==live)
     guard()
@@ -218,7 +239,11 @@ def run(a,r,app,db,recheck):
         require(query.keys()<={"name","year"})
         for variant in a.also:
             cards.question({"name":variant},r)
-        report.update(app.load("place_discovery",r.ROOT).discover(a,db,r,app,scan,retired,cards,live))
+        report.update(app.load("place_discovery",r.ROOT).discover(a,db,r,app,scan,retired,cards,live,output))
+        if output:
+            output.finish(report,root,policy,a)
+        elif report["total"]>a.limit or report["stats"].get("unread_total",0)>a.limit or report.get("more_locations"):
+            report["complete_report_option"] = ["--report","NEW_PRIVATE_DIRECTORY"]
     else:
         reg = r.review["registers"](db,r.boundary,r.REGISTERS)
         people = cards.person_index((row for *_,row in reg.get("people",())),
@@ -241,17 +266,30 @@ def run(a,r,app,db,recheck):
             else:
                 report.update(answer(query))
             report["next_action"] = "review_local_evidence" if report["ready"] else "review_matches_sources_and_dates"
-    guard()
+    guard(finished=True)
     if not report["written"]:
         db.rollback()
         require(r.revision(db)==base)
+    if output:
+        output.publish(report)
     return report
 
 
 def main(args,r,app,recheck):
     a = options(args)
     with closing(r.connect(r.DB,write=a.apply is not None)) as db:
-        report = run(a,r,app,db,recheck)
+        if a.from_report:
+            cards = app.load("place_cards",r.ROOT)
+            require(not a.documents and all(getattr(a,k) is None for k in cards.QUESTIONS))
+            for value in a.contains:
+                cards.question({"name":value},r)
+                require(cards.fold(value))
+            report = app.load("place_report",r.ROOT).read(a,r,app,db,recheck)
+        elif a.report:
+            output = app.load("place_report",r.ROOT).staging(a.report,r,app)
+            report = run(a,r,app,db,recheck,output)
+        else:
+            report = run(a,r,app,db,recheck)
     code = 0
     if report["written"] and not app.load("project_flow",r.ROOT).after_write(r,app,recheck,report):
         code = 2

@@ -152,6 +152,229 @@ class Places(unittest.TestCase):
         self.assertFalse(safe["coverage_complete"])
         self.assertFalse(safe["automatic_claims"])
 
+    def test_report_pages_match_discovery_without_rechecking_the_archive(self):
+        self.start()
+        tree = self.w/"tree.ged"
+        tree.write_bytes(("0 HEAD\n0 @I1@ INDI\n1 NAME One\n1 BIRT\n2 DATE 19 JAN 1895\n"
+                          "2 PLAC Дальнее\n0 TRLR\n").encode())
+        (self.w/"other.txt").write_bytes(self.body)
+        (self.w/"unread.jpg").write_bytes(b"not an image")
+        (self.w/"history.txt").write_bytes(self.body)
+        args = ["--discover","--documents","--history","--tree",tree.name,sha256(tree.read_bytes()).hexdigest()]
+        full = self.places(*args)
+        self.assertIn("Дальнее",str(full["hits"]))
+        self.assertTrue(full["unread"])
+        self.assertTrue(any(len(x["locations"])>=4 for x in full["hits"]))
+        out = self.home/"Свод мест"
+        saved = self.places(*args,"--report",out,profile=True)
+        self.assertTrue(saved["report_written"])
+        self.assertFalse(saved["written"])
+        self.assertFalse(saved["coverage_complete"])
+        for token in ("hits","unread","Бѣлое","history.md","unread.jpg",out.name):
+            self.assertNotIn(token,saved if token in ("hits","unread") else str(saved))
+        pin = sha256((out/"manifest.json").read_bytes()).hexdigest()
+        self.assertEqual(saved["report_sha256"],pin)
+        if os.name!="nt":
+            self.assertTrue(all(not path.stat().st_mode & 0o077 for path in [out,*out.iterdir()]))
+        read = ["--from-report",out,pin]
+        pages = [self.places(*read,"--limit","1","--offset",str(n)) for n in range(
+                 max(len(full["hits"]),len(full["unread"])))]
+        for key in ("hits","unread"):
+            self.assertEqual([x for page in pages for x in page[key]],full[key])
+        for key in ("stats","gaps","topics","references","revision","total","documents"):
+            self.assertEqual(full[key],pages[0][key])
+        self.assertEqual(pages[0]["next_offset"],1)
+        self.assertIsNone(pages[-1]["next_offset"])
+        self.assertTrue(pages[0]["snapshot_only"])
+        self.assertFalse(pages[0]["live_verified"])
+        compact = self.places(*read,"--brief")
+        self.assertNotIn("hits",compact)
+        self.assertNotIn("unread",compact)
+        self.assertNotIn("history.md",str(compact))
+        (self.w/"history.txt").write_bytes(b"changed")
+        self.assertEqual(self.places(*read)["hits"],full["hits"])
+        self.assertNotEqual(self.places(*args)["hits"],full["hits"])
+        self.save(self.card())
+        self.places(*read,ok=False)
+
+    def test_report_is_private_pinned_scoped_and_never_partially_published(self):
+        self.start()
+        out = self.home/"report"
+        args = ["--discover","--report",out]
+        for other in (["--report",out],["--discover","--report",self.w/"nested"],
+                      [*args,"--limit","3"],[*args,"--offset","1"],[*args,"--tree","absent.ged","0"*64]):
+            self.places(*other,ok=False)
+            self.assertFalse(out.exists())
+            self.assertFalse((self.w/"nested").exists())
+        saved = self.places(*args,"--brief")
+        pin = saved["report_sha256"]
+        read = ["--from-report",out,pin]
+        self.places(*args,ok=False)
+        self.places("--from-report",out,"0"*64,ok=False)
+        self.places(*read,"--documents",ok=False)
+        self.places(*read,"--name","Белое",ok=False)
+        self.places(*read,"--year","1895",ok=False)
+        clone = self.home/"other case"
+        self.cli("case","import",self.src,self.inspect(),root=clone)
+        self.places(*read,root=clone,ok=False)
+        children = list(out.glob("*.jsonl"))
+        self.assertTrue(children)
+        with children[-1].open("ab") as stream:
+            stream.write(b"\n")
+        self.places(*read,"--brief",ok=False)
+
+    def test_report_empty_and_filtered(self):
+        self.start()
+        for name,count in (("Белое",1),("Несуществующее",0)):
+            path = self.home/name
+            info = self.places("--discover","--name",name,"--year","1895","--report",path)
+            back = self.places("--from-report",path,info["report_sha256"])
+            self.assertEqual(back["total"],count)
+            self.assertEqual(back["hits"],self.places("--discover","--name",name,"--year","1895")["hits"])
+            self.assertFalse(back["automatic_claims"])
+            self.assertTrue(back["filtered"])
+            self.assertTrue(back["name_filter"])
+            self.assertTrue(back["year_filter"])
+
+    def test_report_rejects_untrusted_counts_and_nested_values(self):
+        self.start()
+        out = self.home/"report"
+        self.places("--discover","--report",out)
+        manifest = out/"manifest.json"
+        clean = manifest.read_bytes()
+        for field,value in (("stats",{"unread_total":0,"sentinelValue":1}),("gaps",{"oversize":"sentinelValue"}),
+                            ("revision",True),("total",-1),("include_tree","sentinelValue")):
+            changed = json.loads(clean)
+            changed["summary"][field] = value
+            manifest.write_text(json.dumps(changed),encoding="utf-8")
+            failure = self.cli("project","places","--json","--brief","--from-report",out,
+                               sha256(manifest.read_bytes()).hexdigest(),ok=False)
+            self.assertNotIn("sentinelValue",failure)
+
+    def test_report_verifies_off_page_parts_even_for_one_hit(self):
+        self.start()
+        lines = ("Село Лесное 1895, лист "+str(i)+" "+"я"*80+"\n" for i in range(5000))
+        (self.w/"long.txt").write_text("".join(lines),encoding="utf-8")
+        out = self.home/"report"
+        result = self.places("--discover","--documents","--report",out)
+        self.assertGreater(result["report_parts"],1)
+        read = ["--from-report",out,result["report_sha256"],"--limit","1"]
+        first = self.places(*read)
+        self.assertGreaterEqual(first["total"],5000)
+        self.assertEqual(len(first["hits"]),1)
+        tail = sorted(out.glob("*.jsonl"))[-1]
+        tail.write_bytes(b"{}")
+        self.places(*read,ok=False)
+
+    @unittest.skipIf(os.name=="nt","POSIX directory handle")
+    def test_report_directory_swap_does_not_redirect_a_write(self):
+        import place_report
+        import boundary
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        stage = self.home/"tmp"/"snapshot"
+        stage.mkdir(parents=True)
+        moved = self.home/"old"
+        outside = self.home/"other"
+        outside.mkdir()
+        r = SimpleNamespace(sha=lambda raw:sha256(raw).hexdigest(),
+                            boundary={"windows":None,"restricted":boundary.restricted,"location":boundary.location})
+        app = SimpleNamespace(check_folder=lambda path:None)
+        target = self.home/"result"
+        obj = place_report.Output(r,app,target,stage,self.home.stat())
+        real = os.open
+        def intercepted(path,*args,**kwargs):
+            fd = real(path,*args,**kwargs)
+            if path==stage:
+                stage.rename(moved)
+                stage.symlink_to(outside,target_is_directory=True)
+            return fd
+        with patch.object(place_report,"folder",return_value=target),patch.object(os,"open",side_effect=intercepted):
+            obj.save("test.json",b"fixture")
+            with self.assertRaises(ValueError):
+                obj.save("second.json",b"fixture")
+        self.assertFalse(list(outside.iterdir()))
+        self.assertEqual((moved/"test.json").read_bytes(),b"fixture")
+        self.assertFalse(target.exists())
+
+    def test_report_preserves_other_files_after_directory_replacement(self):
+        import place_report
+        import boundary
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        r = SimpleNamespace(boundary={"location":boundary.location})
+        app = SimpleNamespace(check_folder=lambda path:None)
+        destination = self.home/"results"
+        with patch.object(place_report,"folder",return_value=destination):
+            output = place_report.staging(destination,r,app)
+            replacement = output.stage
+            replacement.rename(self.home/"old")
+            replacement.mkdir(mode=0o700)
+            original = replacement/"original.md"
+            original.write_bytes(b"keep")
+            with self.assertRaises(ValueError):
+                output.check()
+            self.assertTrue(original.is_file())
+            self.assertEqual(original.read_bytes(),b"keep")
+            self.assertFalse(destination.exists())
+
+    def test_report_scope_change_while_saving_stored_only_results(self):
+        from contextlib import closing
+        import runpy
+        from types import SimpleNamespace
+        self.start()
+        app = SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
+        r = app.load("research",self.w)
+        places = app.load("places",self.w)
+        target = self.home/"results"
+        args = places.options(["--discover","--report",str(target),"--json"])
+        output = app.load("place_report",self.w).staging(target,r,app)
+        finish = output.finish
+        marker = self.w/"sources/foreign.ged"
+        def changed(*params):
+            finish(*params)
+            marker.write_bytes(b"foreign case marker")
+        output.finish = changed
+        with closing(r.connect(r.DB)) as db,self.assertRaises(ValueError):
+            places.run(args,r,app,db,lambda:None,output)
+        self.assertTrue(marker.exists())
+        self.assertFalse(target.exists())
+
+    def test_report_repeated_locations_and_private_excerpt_search(self):
+        self.start()
+        text = ("Село Весёлое, волость 1891.\n"*211 + "Село "+("я"*360)+" дальнее 1895\n").encode()
+        for name in ("a.txt","b.txt","c.txt"):
+            (self.w/name).write_bytes(text)
+        out = self.home/"index"
+        args = ["--discover","--documents"]
+        live = self.places(*args)
+        info = self.places(*args,"--report",out)
+        read = ["--from-report",out,info["report_sha256"]]
+        self.assertEqual(self.places(*read)["hits"],live["hits"])
+        filtered = [*read,"--contains","веселое"]
+        view = self.places(*filtered)
+        self.assertEqual((view["matched_total"],view["total"]),(1,live["total"]))
+        self.assertEqual(view["truncated_excerpts"],1)
+        self.assertEqual(self.places(*read,"--contains","дальнее")["matched_total"],0)
+        self.assertNotIn("веселое",str(self.places(*filtered,"--brief")))
+        offsets = []
+        found = []
+        while True:
+            hit, = view["hits"]
+            self.assertEqual(hit["locations_total"],633)
+            self.assertLessEqual(len(hit["locations"]),100)
+            found.extend((i["path"],i["line"]) for i in hit["locations"])
+            pos = hit["next_location_offset"]
+            if pos is None:
+                break
+            self.assertEqual(pos,len(found))
+            self.assertNotIn(pos,offsets)
+            offsets.append(pos)
+            view = self.places(*filtered,"--location-offset",str(pos))
+        self.assertEqual(found,[(name,n) for name in ("a.txt","b.txt","c.txt") for n in range(1,212)])
+        self.places(*read,"--location-offset","-1",ok=False)
+        self.places("--discover","--contains","село",ok=False)
+
     def test_review_and_exchange(self):
         self.start()
         args = self.record(self.card())

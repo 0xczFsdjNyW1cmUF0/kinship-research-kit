@@ -91,17 +91,30 @@ def private(path, directory=False):
 
 
 @contextmanager
-def locked_file(path):
-    """Pin each private directory against renames and deny writes while reading."""
+def locked_directory(path):
+    """Keep ancestors and a private directory open without delete sharing."""
     local_path(path)
     with ExitStack() as stack:
         try:
-            for parent in reversed(path.parents):
+            for parent in (*reversed(path.parents),path):
                 handle = win32file.CreateFile(str(parent), 0, 3, None, 3,
                                               0x02000000 | 0x00200000, None)
                 stack.callback(handle.Close)
                 reject_reparse(parent.lstat())
-            private(path.parent, directory=True)
+            before = private(path,directory=True)
+            yield before
+            if not os.path.samestat(before,private(path,directory=True)):
+                raise ValueError("private directory replaced")
+        except pywintypes.error as exc:
+            raise ValueError("cannot pin Windows directory") from exc
+
+
+@contextmanager
+def locked_file(path):
+    """Pin each private directory against renames and deny writes while reading."""
+    local_path(path)
+    with locked_directory(path.parent), ExitStack() as stack:
+        try:
             before = private(path)
             handle = win32file.CreateFile(str(path), 0x80000000, 1, None, 3, 0x00200000, None)
             fd = msvcrt.open_osfhandle(handle.Detach(), os.O_RDONLY | os.O_BINARY)

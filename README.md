@@ -113,6 +113,7 @@ Ask your agent to follow [setup](AGENT-SETUP.md), run `project open --json` and 
 | Review a claim and its search history | `investigate --registered`, stdin `{"claim":"C1"}` | `"repeat_decision":"not_checked"` |
 | Check a historical copy separately | `sync-registers --all --recover-from OLD --into NEW --json` | `"written":false` |
 | Find place research, even without a family tree | `project places --discover --json --brief` | `"automatic_claims":false` |
+| [Check several spellings in one saved survey](MANUAL.md#review-a-large-collection-in-one-pass) | `project places --from-report DIR SHA256 --contains Белое --contains Зимное --json` | `"snapshot_only":true` |
 | Check a reviewed parish for a birth | `project places --name Белое --year 1895 --event birth --faith orthodox --json` | `"parish_supported":true` in the [worked example](MANUAL.md) |
 | Preview local matches for unbound records | `project reconcile --brief --json` | `"written":false` |
 | Check one claim’s files | `lookup --claim C1 --registered` | `"primary_verified":1` |

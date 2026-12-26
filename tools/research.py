@@ -358,19 +358,7 @@ def _validate_contents(db, *, writing=False, history=None):
                     raise ValueError('baseline mismatch')
         elif ZIP.exists():
             raise ValueError('missing baseline')
-    retired={}
-    if db.execute("select 1 from sqlite_master where type='table' and name='archived_paths'").fetchone():
-        for key,digest,base,latest in db.execute("""
-            select a.path,a.digest,bv.digest,cv.digest from archived_paths a
-            left join baseline b on b.path=a.path
-            left join versions bv on bv.id=b.id
-            left join current c on c.path=a.path
-            left join versions cv on cv.id=c.id"""):
-            if not key or not digest or digest!=base or digest!=latest:
-                raise ValueError('inconsistent archived path')
-            retired[key]=digest
-    if sha(json.dumps(retired,sort_keys=True).encode())!=ARCHIVE_SIGNATURE:
-        raise ValueError('incomplete archive register')
+    retired = checked_retired_paths(db)
     validate_case(db)
     previous={}
     history = history or events["History"]()
@@ -384,6 +372,24 @@ def _validate_contents(db, *, writing=False, history=None):
             raise ValueError('card metadata or ancestry mismatch')
         previous[key]=vid
     return set(retired) | archived
+
+
+def checked_retired_paths(db):
+    """Bind the baseline and latest versions to the selected archive profile."""
+    retired={}
+    if db.execute("select 1 from sqlite_master where type='table' and name='archived_paths'").fetchone():
+        for key,digest,base,latest in db.execute("""
+            select a.path,a.digest,bv.digest,cv.digest from archived_paths a
+            left join baseline b on b.path=a.path
+            left join versions bv on bv.id=b.id
+            left join current c on c.path=a.path
+            left join versions cv on cv.id=c.id"""):
+            if not key or not digest or digest!=base or digest!=latest:
+                raise ValueError('inconsistent archived path')
+            retired[key]=digest
+    if sha(json.dumps(retired,sort_keys=True).encode())!=ARCHIVE_SIGNATURE:
+        raise ValueError('incomplete archive register')
+    return retired
 
 @contextmanager
 def archive_stream():

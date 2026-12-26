@@ -91,6 +91,8 @@ Use the trusted installation and the copy's profile. Preserve owner instructions
 
 Check `project places --discover --json --brief` for local research even without a person register. On authorized inputs add `--documents` for active files and cached OCR, `--history` for earlier versions, or `--tree PATH SHA256` for a reviewed GEDCOM. Privately page through both hit and unread lists without `--brief`. Filter by `--name`, repeated `--also` and `--year`. A lead needs inspection of the original. Never turn a printed index, an OCR guess or an unreadable page into a verified event.
 
+For many pages or names, add `--report NEW_PRIVATE_DIR` to one authorized discovery pass. Keep `report_sha256` separately. Read with `project places --from-report DIR SHA256 --json` and optional repeated `--contains TEXT`. Check both page offsets and each hit's `next_location_offset` with `--location-offset`. The snapshot contains private excerpts and locators even when stdout is brief. Match only within the saved 360-character excerpts. Verify original sources before recording.
+
 Use a separate [place card](examples/place-card.json) per settlement, with scoped dates, source hashes and locators. Follow the [manual](MANUAL.md) for recording. Check `project places --name NAME --year YEAR --faith FAITH --event EVENT --json` or pass up to 100 questions in an array to `project places --batch --json`. Distinguish civil jurisdiction, parish, book and personal coverage. Check conflicts and remaining pages. Keep homonyms separate. A place-only search in the skill can leave `target_person_ids` empty. No automatic attribution or negative conclusion.
 
 

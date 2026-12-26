@@ -113,6 +113,7 @@
 | Проверить утверждение и историю поиска | `investigate --registered`, на входе `{"claim":"C1"}` | `"repeat_decision":"not_checked"` |
 | Проверить старую копию отдельно | `sync-registers --all --recover-from OLD --into NEW --json` | `"written":false` |
 | Найти исследования мест даже без дерева | `project places --discover --json --brief` | `"automatic_claims":false` |
+| [Найти несколько названий в сохранённом отчёте](MANUAL.ru.md#как-разобрать-большой-архив-за-один-проход) | `project places --from-report DIR SHA256 --contains Белое --contains Зимное --json` | `"snapshot_only":true` |
 | Уточнить приход на год рождения | `project places --name Белое --year 1895 --event birth --faith orthodox --json` | `"parish_supported":true` в [учебном примере](MANUAL.ru.md) |
 | Найти файлы для записей без привязки | `project reconcile --brief --json` | `"written":false` |
 | Сверить файлы утверждения | `lookup --claim C1 --registered` | `"primary_verified":1` |

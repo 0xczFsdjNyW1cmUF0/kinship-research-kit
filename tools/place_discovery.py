@@ -29,6 +29,7 @@ REJECT = re.compile(
 IMAGES = {".png",".jpg",".jpeg",".tif",".tiff",".djvu",".heic",".webp"}
 PLAIN = {".md",".markdown",".txt"}
 MAX_LINE = 4096
+LOCATIONS = 100
 
 
 def topics(text):
@@ -104,8 +105,9 @@ def ocr_index(r,app,index):
 
 
 class Leads:
-    def __init__(self,a,r,reader,cards):
+    def __init__(self,a,r,reader,cards,output=None):
         self.a,self.r,self.reader,self.cards = a,r,reader,cards
+        self.output = output
         self.names = None
         if a.name:
             words = {cards.fold(n) for n in [a.name]+a.also}
@@ -113,17 +115,19 @@ class Leads:
                 raise ValueError("empty place alias")
             self.names = re.compile(r"(?<!\w)(?:"+"|".join(re.escape(n) for n in sorted(words))+r")(?!\w)")
         self.gaps,self.stats,self.subjects = Counter(),Counter(),Counter()
-        self.seen,self.groups,self.gathered = {},set(),{}
+        self.seen,self.groups,self.gathered = {},{},{}
         self.unread,self.roots = [],set()
 
     def missed(self,key,reason):
         self.gaps[reason] += 1
         a = self.a
+        if self.output:
+            self.output.emit("unread",self.stats["unread_total"],dict(path=key,reason=reason))
         if not a.brief and a.offset<=self.stats["unread_total"]<a.offset+a.limit:
             self.unread.append(dict(path=key,reason=reason))
         self.stats["unread_total"] += 1
 
-    def add(self,text,original,ref,*,explicit=False,dates=""):
+    def add(self,text,original,ref,*,explicit=False,dates="",doc=None):
         if len(text)>MAX_LINE:
             self.gaps["long_lines"] += 1
             return
@@ -148,14 +152,23 @@ class Leads:
         pin = self.r.sha(text.encode())
         if pin not in self.groups:
             self.subjects.update(kinds)
-            if not a.brief and a.offset<=len(self.groups)<a.offset+a.limit:
-                self.gathered[pin] = dict(line_sha256=pin,topics=kinds,excerpt=excerpt[:360],
-                                          truncated=len(excerpt)>360,locations=[])
-            self.groups.add(pin)
+            pos = len(self.groups)
+            self.groups[pin] = pos
+            if self.output or not a.brief and a.offset<=pos<a.offset+a.limit:
+                hit = dict(line_sha256=pin,topics=kinds,excerpt=excerpt[:360],truncated=len(excerpt)>360)
+                if self.output:
+                    self.output.emit("hit",pos,hit)
+                else:
+                    self.gathered[pin] = dict(hit,locations=[],locations_total=0)
+        if self.output:
+            self.output.emit("ref",self.groups[pin],doc,original,ref)
         self.stats["references"] += 1
         self.roots.add(original["path"])
         if pin in self.gathered:
-            self.gathered[pin]["locations"].append(dict(original,**ref))
+            hit = self.gathered[pin]
+            hit["locations_total"] += 1
+            if len(hit["locations"])<LOCATIONS:
+                hit["locations"].append(dict(original,**ref))
         return pin
 
     def tree(self,key,digest,fields):
@@ -195,18 +208,26 @@ class Leads:
             if original_ref["matched"]:
                 self.roots.add(key)
                 self.stats["references"] += original_ref["matched"]
+                if self.output:
+                    self.output.emit("copy",original_ref["doc"],original)
+                for pin,total in original_ref["counts"].items():
+                    self.gathered[pin]["locations_total"] += total
                 for pin,ref in original_ref["selected"]:
-                    self.gathered[pin]["locations"].append(dict(original,**ref))
+                    locations = self.gathered[pin]["locations"]
+                    if len(locations)<LOCATIONS:
+                        locations.append(dict(original,**ref))
             if original_ref["gap"]:
                 self.missed(key,original_ref["gap"])
             return
-        cache = self.seen[identity] = dict(matched=0,selected=[],gap=None)
+        cache = self.seen[identity] = dict(matched=0,selected=[],counts=Counter(),gap=None,doc=len(self.seen))
         def record(text,**ref):
-            pin = self.add(text,original,ref)
+            pin = self.add(text,original,ref,doc=cache["doc"])
             if pin:
                 cache["matched"] += 1
                 if pin in self.gathered:
-                    cache["selected"].append((pin,ref))
+                    cache["counts"][pin] += 1
+                    if self.gathered[pin]["locations_total"]<=LOCATIONS:
+                        cache["selected"].append((pin,ref))
         def gap(reason):
             cache["gap"] = reason
             self.missed(key,reason)
@@ -264,10 +285,10 @@ class Leads:
                 record(line,extracted_line=number,format=source_type)
 
 
-def discover(a,db,r,app,scan,retired,cards,live):
+def discover(a,db,r,app,scan,retired,cards,live,output=None):
     reader = app.load("onboard_text",r.ROOT)
     allowed = safe_scope(r,app,scan)
-    data = Leads(a,r,reader,cards)
+    data = Leads(a,r,reader,cards,output)
     data.links = app.load("link_sources",r.ROOT)
     data.index = app.load("local_index",r.ROOT)
     data.ocr = ocr_index(r,app,data.index) if a.documents else {}
@@ -341,9 +362,6 @@ def discover(a,db,r,app,scan,retired,cards,live):
             grouped.setdefault(bound,[]).append(key)
         for bound,keys in sorted(grouped.items()):
             live.update(r.verified_digests(keys,limit=bound,consume=lambda k,b,h:data.inspect(k,b,h,"document")))
-    if a.tree and (a.tree[0] not in intake.scope(r,app)["trees"]
-                   or r.sha(r.read(a.tree[0],exact=True))!=a.tree[1]):
-        raise ValueError("changed GEDCOM input")
     end = a.offset+a.limit
     result = dict(total=len(data.groups),documents=len(data.roots),stored_only=len(data.roots & archive),
                   references=data.stats["references"],topics=dict(data.subjects),stats=dict(data.stats),
@@ -353,5 +371,8 @@ def discover(a,db,r,app,scan,retired,cards,live):
                   automatic_claims=False,coverage_complete=False,ready=True,
                   next_action="review_place_sources" if data.groups else "review_scope_and_unread_inputs")
     if not a.brief:
-        result.update(hits=list(data.gathered.values()),unread=data.unread)
+        for item in data.gathered.values():
+            item["next_location_offset"] = LOCATIONS if item["locations_total"]>LOCATIONS else None
+        result.update(hits=list(data.gathered.values()),unread=data.unread,
+                      more_locations=any(item["next_location_offset"] for item in data.gathered.values()))
     return result

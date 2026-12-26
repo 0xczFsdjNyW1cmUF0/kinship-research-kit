@@ -340,6 +340,15 @@ class Workspace(unittest.TestCase):
             self.assertFalse(error["ready"])
             self.assertNotIn(pin,str(error))
         self.invoke("--profile",profile,"store","verify","--live")
+        report=self.home/"place-leads"
+        result=json.loads(self.invoke("--profile",profile,"project","places","--discover",
+                                      "--report",report,"--json"))
+        replay=("project","places","--from-report",report,result["report_sha256"],"--json")
+        self.assertTrue(json.loads(self.invoke("--profile",profile,*replay))["snapshot_only"])
+        self.call(*replay,root=target,ok=False)
+        other=self.home/"wrong-pin.json"
+        other.write_text(json.dumps({"workspace":str(target),"archived_paths_sha256":"0"*64}))
+        self.invoke("--profile",other,*replay,ok=False)
         self.assertFalse((target/"RESEARCH-PLAN.md").exists())
         self.assertFalse((target/".agents/local.md").exists())
         self.assertIn("fixture",self.invoke("--profile",profile,"store","read",".agents/local.md"))

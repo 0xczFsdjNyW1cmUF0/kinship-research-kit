@@ -379,6 +379,28 @@ The first command counts leads in saved material, including stored copies whose 
 
 Follow `next_offset` and `next_unread_offset` independently with `--offset`. Check the original line or field, page or frame. An extracted line refers to the extracted text. Read uncertain handwriting yourself. Discovery groups identical wording and keeps locations. It never writes a historical conclusion. A missing result can mean a file was skipped or text was unreadable.
 
+### Review a large collection in one pass
+
+If you want several pages or several spellings, keep the full discovery result in a new private folder outside the workspace. The following example uses a POSIX shell and a local home directory outside cloud sync. When using a profile, use the same `--profile` for every step.
+
+```sh
+umask 077
+parent=$(mktemp -d "$HOME/Place-Review.XXXXXXXX")
+python3 -IB -X utf8 toolkit.py --workspace "$w" project places --discover --documents --history --report "$parent/first" --json
+```
+
+Check `report_written`. Keep `report_sha256` separately and use it in place of `REPORT_SHA` below. Even with `--brief` the files contain **private excerpts and paths**. Existing destinations are refused. Choose the documents, tree and dates before saving. Omit page options when creating the report.
+
+After an interrupted or refused write, a private `.place-review-*` folder may remain beside the intended destination. Keep it for diagnosis. Only use a completed report with its separately saved digest.
+
+```sh
+python3 -IB -X utf8 toolkit.py --workspace "$w" project places --from-report "$parent/first" REPORT_SHA --contains Белое --contains Зимное --json
+```
+
+- `matched_total` counts matching groups within `total`. Repeated `--contains` looks for **any** of the terms within saved excerpts. Kit folds case and historical spellings. Excerpts stop at 360 characters and mask links. Check `truncated_excerpts`. Use fresh discovery with `--name` and `--also` for full lines.
+- Follow `next_offset` and `next_unread_offset` independently. Each group shows up to 100 locations. For more, repeat the same report page with `--location-offset` set to the group's `next_location_offset`. For a live page with `more_locations`, save the same discovery scope with `--report` first.
+- `snapshot_only: true` means that Kit checked the saved parts, workspace, profile, policy and revision. Loose files may have changed. Check the original before recording. After changes create a fresh report and retain the earlier one separately if needed.
+
 ### Try a village without a person
 
 Use the new practice workspace from [Your first note](#your-first-note) with the same `w`. Read the [fictional directory](examples/place-source.md) and [example card](examples/place-card.json). Run from the trusted Kit folder. Stop if either destination file or the practice review folder already exists. These commands use a POSIX shell.
