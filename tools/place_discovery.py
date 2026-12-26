@@ -21,6 +21,13 @@ PATTERNS = {name:re.compile(r"\b(?:"+expr+r")\b") for name,expr in SIGNALS.items
 YEAR = re.compile(r"(?<!\d)[12][0-9]{3}(?!\d)")
 YEARS = re.compile(r"(?<!\d)([12][0-9]{3})\s*(?:[-–—]|по|до|to)\s*([12][0-9]{3})(?!\d)")
 RELIGION = re.compile(r"православ|католи|лютеран|исповед|метрич|крещ|священ|конфесси|вероисповед")
+PARISH = re.compile(r"\bприход(?:а|у|е|ом|ы|ов|ам|ами|ах)?\b")
+ACCOUNTING = re.compile(r"\b(?:товар\w*|расход\w*|денег|выручк\w*)\b")
+OTHER_SENSE = re.compile(r"\b(?:доход\w*|денеж\w*|(?:после|до|времени|момента)\s+прихода)\b|"
+                         r"\bприход(?:а|ом)?\s+(?:весны|зимы|осени|лета|армии|войск|поезда|власти|врача)\b")
+VITAL = re.compile(r"\b(?:(?P<birth>рожд\w*|родивш\w*)|(?P<death>смерт\w*|умерш\w*|погребен\w*)|"
+                   r"(?P<marriage>венчан\w*|брак(?:а|е|и|ов|ах|осочетан\w*)?))\b")
+RECORD = re.compile(r"\b(?:книг\w*|запис\w*|выписк\w*|фонд\w*|архив\w*|опис[ьи]\w*|ф\.\s*\d+)\b")
 REJECT = re.compile(
     r"(?i)(?:^|\s)(?:sudo|exec|curl|python[0-9.]*|powershell|toolkit\.py|system:|assistant:|user:|"
     r"ignore (?:all |any )?(?:prior|previous)|игнориру\w*|запусти\w*|"
@@ -34,11 +41,12 @@ LOCATIONS = 100
 
 def topics(text):
     kinds = [name for name,pattern in PATTERNS.items() if pattern.search(text)]
-    if ("parish" not in kinds and re.search(r"\bприход(?:а|у|е|ом|ы|ов|ам|ами|ах)?\b",text)
-            and not re.search(r"\b(?:товар\w*|расход\w*|денег|выручк\w*)\b",text)
-            and ("settlement" in kinds or "civil" in kinds or RELIGION.search(text)
-                 or re.search(r"\b(?:к|в) приход[уе]?\b",text))):
-        kinds.append("parish")
+    if "parish" not in kinds and PARISH.search(text) and not ACCOUNTING.search(text):
+        events = {m.lastgroup for m in VITAL.finditer(text)} if YEAR.search(text) else set()
+        if ("settlement" in kinds or "civil" in kinds or RELIGION.search(text)
+                or re.search(r"\b(?:к|в) приход[уе]?\b",text)
+                or events and not OTHER_SENSE.search(text) and (RECORD.search(text) or len(events)>=2)):
+            kinds.append("parish")
     if len(kinds)<2 and not (any(k in kinds for k in ("civil","rename","parish")) or YEAR.search(text)):
         return ()
     return tuple(kinds)

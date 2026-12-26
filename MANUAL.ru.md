@@ -385,6 +385,8 @@ python3 -IB -X utf8 toolkit.py --workspace "$w" catalog find "$catfile" CATALOG_
 
 ### Найти собранные сведения
 
+Если у вас только заметки, перенесите их в новую папку по [инструкции о миграции](#перенос-архива). При отсутствии полного комплекта семейных реестров Kit может вернуть код 2 и `place_work_ready: true`. Сохраните квитанцию и проверьте остальные замечания. Выберите полученную рабочую папку, повторите `project open --json` и убедитесь, что указан `mode: documents_only`. Можно работать с географией. Создавать персону для записи о селе не требуется.
+
 ```sh
 python3 -IB -X utf8 toolkit.py --workspace "$w" project places --discover --json --brief
 python3 -IB -X utf8 toolkit.py --workspace "$w" project places --discover --name Белое --year 1895 --documents --json

@@ -152,6 +152,37 @@ class Places(unittest.TestCase):
         self.assertFalse(safe["coverage_complete"])
         self.assertFalse(safe["automatic_claims"])
 
+    def test_parish_in_dated_vital_records_without_church_or_people(self):
+        self.start()
+        lines = ("Выписки прихода. Рождения и браки за 1882–1883, фонд 19, опись 1.",
+                 "Книга умерших прихода за 1821 год, листы 10–15.",
+                 "Ведомость прихода товара. Брак по качеству, 1882.",
+                 "После прихода весны в 1883 состоялось рождение.",
+                 "Доходы от прихода и расходы, браки 1890 года.",
+                 "Без даты, о времени прихода не сообщается.")
+        (self.w/"notes.txt").write_text("\n".join(lines),encoding="utf-8")
+        query = self.places("--discover","--documents")
+        selected = [(s["excerpt"],s["topics"]) for s in query["hits"]
+                    if any(v["path"]=="notes.txt" for v in s["locations"])]
+        self.assertEqual(selected,[(line,["parish"]) for line in lines[:2]])
+        self.assertFalse(query["automatic_claims"])
+        self.assertFalse(query["written"])
+
+    def test_strong_parish_context_and_mundane_arrivals(self):
+        import place_discovery
+        import place_cards
+        def parish(text):
+            return "parish" in place_discovery.topics(place_cards.fold(text))
+        for text in ("Денежные пожертвования православному приходу за 1895 год.",
+                     "Доходы православного прихода села Белое за 1895 год.",
+                     "Браки и рождения Белого прихода, 1895.",
+                     "Выписки прихода о погребённых в 1895 году."):
+            self.assertTrue(parish(text),text)
+        for text in ("Книга записей прихода овощей в погреб за 1895 год.",
+                     "Выписка о рождении в 1895 году до прихода врача.",
+                     "Указано рождение 1895 года, но нет точной даты рождения и времени прихода."):
+            self.assertFalse(parish(text),text)
+
     def test_report_pages_match_discovery_without_rechecking_the_archive(self):
         self.start()
         tree = self.w/"tree.ged"

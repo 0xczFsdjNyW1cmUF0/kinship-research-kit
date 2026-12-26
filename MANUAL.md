@@ -370,6 +370,8 @@ Two families lived in the same village. Which church recorded births in 1895? Re
 
 ### Find existing work
 
+If you have only notes, use [the migration procedure](#bring-an-existing-archive) in a new directory. A transfer can end with exit 2 and `place_work_ready: true` because there is no complete set of family registers. Keep the receipt and review other gaps. Select the new workspace, run `project open --json` again and check for `mode: documents_only`. You can now work on places. You do not need to create a person for a village.
+
 ```sh
 python3 -IB -X utf8 toolkit.py --workspace "$w" project places --discover --json --brief
 python3 -IB -X utf8 toolkit.py --workspace "$w" project places --discover --name Белое --year 1895 --documents --json
