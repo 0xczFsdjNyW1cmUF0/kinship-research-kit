@@ -687,6 +687,7 @@ class Places(unittest.TestCase):
         self.assertEqual(recovered["locations"][0]["path"],target)
         card = self.card()
         card["sources"]["S1"].update(path=target,sha256=digest,line=1)
+        card["sources"]["S2"].update(path=target,sha256=digest,line=1,role="original")
         args = ["--documents",*self.record(card)]
         review = self.places(*args)
         self.places(*args,"--apply",review["plan_sha256"])
@@ -707,12 +708,76 @@ class Places(unittest.TestCase):
         def state(root):
             return self.places("--id","L1","--documents",root=root)["places"][0]["sources"]["S1"]["state"]
         self.assertEqual(state(fresh),"verified")
+        for root in (self.w,fresh):
+            scope = ("--id","L1","--documents","--year","1895","--event","birth","--faith","orthodox")
+            answer = self.places(*scope,"--kind","parish",root=root)
+            place, = answer["places"]
+            self.assertFalse(answer["ready"] or place["parish_supported"])
+            self.assertEqual(place["origin_groups"],0)
+            self.assertEqual(place["lead_only_sources"],2)
+            self.assertEqual(place["sources"]["S2"]["role"],"original")
+            self.assertTrue(place["sources"]["S2"]["register_lead_only"])
+            self.assertFalse(any(c["usable"] for c in place["checks"]))
+            coverage, = self.places(*scope,"--series","book1","--edition","copy1","--pages","1","4",
+                                    "--brief",root=root)["places"]
+            self.assertEqual(coverage["coverage"]["remaining"],[[1,4]])
+            self.assertEqual(coverage["lead_only_sources"],2)
         dest.write_text("Село Подмена, Зелёная волость, 1900.\n",encoding="utf-8")
         self.assertEqual(state(self.w),"stale")
         changed = self.places("--discover","--documents")
         self.assertNotIn("Подмена",str(changed))
         self.assertNotIn("Тайное",str(changed))
         self.assertEqual(changed["gaps"]["recovered_mismatch"],1)
+
+    def test_registered_lead_role_survives_another_filename_and_a_register_citation(self):
+        body = "Село Тайное, Зелёная волость, 1900.\n".encode()
+        digest = sha256(body).hexdigest()
+        (self.src/"artifact-register.csv").write_text(
+            "artifact_id,source_title,archival_reference,record_date,person_ids,status,local_path,sha256,krk_copy_role\n"
+            f"A1,Doc,X,1900,P1;P2,ok,copy.txt,{digest},lead-only\n"
+            "A2,Other,Y,1901,P2,ok,,,\n",encoding="utf-8")
+        self.start()
+        for name in ("copy.txt","reprint.txt"):
+            (self.w/name).write_bytes(body)
+        card = self.card()
+        card["sources"]["S1"].update(path="reprint.txt",sha256=digest,line=1)
+        register = "registers/artifact-register.csv"
+        card["sources"]["S2"].update(path=register,sha256=sha256((self.w/register).read_bytes()).hexdigest(),
+                                      line=2,field="source_title")
+        card["sources"]["S3"] = dict(card["sources"]["S2"],line=3,group="Other")
+        card["statements"].append(dict(kind="archive",value="Читальный зал",year=1895,status="documented",source="S3"))
+        args = ["--documents",*self.record(card)]
+        review = self.places(*args)
+        self.assertEqual(review["registered_lead_sources"],2)
+        self.places(*args,"--apply",review["plan_sha256"])
+        questions = [{"id":"L1","year":1895},{"id":"L1","kind":"parish","year":1895}]
+        all_rows,parish = self.places("--batch","--documents",stdin=json.dumps(questions))["results"]
+        place, = all_rows["places"]
+        self.assertEqual(place["lead_only_sources"],2)
+        self.assertEqual(place["origin_groups"],1)
+        self.assertEqual([x["kind"] for x in place["statements"] if x["current"]],["archive"])
+        self.assertFalse(parish["ready"] or any(c["usable"] for c in place["checks"]))
+        self.assertEqual(place["sources"]["S2"]["state"],"verified")
+        self.assertNotIn("register_lead_only",place["sources"]["S3"])
+        self.assertNotIn(b"register_lead_only",(self.w/"sources/place-L1.md").read_bytes())
+
+    def test_annotated_local_lead_without_digest_is_not_a_place_authority(self):
+        (self.src/"artifact-register.csv").write_text(
+            "artifact_id,source_title,archival_reference,record_date,person_ids,status,source_url_or_path\n"
+            "A1,Doc,X,1900,P1;P2,lead-only,../copy.txt (copy)\n",encoding="utf-8")
+        self.start()
+        body = "Черновой указатель. Село Дальнее, приход, 1900.\n".encode()
+        (self.w/"copy.txt").write_bytes(body)
+        card = self.card()
+        card["sources"]["S1"].update(path="copy.txt",sha256=sha256(body).hexdigest())
+        args = ["--documents",*self.record(card)]
+        review = self.places(*args)
+        self.assertEqual(review["registered_lead_sources"],1)
+        self.places(*args,"--apply",review["plan_sha256"])
+        hit = self.places("--id","L1","--year","1895","--kind","parish","--documents")
+        self.assertFalse(hit["ready"])
+        self.assertTrue(hit["places"][0]["sources"]["S1"]["register_lead_only"])
+        self.assertNotIn("register_lead_only",hit["places"][0]["sources"]["S2"])
 
     def historical_tree(self,*,nested=False):
         self.start()

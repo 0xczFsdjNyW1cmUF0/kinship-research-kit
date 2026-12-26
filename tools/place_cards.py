@@ -303,6 +303,14 @@ def covered(checks,query):
                 shared_ranges=len(shared),personal_ranges=len(own),absence_established=False)
 
 
+def lead_only(source):
+    return source.get("role") in LEADS or source.get("register_lead_only",False)
+
+
+def usable(source):
+    return source["state"]=="verified" and not lead_only(source)
+
+
 def origins(sources):
     """Same bytes must not add another origin even under a different label."""
     roots = {}
@@ -313,7 +321,7 @@ def origins(sources):
         return group
     seen = {}
     for src in sources:
-        if src["state"]!="verified" or src.get("role") in LEADS:
+        if not usable(src):
             continue
         prior = seen.setdefault(src["sha256"],src["group"])
         first,second = find(prior),find(src["group"])
@@ -322,7 +330,7 @@ def origins(sources):
     return len({find(group) for group in seen.values()})
 
 
-def answer(found,invalid,query,people,resolve,offset,limit,brief):
+def answer(found,invalid,query,people,resolve,offset,limit,brief,restricted):
     results = []
     person = query.get("person")
     if person:
@@ -345,8 +353,9 @@ def answer(found,invalid,query,people,resolve,offset,limit,brief):
     for entry in page:
         card = entry["card"]
         sources = {key:dict(src,state=resolve(src)) for key,src in card["sources"].items()}
-        def usable_source(sid):
-            return sources[sid]["state"]=="verified" and sources[sid].get("role") not in LEADS
+        for src in sources.values():
+            if restricted(src):
+                src["register_lead_only"] = True
         statements = []
         checks = []
         for row in card["statements"]:
@@ -358,7 +367,7 @@ def answer(found,invalid,query,people,resolve,offset,limit,brief):
             if row["kind"]=="book" and not ("series" in row and "edition" in row):
                 incomplete = True
             missing = "related" in row and row["related"] not in found
-            current = (row["status"]=="documented" and usable_source(row["source"])
+            current = (row["status"]=="documented" and usable(sources[row["source"]])
                        and interval_known(row) and not incomplete and not missing)
             statements.append(dict(row,current=current,incomplete_scope=incomplete,unresolved_link=missing))
         for check in card.get("checks",[]):
@@ -366,11 +375,11 @@ def answer(found,invalid,query,people,resolve,offset,limit,brief):
                 continue
             if "person" in check and not person:
                 continue
-            usable = (check["result"] in {"read","found","negative"} and
-                      usable_source(check["source"]) and
+            counts = (check["result"] in {"read","found","negative"} and
+                      usable(sources[check["source"]]) and
                       ("person" not in check or check["person"] in people) and
                       check.get("question")==query.get("question"))
-            checks.append(dict(check,usable=usable))
+            checks.append(dict(check,usable=counts))
         supported = None
         if "name" in query and "year" in query:
             supported = any(x["kind"] in ("name","rename") and x["current"] and
@@ -394,6 +403,7 @@ def answer(found,invalid,query,people,resolve,offset,limit,brief):
                        x["kind"]=="parish" and x["current"] for x in statements),
                    book_located=any(x["kind"]=="book" and x["current"] for x in statements),
                    name_supported=supported,origin_groups=origins(selected.values()),
+                   lead_only_sources=sum(lead_only(s) for s in selected.values()),
                    declared_groups=len({s["group"] for s in selected.values()}),
                    source_gaps=problems,conflicts=disputed,statement_count=len(statements),
                    time_supported=sum(x["current"] for x in statements),check_count=len(checks),

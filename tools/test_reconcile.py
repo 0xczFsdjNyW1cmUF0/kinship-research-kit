@@ -142,6 +142,42 @@ class Reconcile(unittest.TestCase):
         self.assertFalse(list(self.w.glob("recovered-*")))
         self.assertFalse(list((self.w/".research-archive").glob("repair-*")))
 
+    @unittest.skipUnless(sys.platform in ("darwin","linux"),"write requires atomic publication")
+    def test_legacy_repair_journal_with_obsolete_scope_allows_undo_only(self):
+        from contextlib import closing
+        import runpy
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        _,image,params = self.previous_media(scoped=True)
+        register = self.w/"registers/artifact-register.csv"
+        original = register.read_bytes()
+        target = self.w/"new.png"
+        target.write_bytes(image.read_bytes())
+        app = SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
+        r = app.load("research",self.w)
+        repair = app.load("link_repair",self.w)
+        change = dict(artifact_id="A1",file=target.name,sha256=params[2],basis="same_digest")
+        request = dict(schema=1,author="tester",revision=int(self.cli("store","status").split()[1]),changes=[change])
+        body = json.dumps(request).encode()
+        args = SimpleNamespace(rollback=None,resume=None,request=True,apply=None)
+        # Reproduce an older journal. Its preview and original bytes still
+        # have to match when the current CLI tries to undo the operation.
+        original_plan = repair.plan
+        with patch.object(repair,"plan",side_effect=lambda *v:original_plan(*v,rollback=True)):
+            with closing(r.connect(r.DB)) as db:
+                args.apply = repair.run(args,r,app,lambda:None,db,prepared=body)["plan_sha256"]
+            with closing(r.connect(r.DB,write=True)) as db:
+                applied = repair.run(args,r,app,lambda:None,db,prepared=body)
+        self.assertNotEqual(register.read_bytes(),original)
+        pin = applied["operation_sha256"]
+        self.cli("project","repair","--json","--resume",pin,ok=False)
+        back = ["project","repair","--json","--rollback",pin]
+        preview = json.loads(self.cli(*back))
+        self.cli(*back,"--apply",preview["plan_sha256"])
+        self.assertEqual(register.read_bytes(),original)
+        self.assertEqual(target.read_bytes(),image.read_bytes())
+        self.cli("store","verify","--live")
+
     def test_pinned_copy_rejects_drift_foreign_and_unreviewed_bytes(self):
         old,image,args = self.previous_media()
         args += ["--line","2"]

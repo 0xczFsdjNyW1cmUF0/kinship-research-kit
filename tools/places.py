@@ -126,7 +126,35 @@ def sources(r,app,db,scan,retired,documents,cards):
     return resolve,live,scope
 
 
-def record(a,r,app,db,cards,policy,root,guard,resolve,people,report,scope):
+def register_leads(r,app,records):
+    """A verified copy or renamed file does not upgrade a register lead."""
+    intake = app.load("intake",r.ROOT)
+    references = app.load("relink",r.ROOT).references
+    locators,files,digests = set(),set(),set()
+    for register,_,line,row in records:
+        if not r.case_format["lead_only"](row):
+            continue
+        # A citation of the entire mixed register must not hide a restricted
+        # row. A precise citation of a different row remains independent.
+        locators.update(((register,line),(register,None)))
+        for path,digest in intake.artifact_pins(r,row):
+            if path:
+                files.add(path)
+            if digest:
+                digests.add(digest)
+        locator = row.get("local_path") or row.get("source_url_or_path")
+        if locator:
+            # Compare strings only. An annotated skill locator never grants
+            # access to a path or expands the selected case.
+            files.add(locator)
+            files.update(key for key in references(locator) if key)
+    def restricted(src):
+        key = src.get("path")
+        return (key,src.get("line")) in locators or key in files or src.get("sha256") in digests
+    return restricted
+
+
+def record(a,r,app,db,cards,policy,root,guard,resolve,people,report,scope,restricted):
     raw = r.reviewed_input(*a.record,"place card",limit=cards.LIMIT)
     card = cards.parse(raw,r)
     key = "sources/place-"+card["id"]+".md"
@@ -145,7 +173,8 @@ def record(a,r,app,db,cards,policy,root,guard,resolve,people,report,scope):
     r.check_document_paths(db,[key])
     report.update(card_sha256=r.sha(body),unchanged=current==body,previous_sha256=previous[1] if previous else None,
                   statements=len(card["statements"]),checks=len(card.get("checks",())),
-                  citations_only=list(states.values()).count("citation_only"))
+                  citations_only=list(states.values()).count("citation_only"),
+                  registered_lead_sources=sum(restricted(src) for src in card["sources"].values()))
     if not a.brief:
         report["file"] = key
     if current==body:
@@ -290,15 +319,16 @@ def run(a,r,app,db,recheck,output=None):
             report["complete_report_option"] = ["--report","NEW_PRIVATE_DIRECTORY"]
     else:
         reg = r.review["registers"](db,r.boundary,r.REGISTERS)
+        restricted = register_leads(r,app,reg.get("artifacts",()))
         people = cards.person_index((row for *_,row in reg.get("people",())),
                                     (row for *_,row in reg.get("artifacts",())),r.review["split_ids"])
         if a.record:
             require(not query)
-            record(a,r,app,db,cards,policy,root,guard,resolve,people,report,scope)
+            record(a,r,app,db,cards,policy,root,guard,resolve,people,report,scope,restricted)
         else:
             found,invalid = cards.cards(db,r,scan)
             def answer(q):
-                return cards.answer(found,invalid,q,people,resolve,a.offset,a.limit,a.brief)
+                return cards.answer(found,invalid,q,people,resolve,a.offset,a.limit,a.brief,restricted)
             if a.batch:
                 require(not query)
                 text = sys.stdin.read(cards.LIMIT+1)
