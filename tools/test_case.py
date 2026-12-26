@@ -653,6 +653,102 @@ class Exchange(unittest.TestCase):
         self.cli("case","audit","--json",root=restored)
         self.cli("store","verify","--live",root=restored)
 
+    def material_references(self,records):
+        path = self.src/"artifact-register.csv"
+        header = "artifact_id,source_title,archival_reference,record_date,person_ids,status,source_url_or_path,sha256,access_notes,local_path\n"
+        path.write_text(header+"".join(f"A{i},Doc,X,1900,P1,ok,{ref},{pin},{parts},{local}\n"
+                                      for i,(ref,pin,parts,local) in enumerate(records,1)),encoding="utf-8")
+        return path.read_bytes()
+
+    def test_material_omissions_distinguish_citations_and_mixed_links(self):
+        pin = sha256(b"unassigned").hexdigest()
+        records = [("https://example.org/a","","",""),
+                   ("Семейный рассказ о переселении","","",""),
+                   ("example.org вьювер 15","","",""),
+                   ("https://example.org/b; copy.jpg","","",""),
+                   ("https://example.org/c (note.md)","","",""),
+                   ("",pin,"",""),("https://example.org/d",pin,"",""),
+                   ("file:///unavailable/leaf.jpg","","",""),("archive/absent.png","","","")]
+        original = self.material_references(records)
+        self.create()
+        (self.w/"copy.jpg").write_bytes(b"unassigned")
+        package = self.home/"exchange"
+        opts = ("--with-materials","--json")
+        command = ("case","export",package,"--registered",*opts)
+        preview = json.loads(self.cli(*command))
+        self.assertEqual(preview["materials"],[])
+        self.assertEqual([x["line"] for x in preview["gaps"]],list(range(5,11)))
+        self.assertIn("local_materials_incomplete",preview["warnings"])
+        exported = json.loads(self.cli(*command,"--approve",preview["sha256"],profile=True))
+        restored = self.home/"reopened"
+        check = json.loads(self.cli("case","inspect",package,*opts,root=restored))
+        result = json.loads(self.cli("case","import",package,check["sha256"],*opts,root=restored))
+        for report in (exported,check,result):
+            self.assertEqual(report["gaps"],preview["gaps"])
+            self.assertEqual(report["materials"],[])
+        self.assertFalse((package/"copy.jpg").exists())
+        self.assertEqual((restored/"registers/artifact-register.csv").read_bytes(),original)
+
+    def test_components_resolve_only_their_own_reference(self):
+        docs = {"pages/a.jpg":b"left","pages/b.jpg":b"right"}
+        parts = " | ".join(f"{key} [{sha256(body).hexdigest()}]" for key,body in docs.items())
+        ref = "../pages/a.jpg; ../pages/b.jpg"
+        self.material_references([(ref,"",parts,""),(ref+"; ../pages/c.jpg","",parts,""),
+                                  ("example.org вьювер 1","","","")])
+        self.create()
+        args = ("case","export",self.home/"exchange","--with-materials","--json")
+        (self.w/"pages").mkdir()
+        (self.w/"pages/a.jpg").write_bytes(docs["pages/a.jpg"])
+        incomplete = json.loads(self.cli(*args,"--registered"))
+        self.assertEqual(incomplete["gaps"],
+                         [dict(line=n,reason="outside_inventory") for n in (2,2,3,3)])
+        (self.w/"pages/b.jpg").write_bytes(docs["pages/b.jpg"])
+        unrequested = json.loads(self.cli(*args))
+        self.assertEqual({x["line"] for x in unrequested["gaps"] if x["reason"]=="components_not_requested"},{2,3})
+        planned = json.loads(self.cli(*args,"--registered"))
+        self.assertEqual([x["line"] for x in planned["gaps"]],[3])
+        self.assertEqual([x["path"] for x in planned["materials"]],sorted(docs))
+        (self.w/"pages/b.jpg").write_bytes(b"changed")
+        self.cli(*args,"--registered","--approve",planned["sha256"],ok=False)
+        self.assertFalse((self.home/"exchange").exists())
+        (self.w/"pages/b.jpg").write_bytes(docs["pages/b.jpg"])
+        self.cli(*args,"--registered","--approve",planned["sha256"])
+        target = self.home/"again"
+        inspected = json.loads(self.cli("case","inspect",self.home/"exchange","--with-materials","--json",root=target))
+        self.assertEqual(inspected["gaps"],planned["gaps"])
+        (self.home/"exchange/pages/c.jpg").write_bytes(b"unregistered")
+        self.cli("case","inspect",self.home/"exchange","--with-materials","--json",root=target,ok=False)
+
+    def test_citations_and_complete_bundle_require_no_extra_file(self):
+        docs = {"p1.png":b"left","p2.png":b"right"}
+        parts = " | ".join(f"{key} [{sha256(body).hexdigest()}]" for key,body in docs.items())
+        self.material_references([("old/p1.png + old/p2.png","",parts,""),
+                                  ("p1.png","",parts,""),
+                                  ("https://example.org/view?id=4","","",""),("Oral history","","","")])
+        for key,data in docs.items():
+            (self.src/key).write_bytes(data)
+        flags = ("--with-materials","--json")
+        plan = json.loads(self.cli("case","inspect",self.src,*flags))
+        self.assertEqual(plan["gaps"],[])
+        self.assertNotIn("local_materials_incomplete",plan["warnings"])
+        self.assertEqual(len(plan["materials"]),2)
+        imported = json.loads(self.cli("case","import",self.src,plan["sha256"],*flags,profile=True))
+        self.assertEqual(imported["gaps"],[])
+        check = json.loads(self.cli("project","relink","--registered","--json"))
+        self.assertEqual(check["file_review"],dict(verified_bytes=2,reference_only=2))
+
+    def test_components_never_confirm_an_unpinned_primary(self):
+        docs = {"p1.png":b"left","p2.png":b"right"}
+        parts = " | ".join(f"{key} [{sha256(body).hexdigest()}]" for key,body in docs.items())
+        self.material_references([("p1.png","","",""),("p1.png","",parts,"p1.png"),
+                                  ("p1.png","bad-pin",parts,""),("p1.png","",parts,"")])
+        for key,data in docs.items():
+            (self.src/key).write_bytes(data)
+        plan = json.loads(self.cli("case","inspect",self.src,"--with-materials","--json"))
+        self.assertEqual(plan["gaps"],
+                         [dict(line=n,reason="missing_or_invalid_sha256") for n in (2,3,4)])
+        self.assertEqual(len(plan["materials"]),2)
+
     def test_empty_templates_and_extra_columns(self):
         for p in self.src.iterdir():
             p.write_bytes(p.read_bytes().splitlines(keepends=True)[0])

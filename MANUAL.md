@@ -530,7 +530,7 @@ dest="$transfer/Case-Working-Copy"
 python3 -IB -X utf8 toolkit.py --profile "$profile" case export "$package" --with-materials --registered --json
 ```
 
-Review the file list in `materials` and the omissions in `gaps`. Replace `PLAN_SHA256` with the plan’s `sha256`.
+Review the file list in `materials` and the entries in `gaps`. A web citation or family account can stand alone. If a citation also names a local file, Kit flags the reference for review. Kit checks each scan in a set separately, so a single register row can produce several gaps. Replace `PLAN_SHA256` with the plan’s `sha256`.
 
 ```sh
 python3 -IB -X utf8 toolkit.py --profile "$profile" case export "$package" --with-materials --registered --json --approve PLAN_SHA256

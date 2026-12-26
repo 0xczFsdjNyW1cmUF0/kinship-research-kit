@@ -545,7 +545,7 @@ dest="$transfer/Case-Working-Copy"
 python3 -IB -X utf8 toolkit.py --profile "$profile" case export "$package" --with-materials --registered --json
 ```
 
-Проверьте список файлов `materials` и пропуски `gaps`. Подставьте значение `sha256` плана вместо `PLAN_SHA256`.
+Проверьте список файлов `materials` и строки `gaps`. Обычная ссылка на сайт или семейный рассказ могут храниться без файла. Если рядом с адресом сайта указано имя местного файла, Kit отметит его для сверки. В комплекте из нескольких сканов Kit проверяет каждый файл по отдельности. Одна строка реестра может дать несколько пропусков. Подставьте значение `sha256` плана вместо `PLAN_SHA256`.
 
 ```sh
 python3 -IB -X utf8 toolkit.py --profile "$profile" case export "$package" --with-materials --registered --json --approve PLAN_SHA256

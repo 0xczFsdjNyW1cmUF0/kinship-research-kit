@@ -571,6 +571,25 @@ def place_references(r,app,files,standard,incoming,plan):
             yield "place",dict(local_path=key,sha256=src["sha256"])
 
 
+def material_gaps(gaps, references, standard, selected, candidates, bundles, links, intake):
+    """Review only unresolved primary locators. Never use free text to select files."""
+    verified = {**standard, **{key:item["sha256"] for key,item in selected.items()}}
+    # Unread candidates can prevent a match, but can never count as a verified copy.
+    known = dict.fromkeys(candidates)
+    known.update(verified)
+    paths = links.aliases(known)
+    def resolved(row):
+        parts = intake.components(row)
+        if parts == []:
+            return links.resolve(row,paths,known)[0] in ("external","review_locator")
+        if not (bundles and parts and all(verified.get(p)==pin for p,pin in parts)):
+            return False
+        return links.binding(row,paths,known,parts,verified)[0]=="components"
+    # A primary and multiple components can share a line number. Keep each
+    # component's own error, including when a different row selected the file.
+    return [gap for i,gap in enumerate(gaps) if i not in references or not resolved(references[i])]
+
+
 def material_plan(opt, r, app, files, revision, *, incoming=None, conversion=None):
     """Join register values to independent, scoped inventory keys. Never open a locator."""
     rows = r.boundary["register_records"]("artifacts", files["artifact-register.csv"])
@@ -599,6 +618,7 @@ def material_plan(opt, r, app, files, revision, *, incoming=None, conversion=Non
                 if allowed(key, tree=Path(key).suffix.casefold()==".ged", registered_tree=True):
                     candidates[key] = key
         check_key = app.load("windows_fs", r.ROOT).check_key
+    bundles = opt.with_materials and (incoming is not None or opt.registered)
     def material_rows():
         for line,row in rows:
             snapshot = source_snapshot(row)
@@ -613,19 +633,25 @@ def material_plan(opt, r, app, files, revision, *, incoming=None, conversion=Non
             parts = intake.components(row)
             if parts is None:
                 plan["gaps"].append(dict(line=line,reason="review_component_list"))
-            elif parts and not (opt.with_materials and (incoming is not None or opt.registered)):
+            elif parts and not bundles:
                 plan["gaps"].append(dict(line=line,reason="components_not_requested"))
             elif parts:
                 for key,digest in parts:
                     yield line,dict(local_path=key,sha256=digest)
         if plan.get("place_sources"):
             yield from place_references(r,app,files,standard,incoming,plan)
-    selected = {}
+    selected, references = {}, {}
+    def omission(line,row,reason):
+        if not row.get("local_path") and not row.get("sha256","").strip():
+            references[len(plan["gaps"])] = row
+        plan["gaps"].append(dict(line=line,reason=reason))
     for line,row in material_rows():
         local = row.get("local_path", "")
         digest = row.get("sha256", "").strip().lower()
         locator = local or row.get("source_url_or_path", "")
         if not locator or (not local and "://" in locator):
+            if locator or digest:
+                omission(line,row,"review_local_reference")
             continue
         if not local and "originals" in Path(locator).parts:
             plan["gaps"].append(dict(line=line, reason="unregistered_original"))
@@ -635,14 +661,14 @@ def material_plan(opt, r, app, files, revision, *, incoming=None, conversion=Non
                 plan["gaps"].append(dict(line=line, reason="standard_file_digest_conflict"))
             continue
         if not opt.with_materials:
-            plan["gaps"].append(dict(line=line, reason="materials_not_requested"))
+            omission(line,row,"materials_not_requested")
             continue
         key = candidates.get(locator)
         if key is None:
-            plan["gaps"].append(dict(line=line, reason="outside_inventory"))
+            omission(line,row,"outside_inventory")
             continue
         if not re.fullmatch("[a-f0-9]{64}", digest):
-            plan["gaps"].append(dict(line=line, reason="missing_or_invalid_sha256"))
+            omission(line,row,"missing_or_invalid_sha256")
             continue
         parts = check_key(key)
         if (not key.isprintable() or key.startswith("~") or document(key)
@@ -653,6 +679,9 @@ def material_plan(opt, r, app, files, revision, *, incoming=None, conversion=Non
             selected[key] = dict(path=key, sha256=r.sha(raw), bytes=len(raw))
         if selected[key]["sha256"] != digest:
             raise ValueError(f"registered material digest mismatch at line {line}")
+    if references:
+        plan["gaps"] = material_gaps(plan["gaps"],references,standard,selected,candidates,
+                                     bundles,app.load("relink",r.ROOT),intake)
     if plan["gaps"]:
         plan["warnings"].append("local_materials_incomplete")
     if opt.with_materials:
