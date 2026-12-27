@@ -331,38 +331,6 @@ class Places(unittest.TestCase):
         tail.write_bytes(b"{}")
         self.places(*read,ok=False)
 
-    @unittest.skipIf(os.name=="nt","POSIX directory handle")
-    def test_report_directory_swap_does_not_redirect_a_write(self):
-        import place_report
-        import boundary
-        from types import SimpleNamespace
-        from unittest.mock import patch
-        stage = self.home/"tmp"/"snapshot"
-        stage.mkdir(parents=True)
-        moved = self.home/"old"
-        outside = self.home/"other"
-        outside.mkdir()
-        r = SimpleNamespace(sha=lambda raw:sha256(raw).hexdigest(),
-                            boundary={"windows":None,"restricted":boundary.restricted,"location":boundary.location,
-                                      "write_child":boundary.write_child})
-        app = SimpleNamespace(check_folder=lambda path:None)
-        target = self.home/"result"
-        obj = place_report.Output(r,app,target,stage,self.home.stat())
-        real = os.open
-        def intercepted(path,*args,**kwargs):
-            fd = real(path,*args,**kwargs)
-            if path==stage:
-                stage.rename(moved)
-                stage.symlink_to(outside,target_is_directory=True)
-            return fd
-        with patch.object(place_report,"folder",return_value=target),patch.object(os,"open",side_effect=intercepted):
-            obj.save("test.json",b"fixture")
-            with self.assertRaises(ValueError):
-                obj.save("second.json",b"fixture")
-        self.assertFalse(list(outside.iterdir()))
-        self.assertEqual((moved/"test.json").read_bytes(),b"fixture")
-        self.assertFalse(target.exists())
-
     def test_report_preserves_other_files_after_directory_replacement(self):
         import place_report
         import boundary
@@ -1222,3 +1190,39 @@ class Places(unittest.TestCase):
         result = json.loads(self.cli(*close,"--revision",str(after["revision"])))
         self.assertTrue(result["closed"] and result["backup_verified"] and result["index_verified"])
         self.assertFalse(result["active_case"])
+
+
+class PosixPlaces(unittest.TestCase):
+    setUp = test_case.Exchange.setUp
+
+    @unittest.skipIf(os.name=="nt","POSIX directory handle")
+    def test_report_directory_swap_does_not_redirect_a_write(self):
+        import place_report
+        import boundary
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        stage = self.home/"tmp"/"snapshot"
+        stage.mkdir(parents=True)
+        moved = self.home/"old"
+        outside = self.home/"other"
+        outside.mkdir()
+        r = SimpleNamespace(sha=lambda raw:sha256(raw).hexdigest(),
+                            boundary={"windows":None,"restricted":boundary.restricted,"location":boundary.location,
+                                      "write_child":boundary.write_child})
+        app = SimpleNamespace(check_folder=lambda path:None)
+        target = self.home/"result"
+        obj = place_report.Output(r,app,target,stage,self.home.stat())
+        real = os.open
+        def intercepted(path,*args,**kwargs):
+            fd = real(path,*args,**kwargs)
+            if path==stage:
+                stage.rename(moved)
+                stage.symlink_to(outside,target_is_directory=True)
+            return fd
+        with patch.object(place_report,"folder",return_value=target),patch.object(os,"open",side_effect=intercepted):
+            obj.save("test.json",b"fixture")
+            with self.assertRaises(ValueError):
+                obj.save("second.json",b"fixture")
+        self.assertFalse(list(outside.iterdir()))
+        self.assertEqual((moved/"test.json").read_bytes(),b"fixture")
+        self.assertFalse(target.exists())

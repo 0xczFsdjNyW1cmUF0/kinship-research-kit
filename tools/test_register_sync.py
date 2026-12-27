@@ -476,11 +476,11 @@ class RegisterSync(unittest.TestCase):
     def test_unknown_search_layout_resets_header(self):
         log = self.src/"search-log.csv"
         header = "search_id,date,query,result_status,artifact_ids,notes\n"
-        unknown = ("item_id,name,country,target,,comment\n"
+        unknown = ("item_id,name,country,target,,comment\r\n"
                    "X1,Bob,UK,London,,unknown\n"
-                   "X2,2024-01-01,UK,London,,unknown\n")
-        log.write_text(header+"L1,2024-01-01,One,negative,,ok\n"+unknown+header+
-                       "L2,2024-02-30,Two,negative,,invalid\n"+header+"L3,1900,Three,negative,,ok\n")
+                   "X2,2024-01-01,UK,London,,unknown\r\n")
+        log.write_bytes((header+"L1,2024-01-01,One,negative,,ok\n"+unknown+header+
+                       "L2,2024-02-30,Two,negative,,invalid\n"+header+"L3,1900,Three,negative,,ok\n").encode("utf-8"))
         args = ("--all","--into",self.w)
         preview = self.sync(*args,root=self.src)
         group, = preview["groups"]

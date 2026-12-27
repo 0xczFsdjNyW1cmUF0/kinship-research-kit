@@ -42,7 +42,7 @@ WINDOWS_GROUPS = {
     "case": ("case_choice", "intake", "project_flow", "onboard", "onboard_move",
              "onboard_check", "onboard_sets", "onboard_overlap", "onboard_union",
              "onboard_trees", "onboard_dedup", "onboard_people", "onboard_ged",
-             "onboard_graph", "onboard_text","places","reconcile"),
+             "onboard_graph", "onboard_text","places.Places","reconcile.Reconcile"),
     "print_ocr": ("catalog.RenamedArtifacts", "materials", "mixed_archive"),
 }
 

@@ -9,7 +9,7 @@ import unittest
 import test_case
 
 
-class Reconcile(unittest.TestCase):
+class ReconcileFixture:
     setUp = test_case.Exchange.setUp
     cli = test_case.Exchange.cli
     create = test_case.Exchange.create
@@ -76,52 +76,8 @@ class Reconcile(unittest.TestCase):
         image.write_bytes(body)
         return old,image,["--pinned-copy",image.relative_to(self.w).as_posix(),digest]
 
-    @unittest.skipUnless(sys.platform in ("darwin","linux"),"write requires atomic publication")
-    def test_pinned_copy_review_and_rollback(self):
-        old,image,args = self.previous_media()
-        register = self.w/"registers/artifact-register.csv"
-        before = register.read_bytes()
-        initial = self.run_match()
-        self.assertFalse(initial["proposals"])
-        self.assertEqual(initial["pins_without_path"],1)
-        review = self.run_match(*args)
-        self.assertNotIn(image.name,str(review))
-        proposal, = review["proposals"]
-        self.assertEqual((proposal["basis"],proposal["line"],proposal["copy"]),("same_digest",2,True))
-        self.assertEqual(proposal["sha256"],args[-1])
-        self.assertIsNone(review["plan_sha256"])
-        args += ["--line","2"]
-        plan = self.run_match(*args)
-        self.assertEqual(plan["copied_files_planned"],1)
-        self.assertEqual(register.read_bytes(),before)
-        done = self.run_match(*args,"--apply",plan["plan_sha256"],profile=True)
-        self.assertTrue(done["backup_verified"] and done["written"])
-        with register.open(encoding="utf-8-sig") as f:
-            row, = csv.DictReader(f)
-        dest = self.w/row.pop("local_path")
-        self.assertTrue(dest.parent.name.startswith("recovered-"))
-        self.assertEqual(dest.read_bytes(),image.read_bytes())
-        with (old/register.name).open(encoding="utf-8-sig") as f:
-            prior, = csv.DictReader(f)
-        self.assertFalse(prior.pop("local_path"))
-        self.assertEqual(row,prior)
-        self.assertEqual(self.run_match()["pins_without_path"],0)
-        fresh = json.loads(self.cli("project","open","--json"))
-        self.assertEqual(fresh["links"]["snapshots_invalid"],0)
-        package = self.home/"exchange"
-        export = ("case","export",package,"--with-materials","--registered","--json")
-        review = json.loads(self.cli(*export))
-        self.assertEqual([x["sha256"] for x in review["materials"]],[args[2]])
-        self.assertTrue(json.loads(self.cli(*export,"--approve",review["sha256"]))["published"])
-        self.assertEqual((package/dest.relative_to(self.w)).read_bytes(),image.read_bytes())
-        self.run_match(*args,"--apply",plan["plan_sha256"],ok=False)
-        back = ["project","repair","--json","--rollback",done["operation_sha256"]]
-        pin = json.loads(self.cli(*back))["plan_sha256"]
-        self.cli(*back,"--apply",pin)
-        self.assertEqual(register.read_bytes(),before)
-        self.assertEqual(dest.read_bytes(),image.read_bytes())
-        self.assertEqual(json.loads(self.cli("project","open","--json"))["links"]["snapshots_invalid"],0)
 
+class Reconcile(ReconcileFixture, unittest.TestCase):
     def test_scoped_local_digest_cannot_be_moved_to_another_path(self):
         _,image,args = self.previous_media(scoped=True)
         register = self.w/"registers/artifact-register.csv"
@@ -143,42 +99,6 @@ class Reconcile(unittest.TestCase):
         self.assertEqual(register.read_bytes(),before)
         self.assertFalse(list(self.w.glob("recovered-*")))
         self.assertFalse(list((self.w/".research-archive").glob("repair-*")))
-
-    @unittest.skipUnless(sys.platform in ("darwin","linux"),"write requires atomic publication")
-    def test_legacy_repair_journal_with_obsolete_scope_allows_undo_only(self):
-        from contextlib import closing
-        import runpy
-        from types import SimpleNamespace
-        from unittest.mock import patch
-        _,image,params = self.previous_media(scoped=True)
-        register = self.w/"registers/artifact-register.csv"
-        original = register.read_bytes()
-        target = self.w/"new.png"
-        target.write_bytes(image.read_bytes())
-        app = SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
-        r = app.load("research",self.w)
-        repair = app.load("link_repair",self.w)
-        change = dict(artifact_id="A1",file=target.name,sha256=params[2],basis="same_digest")
-        request = dict(schema=1,author="tester",revision=int(self.cli("store","status").split()[1]),changes=[change])
-        body = json.dumps(request).encode()
-        args = SimpleNamespace(rollback=None,resume=None,request=True,apply=None)
-        # Reproduce an older journal. Its preview and original bytes still
-        # have to match when the current CLI tries to undo the operation.
-        original_plan = repair.plan
-        with patch.object(repair,"plan",side_effect=lambda *v:original_plan(*v,rollback=True)):
-            with closing(r.connect(r.DB)) as db:
-                args.apply = repair.run(args,r,app,lambda:None,db,prepared=body)["plan_sha256"]
-            with closing(r.connect(r.DB,write=True)) as db:
-                applied = repair.run(args,r,app,lambda:None,db,prepared=body)
-        self.assertNotEqual(register.read_bytes(),original)
-        pin = applied["operation_sha256"]
-        self.cli("project","repair","--json","--resume",pin,ok=False)
-        back = ["project","repair","--json","--rollback",pin]
-        preview = json.loads(self.cli(*back))
-        self.cli(*back,"--apply",preview["plan_sha256"])
-        self.assertEqual(register.read_bytes(),original)
-        self.assertEqual(target.read_bytes(),image.read_bytes())
-        self.cli("store","verify","--live")
 
     def test_pinned_copy_rejects_drift_foreign_and_unreviewed_bytes(self):
         old,image,args = self.previous_media()
@@ -345,67 +265,6 @@ class Reconcile(unittest.TestCase):
         self.run_match(*args,"--line","2",ok=False)
         self.assertFalse(list(self.w.glob("recovered-*")))
 
-    @unittest.skipUnless(sys.platform in ("darwin","linux"),"POSIX staging")
-    def test_pinned_copy_does_not_move_or_erase_a_replaced_stage(self):
-        from types import SimpleNamespace
-        import runpy
-        _,image,args = self.previous_media()
-        app = SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
-        r = app.load("research",self.w)
-        copy = app.load("reconcile",self.w).copy_selected
-        selection = [dict(copy=True,source=args[1],sha256=args[2])]
-        for refuse in (False,True):
-            folder = "recovered-"+("2" if refuse else "3")*64
-            known = set(self.w.glob(".krk-transfer-*"))
-            planted = []
-            def guard():
-                stage, = set(self.w.glob(".krk-transfer-*"))-known
-                if (stage/"files").exists():
-                    stage = stage/"files"
-                stage.rename(self.home/folder)
-                stage.mkdir(mode=0o700)
-                note = stage/"foreign.md"
-                note.write_bytes(b"keep")
-                planted.append(note)
-                if refuse:
-                    raise ValueError("review stopped")
-            with self.subTest(refuse=refuse):
-                with self.assertRaises(ValueError):
-                    copy(r,app,folder,selection,guard,1024)
-                self.assertFalse((self.w/folder).exists())
-                self.assertEqual(len(planted),1)
-                self.assertTrue(planted[0].is_file())
-                self.assertEqual(planted[0].read_bytes(),b"keep")
-                self.assertEqual(hashlib.sha256(image.read_bytes()).hexdigest(),args[2])
-
-    @unittest.skipUnless(sys.platform in ("darwin","linux"),"POSIX copy verification")
-    def test_pinned_copy_preserves_concurrent_register_edit(self):
-        from contextlib import closing
-        import runpy
-        from types import SimpleNamespace
-        _,image,params = self.previous_media()
-        app = SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
-        r = app.load("research",self.w)
-        cmd = app.load("reconcile",self.w)
-        args = SimpleNamespace(pinned_copy=params[1:],brief=True,line=[2],from_group=[],
-                               apply=None,shared_component=[])
-        with closing(r.connect(r.DB)) as db:
-            args.apply = cmd.run(args,r,app,lambda:None,db)["plan_sha256"]
-        source = self.w/"registers/artifact-register.csv"
-        changed = source.read_bytes().replace(b"lost.png",b"newer.png")
-        write_new = r.boundary["write_child"]
-        def intervene(*values):
-            proof = write_new(*values)
-            source.write_bytes(changed)
-            return proof
-        r.boundary["write_child"] = intervene
-        with closing(r.connect(r.DB,write=True)) as db,self.assertRaises(ValueError):
-            cmd.run(args,r,app,lambda:None,db)
-        self.assertIn(b"newer.png",source.read_bytes())
-        self.assertEqual(source.read_bytes(),changed)
-        self.assertTrue(image.is_file())
-        self.assertFalse(list(self.w.glob("recovered-*")))
-
     def test_review_authorized_text_together_before_choosing_a_copy(self):
         first = self.fixture()
         second = self.w/"Notes"
@@ -479,35 +338,6 @@ class Reconcile(unittest.TestCase):
         self.assertEqual([x["line"] for x in excluded["proposals"]],[3])
         for source in initial["sources"]:
             self.run_match("--from-group",source["id"],ok=False)
-
-    @unittest.skipUnless(sys.platform in ("darwin","linux"),"POSIX copy verification")
-    def test_collection_boundary_added_before_publishing_text_copy(self):
-        from contextlib import closing
-        import runpy
-        from types import SimpleNamespace
-        folder = self.fixture()
-        group = self.run_match()["sources"][0]["id"]
-        app = SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
-        r = app.load("research",self.w)
-        cmd = app.load("reconcile",self.w)
-        opts = SimpleNamespace(pinned_copy=None,brief=True,line=[2],from_group=[group],
-                               apply=None,shared_component=[])
-        with closing(r.connect(r.DB)) as db:
-            opts.apply = cmd.run(opts,r,app,lambda:None,db)["plan_sha256"]
-        register = self.w/"registers/artifact-register.csv"
-        before = register.read_bytes()
-        write_new = r.boundary["write_child"]
-        marker = folder/".krk-collection.json"
-        def intervene(*values):
-            proof = write_new(*values)
-            marker.write_bytes(b"{}")
-            return proof
-        r.boundary["write_child"] = intervene
-        with closing(r.connect(r.DB,write=True)) as db,self.assertRaises(ValueError):
-            cmd.run(opts,r,app,lambda:None,db)
-        self.assertTrue(marker.exists())
-        self.assertEqual(register.read_bytes(),before)
-        self.assertFalse(list(self.w.glob("recovered-*")))
 
     def test_selected_text_root_and_byte_coverage(self):
         first = self.fixture()
@@ -645,3 +475,177 @@ class Reconcile(unittest.TestCase):
         # Stale edits of a trusted control must not be interpreted as migration instructions.
         (self.w/"AGENTS.md").write_text("never use toolkit.py",encoding="utf-8")
         self.run_match(*opts,ok=False)
+
+
+class PosixReconcile(ReconcileFixture, unittest.TestCase):
+    @unittest.skipUnless(sys.platform in ("darwin","linux"),"write requires atomic publication")
+    def test_pinned_copy_review_and_rollback(self):
+        old,image,args = self.previous_media()
+        register = self.w/"registers/artifact-register.csv"
+        before = register.read_bytes()
+        initial = self.run_match()
+        self.assertFalse(initial["proposals"])
+        self.assertEqual(initial["pins_without_path"],1)
+        review = self.run_match(*args)
+        self.assertNotIn(image.name,str(review))
+        proposal, = review["proposals"]
+        self.assertEqual((proposal["basis"],proposal["line"],proposal["copy"]),("same_digest",2,True))
+        self.assertEqual(proposal["sha256"],args[-1])
+        self.assertIsNone(review["plan_sha256"])
+        args += ["--line","2"]
+        plan = self.run_match(*args)
+        self.assertEqual(plan["copied_files_planned"],1)
+        self.assertEqual(register.read_bytes(),before)
+        done = self.run_match(*args,"--apply",plan["plan_sha256"],profile=True)
+        self.assertTrue(done["backup_verified"] and done["written"])
+        with register.open(encoding="utf-8-sig") as f:
+            row, = csv.DictReader(f)
+        dest = self.w/row.pop("local_path")
+        self.assertTrue(dest.parent.name.startswith("recovered-"))
+        self.assertEqual(dest.read_bytes(),image.read_bytes())
+        with (old/register.name).open(encoding="utf-8-sig") as f:
+            prior, = csv.DictReader(f)
+        self.assertFalse(prior.pop("local_path"))
+        self.assertEqual(row,prior)
+        self.assertEqual(self.run_match()["pins_without_path"],0)
+        fresh = json.loads(self.cli("project","open","--json"))
+        self.assertEqual(fresh["links"]["snapshots_invalid"],0)
+        package = self.home/"exchange"
+        export = ("case","export",package,"--with-materials","--registered","--json")
+        review = json.loads(self.cli(*export))
+        self.assertEqual([x["sha256"] for x in review["materials"]],[args[2]])
+        self.assertTrue(json.loads(self.cli(*export,"--approve",review["sha256"]))["published"])
+        self.assertEqual((package/dest.relative_to(self.w)).read_bytes(),image.read_bytes())
+        self.run_match(*args,"--apply",plan["plan_sha256"],ok=False)
+        back = ["project","repair","--json","--rollback",done["operation_sha256"]]
+        pin = json.loads(self.cli(*back))["plan_sha256"]
+        self.cli(*back,"--apply",pin)
+        self.assertEqual(register.read_bytes(),before)
+        self.assertEqual(dest.read_bytes(),image.read_bytes())
+        self.assertEqual(json.loads(self.cli("project","open","--json"))["links"]["snapshots_invalid"],0)
+
+    @unittest.skipUnless(sys.platform in ("darwin","linux"),"write requires atomic publication")
+    def test_legacy_repair_journal_with_obsolete_scope_allows_undo_only(self):
+        from contextlib import closing
+        import runpy
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        _,image,params = self.previous_media(scoped=True)
+        register = self.w/"registers/artifact-register.csv"
+        original = register.read_bytes()
+        target = self.w/"new.png"
+        target.write_bytes(image.read_bytes())
+        app = SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
+        r = app.load("research",self.w)
+        repair = app.load("link_repair",self.w)
+        change = dict(artifact_id="A1",file=target.name,sha256=params[2],basis="same_digest")
+        request = dict(schema=1,author="tester",revision=int(self.cli("store","status").split()[1]),changes=[change])
+        body = json.dumps(request).encode()
+        args = SimpleNamespace(rollback=None,resume=None,request=True,apply=None)
+        # Reproduce an older journal. Its preview and original bytes still
+        # have to match when the current CLI tries to undo the operation.
+        original_plan = repair.plan
+        with patch.object(repair,"plan",side_effect=lambda *v:original_plan(*v,rollback=True)):
+            with closing(r.connect(r.DB)) as db:
+                args.apply = repair.run(args,r,app,lambda:None,db,prepared=body)["plan_sha256"]
+            with closing(r.connect(r.DB,write=True)) as db:
+                applied = repair.run(args,r,app,lambda:None,db,prepared=body)
+        self.assertNotEqual(register.read_bytes(),original)
+        pin = applied["operation_sha256"]
+        self.cli("project","repair","--json","--resume",pin,ok=False)
+        back = ["project","repair","--json","--rollback",pin]
+        preview = json.loads(self.cli(*back))
+        self.cli(*back,"--apply",preview["plan_sha256"])
+        self.assertEqual(register.read_bytes(),original)
+        self.assertEqual(target.read_bytes(),image.read_bytes())
+        self.cli("store","verify","--live")
+
+    @unittest.skipUnless(sys.platform in ("darwin","linux"),"POSIX staging")
+    def test_pinned_copy_does_not_move_or_erase_a_replaced_stage(self):
+        from types import SimpleNamespace
+        import runpy
+        _,image,args = self.previous_media()
+        app = SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
+        r = app.load("research",self.w)
+        copy = app.load("reconcile",self.w).copy_selected
+        selection = [dict(copy=True,source=args[1],sha256=args[2])]
+        for refuse in (False,True):
+            folder = "recovered-"+("2" if refuse else "3")*64
+            known = set(self.w.glob(".krk-transfer-*"))
+            planted = []
+            def guard():
+                stage, = set(self.w.glob(".krk-transfer-*"))-known
+                if (stage/"files").exists():
+                    stage = stage/"files"
+                stage.rename(self.home/folder)
+                stage.mkdir(mode=0o700)
+                note = stage/"foreign.md"
+                note.write_bytes(b"keep")
+                planted.append(note)
+                if refuse:
+                    raise ValueError("review stopped")
+            with self.subTest(refuse=refuse):
+                with self.assertRaises(ValueError):
+                    copy(r,app,folder,selection,guard,1024)
+                self.assertFalse((self.w/folder).exists())
+                self.assertEqual(len(planted),1)
+                self.assertTrue(planted[0].is_file())
+                self.assertEqual(planted[0].read_bytes(),b"keep")
+                self.assertEqual(hashlib.sha256(image.read_bytes()).hexdigest(),args[2])
+
+    @unittest.skipUnless(sys.platform in ("darwin","linux"),"POSIX copy verification")
+    def test_pinned_copy_preserves_concurrent_register_edit(self):
+        from contextlib import closing
+        import runpy
+        from types import SimpleNamespace
+        _,image,params = self.previous_media()
+        app = SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
+        r = app.load("research",self.w)
+        cmd = app.load("reconcile",self.w)
+        args = SimpleNamespace(pinned_copy=params[1:],brief=True,line=[2],from_group=[],
+                               apply=None,shared_component=[])
+        with closing(r.connect(r.DB)) as db:
+            args.apply = cmd.run(args,r,app,lambda:None,db)["plan_sha256"]
+        source = self.w/"registers/artifact-register.csv"
+        changed = source.read_bytes().replace(b"lost.png",b"newer.png")
+        write_new = r.boundary["write_child"]
+        def intervene(*values):
+            proof = write_new(*values)
+            source.write_bytes(changed)
+            return proof
+        r.boundary["write_child"] = intervene
+        with closing(r.connect(r.DB,write=True)) as db,self.assertRaises(ValueError):
+            cmd.run(args,r,app,lambda:None,db)
+        self.assertIn(b"newer.png",source.read_bytes())
+        self.assertEqual(source.read_bytes(),changed)
+        self.assertTrue(image.is_file())
+        self.assertFalse(list(self.w.glob("recovered-*")))
+
+    @unittest.skipUnless(sys.platform in ("darwin","linux"),"POSIX copy verification")
+    def test_collection_boundary_added_before_publishing_text_copy(self):
+        from contextlib import closing
+        import runpy
+        from types import SimpleNamespace
+        folder = self.fixture()
+        group = self.run_match()["sources"][0]["id"]
+        app = SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
+        r = app.load("research",self.w)
+        cmd = app.load("reconcile",self.w)
+        opts = SimpleNamespace(pinned_copy=None,brief=True,line=[2],from_group=[group],
+                               apply=None,shared_component=[])
+        with closing(r.connect(r.DB)) as db:
+            opts.apply = cmd.run(opts,r,app,lambda:None,db)["plan_sha256"]
+        register = self.w/"registers/artifact-register.csv"
+        before = register.read_bytes()
+        write_new = r.boundary["write_child"]
+        marker = folder/".krk-collection.json"
+        def intervene(*values):
+            proof = write_new(*values)
+            marker.write_bytes(b"{}")
+            return proof
+        r.boundary["write_child"] = intervene
+        with closing(r.connect(r.DB,write=True)) as db,self.assertRaises(ValueError):
+            cmd.run(opts,r,app,lambda:None,db)
+        self.assertTrue(marker.exists())
+        self.assertEqual(register.read_bytes(),before)
+        self.assertFalse(list(self.w.glob("recovered-*")))
