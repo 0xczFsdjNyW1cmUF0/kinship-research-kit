@@ -298,7 +298,7 @@ def rescue(a,r,app):
         r.events["text"](a.artifact,r.UNSAFE_CARD)
         digest = selected[0].get("sha256","").strip().lower()
         require(re.fullmatch(HASH,digest),"registered digest required")
-        conflicts = app.load("link_repair",r.ROOT).shared(rows)
+        conflicts = app.load("link_repair",r.ROOT).shared(rows,sheet_match=app.load("migration_catalog",r.ROOT).match_sheet)
         disputed = any(x["sha256"]==digest and x["review_source"] for x in conflicts)
         history = app.load("link_archive",r.ROOT)
         review = dict(artifact_id=a.artifact)

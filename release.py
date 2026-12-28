@@ -23,6 +23,16 @@ tools/test_skill_db.py
 tools/case_choice.py
 tools/test_case_choice.py
 tools/project_flow.py
+tools/scratch.py
+tools/test_concurrent_work.py
+tools/history_review.py
+tools/test_history_review.py
+tools/migration_catalog.py
+tools/material_reading.py
+tools/migration_history.py
+tools/migration_actions.py
+tools/migrate.py
+tools/test_migrate.py
 tools/test_project_flow.py
 tools/agent_link.py
 tools/test_agent_link.py

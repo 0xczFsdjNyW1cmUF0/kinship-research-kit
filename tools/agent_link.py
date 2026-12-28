@@ -18,6 +18,7 @@ LAUNCHERS = frozenset(base + suffix for base in ("ledger", "krk")
 TOKEN = b"krk-agent-link"
 # Historical managed bodies shipped by this codebase. Never trust a self-hash alone.
 PRIOR_BODIES = {
+    "7ad5c35b9905db8fb7b625c237c7547e7f1a850ae9319e5755dda2554e599cb8",  # shipped RC.3
     "a7d98e4e2beab9a9295efa10716a04a74daaad3918ee2f77f9723d64a679f0c4",  # previous RC.3
     "487cfd3009ffe4f2476172e0158e5d97eb13ae1eb7a4d30a77063b6e03e9d428",  # shipped RC.2
     "635fdb64215b00422b31e545749ce528c4c53a1185e10155e0a7bbc2882d5be2",  # earlier RC.3
@@ -77,8 +78,17 @@ paths back into production. Preserve owner controls outside the managed block.
 For whole-project migration check register_inventory including excluded groups.
 After final source changes preserve all approved groups with sync-registers
 --all, then verify the receipt. Distinguish all_groups_preserved from ready.
-Use project reconcile --brief --json for missing copies. Review approved group
-IDs, provenance and candidates privately. Apply only reviewed lines. Recheck.
+For case migration use project migrate --session --json once. Review
+candidates and provenance privately without --brief. Never print raw output.
+Only when authorized, include --all-groups --include-archives or --from-group ID.
+Inspect a conflict by artifact ID. For readings use --next, show one local image
+privately and preserve the owner's words. Never manufacture a reviewer or a reading.
+Preview project migrate --batch --json without --session. Apply only that
+plan_sha256 with identical scope and inputs after authorization. Save
+operation_sha256 separately when present. Use --history for group receipts.
+Use project reconcile --brief --json for specialized text comparisons.
+Reference-only and better_scan_needed are not missing mandatory attachments.
+Put scratch files outside cases with store scratch NEW --json.
 Use project places --discover --brief --json for historical geography, even
 without people. Check names, jurisdictions, faith and events on the right dates.
 See AGENT-SETUP.md for migration, place cards and redacted diagnostics.

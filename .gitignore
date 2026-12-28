@@ -172,3 +172,13 @@
 !/tools/link_repair.py
 !/tools/link_archive.py
 !/tools/image_compare.swift
+!/tools/scratch.py
+!/tools/test_concurrent_work.py
+!/tools/history_review.py
+!/tools/test_history_review.py
+!/tools/migration_catalog.py
+!/tools/material_reading.py
+!/tools/migration_history.py
+!/tools/migration_actions.py
+!/tools/migrate.py
+!/tools/test_migrate.py

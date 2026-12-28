@@ -28,7 +28,7 @@ def encode(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
 
-def shared(rows):
+def shared(rows,*,sheet_match=None):
     """Report reuse across distinct descriptions. A shared file can be legitimate."""
     digests = {}
     for _, row in rows:
@@ -46,6 +46,13 @@ def shared(rows):
         # a URL alone as proof that the register contains a copied digest.
         same_file = len({v.get("local_path") for v in entries}) == 1 and bool(entries[0].get("local_path"))
         conflict = bool(fields) and not (same_file and fields == ["source_url_or_path"])
+        if conflict and same_file and sheet_match:
+            roots=[e for e in entries if not e.get("krk_source_artifact")]
+            if len(roots)==1:
+                root,=roots
+                conflict=not all(e is root or (
+                    e.get("krk_source_artifact")==root["artifact_id"].strip() and sheet_match(e,root)
+                ) for e in entries)
         result.append(dict(sha256=digest, artifact_ids=[e["artifact_id"].strip() for e in entries],
                            differing_fields=fields, review_source=conflict))
     return result
@@ -79,13 +86,15 @@ def previous(r, row):
     return path, digest
 
 
-def rewrite(r, original, changes):
+def rewrite(r, original, changes, *, fields_to_update=None):
     records = list(r.boundary["register_records"]("artifacts", original))
     require(records, "empty artifact register")
     fields = list(records[0][1])
     columns = ["local_path","sha256"]
     if any(item["basis"]=="reviewed_lead" for item in changes.values()):
         columns.append("krk_copy_role")
+    if fields_to_update is not None:
+        columns = sorted(fields_to_update)
     add = [k for k in columns if k not in fields]
     indices = {k: (fields + add).index(k) for k in columns}
     result = bytearray(BOM if original.startswith(BOM) else b"")
@@ -103,8 +112,9 @@ def rewrite(r, original, changes):
                 parts.extend([b""] * len(add))
                 item = changes.get(row["artifact_id"].strip())
                 if item:
-                    updates = [("local_path", item["file"]), ("sha256", item["sha256"])]
-                    if item["basis"]=="reviewed_lead":
+                    updates = (list(item["updates"].items()) if fields_to_update is not None else
+                               [("local_path", item["file"]), ("sha256", item["sha256"])])
+                    if fields_to_update is None and item["basis"]=="reviewed_lead":
                         require(not row["krk_copy_role"] or row["krk_copy_role"]=="lead-only")
                         updates.append(("krk_copy_role","lead-only"))
                     for k, value in updates:
@@ -159,7 +169,10 @@ def validate_request(r, request, records):
     return changes
 
 
-def plan(r, app, original, request, predecessor, policy, *, rollback=False):
+def plan(r, app, original, request, predecessor, policy, *, rollback=False, generated=False):
+    if generated and isinstance(request,dict) and request.get("schema")==2:
+        return app.load("migration_actions",r.ROOT).transaction(
+            r,app,original,request,predecessor,policy)
     records = list(r.boundary["register_records"]("artifacts", original))
     changes = validate_request(r, request, records)
     updated = rewrite(r, original, changes)
@@ -194,6 +207,8 @@ def plan(r, app, original, request, predecessor, policy, *, rollback=False):
 
 def verify_materials(r, app, db, record, original, retired):
     request = record["request"]
+    if request.get("schema")==2:
+        return app.load("migration_actions",r.ROOT).verify(r,app,db,request,original,retired)
     items = request["changes"]
     pins = [(x["file"], x["sha256"]) for x in items]
     intake = app.load("intake", r.ROOT)
@@ -417,7 +432,8 @@ def run(a, r, app, recheck, db, *, prepared=None):
         request = json.loads(raw, object_pairs_hook=r.unique_object)
         require(current == disk, "register drift, use the reviewed repair pin to recover")
         original = current
-        record, updated = plan(r, app, original, request, r.head(db, KEY)[0], initial)
+        record, updated = plan(r, app, original, request, r.head(db, KEY)[0], initial,
+                               generated=prepared is not None)
         pin = r.sha(encode(record))
     else:
         pin = a.rollback if rollback else a.resume
@@ -426,7 +442,7 @@ def run(a, r, app, recheck, db, *, prepared=None):
         if not rollback:
             require(record["policy"] == initial, "policy changed, review before recovery")
         check, body = plan(r, app, original, request, record["prior_version"], record["policy"],
-                           rollback=rollback)
+                           rollback=rollback,generated=True)
         require(record == check and updated == body, "repair journal is not reproducible")
     status = state(r, db, record, r.sha(disk))
     cancel = r.ARCH / ("repair-" + pin) / "cancelled"
@@ -447,7 +463,8 @@ def run(a, r, app, recheck, db, *, prepared=None):
                   after_sha256=record["after"], backup_scope="artifact_register_and_review",
                   backup_verified=not a.request, rollback=rollback, kinship_verified=False,
                   identity_authenticated=False, network_authorized=False, next_action="review_then_apply")
-    if any(r.boundary["RECOVERY_BUNDLE"].fullmatch(Path(x["file"]).parts[0]) for x in request["changes"]):
+    if any(r.boundary["RECOVERY_BUNDLE"].fullmatch(Path(x["file"]).parts[0])
+           for x in request["changes"] if x.get("file")) or request.get("detached_copies"):
         report["rollback_scope"] = "restore_register_keep_detached_verified_copies_outside_discovery"
     guard()
     if not writing:

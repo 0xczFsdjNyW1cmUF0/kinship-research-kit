@@ -23,6 +23,7 @@ class Snapshot:
         self.links = defaultdict(lambda: defaultdict(list))
         self.docs = {}
         self.leads = set()
+        self.physical_groups = case["physical_groups"]
         files = {}
         for path, vid, checksum in db.execute("""
                 select v.path,v.id,v.digest from versions v join
@@ -77,6 +78,11 @@ class Snapshot:
                 groups[group].append(aid)
             else:
                 report["gaps"].append(dict(artifact_id=aid, reason="unknown or ambiguous group"))
+        physical=self.physical_groups(artifacts[aid]["fields"] for aids in groups.values() for aid in aids)
+        report["distinct_source_sets"]=len(physical)
+        report["overlapping_groups"]=[labels for labels in physical if len(labels)>1]
+        if report["overlapping_groups"]:
+            report["gaps"].append("different declared groups share a file digest")
         if not support:
             report["gaps"].append("no listed support")
         if set(support).intersection(against):

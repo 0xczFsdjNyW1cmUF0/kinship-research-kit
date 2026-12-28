@@ -29,7 +29,7 @@ sys.addaudithook(offline)
 os.umask(0o077)
 CODE = Path(__file__).resolve().parent
 TOOLS = CODE / "tools"
-KIT_VERSION = "0.1.0-rc.3"
+KIT_VERSION = "0.1.0-rc.4"
 CASE_FORMATS = ("1.79.0", "1.80.0", "1.81.0", "1.82.0", "1.83.0", "1.84.0")
 RESEARCH_SKILL = "ex-ussr-kinship-research"
 boundary = {} if sys.argv[1:2] in (["doctor"], ["versions"]) else runpy.run_path(str(TOOLS / "boundary.py"))
@@ -334,6 +334,10 @@ def doctor(args):
                 break
     report["commands"] = [] if problems else available
     if "store" in report["commands"]:
+        report["scratch"] = ["store","scratch","NEW_DIRECTORY","--json"]
+        report["migration"] = dict(preview=["project","migrate","--json","--brief"],
+                                   selection="artifact_id", apply=sys.platform in ("darwin","linux"),
+                                   rollback="project repair --rollback", network=False)
         report["search_session"] = "store search-session"
         report["search_session_options"] = ["--max-scratch-mib", "--ready", "--brief"]
         report["search_session_batch"] = True
@@ -521,7 +525,17 @@ def main():
                                  (a.args[:1] in (["status"], ["verify"]) and "--live" in a.args)):
         check_folder(root)
         scan = {"files": set(), "issues": {}, "directories": {}}
-    boundary["workspace"](root, scan)
+    try:
+        boundary["workspace"](root, scan)
+    except boundary["ScanChanged"] as error:
+        if not (a.command=="store" and a.args==["drift","--json"] or
+                a.command=="project" and a.args[:1] in (["open"],["migrate"]) and "--json" in a.args):
+            raise
+        report=error.report()
+        if a.command=="project":
+            report.update(ready=False,network_authorized=False)
+        print(json.dumps(report,sort_keys=True))
+        return 2
     r = load("research", root)
     if pin:
         if a.command=="init":
@@ -691,7 +705,7 @@ if __name__ == "__main__":
     if boundary:
         boundary["protect_output"]()
     private_summary = ("investigate" in sys.argv or "--parent-at" in sys.argv
-                       or ("project" in sys.argv and any(k in sys.argv for k in ("places","reconcile")))
+                       or ("project" in sys.argv and any(k in sys.argv for k in ("places","reconcile","migrate")))
                        or ("lookup" in sys.argv and any(arg.partition("=")[0] in ("--claim","--person","--file","--event","--session") for arg in sys.argv))
                        or ("--session" in sys.argv and "relink" in sys.argv)
                        or "--counts" in sys.argv

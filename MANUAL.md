@@ -5,6 +5,7 @@
 You remember seeing a surname in a parish register. Which book and page? Use Kit to search a transcription, open the exact line and leave yourself a question for the next archive visit. You need Python, a terminal and a text editor. No account, API key, AI assistant or internet connection is required. You decide what a document proves. Keep editing your family tree in your genealogy program.
 
 - [Open an existing Kit case](#open-an-existing-kit-case) · [From a surname to a source](#from-a-surname-to-a-source)
+- [Repair an existing case](#repair-an-existing-case) · [Temporary work](#temporary-work-outside-the-case)
 - [Try a fictional note](#your-first-note) · [Search and read](#search-and-read) · [Record a hypothesis](#cards)
 - [Bring an existing archive](#bring-an-existing-archive) · [GEDCOM citations](#gedcom-citations) · [CSV registers](#csv-registers)
 - [Backup and restore](#backup-and-restore) · [Command reference](#command-reference) · [Troubleshooting](#troubleshooting)
@@ -117,7 +118,7 @@ python3 -IB -X utf8 toolkit.py --workspace "$w" project open --json
 
 Without the skill, expect `compatibility.mode = standalone`. You can skip the installation suggestion. If an installed skill triggers an incompatibility, inspect `project compat --json` before proceeding.
 
-**An empty workspace in RC.3** may return exit 2 with `ready=false` and `next_action=select_complete_case`. It lacks person and relationship registers. For this specific condition you can continue with local notes if `store verify --live` passes. This does not certify a complete migration.
+**An empty workspace** may return exit 2 with `ready=false` and `next_action=select_complete_case`. It lacks person and relationship registers. For this specific condition you can continue with local notes if `store verify --live` passes. This does not certify a complete migration.
 
 ```sh
 python3 -IB -X utf8 toolkit.py --workspace "$w" store verify --live
@@ -390,6 +391,71 @@ Some snapshot records explicitly name the file whose bytes were hashed (`sha256_
 
 After an interruption, preserve any `.krk-transfer-*` directory and the operation journal. Follow the [recovery instructions](GUIDE.en.md) and check the current state before attempting another write.
 
+## Repair an existing case
+
+Start on an authorized working copy with an independent backup of the complete folder. Use the profile belonging to that copy if required. The commands below assume an open Kit case, owner-only permissions, one writer and a reviewed installation. Replace `--workspace "$w"` with `--profile "$profile"` throughout if necessary. Do not copy a profile pointing to the live case.
+
+```sh
+python3 -IB -X utf8 toolkit.py --workspace "$w" project migrate --session --json --brief
+python3 -IB -X utf8 toolkit.py --workspace "$w" project migrate --catalog A1 --json
+python3 -IB -X utf8 toolkit.py --workspace "$w" project migrate --inspect A1 --json
+```
+
+`shared_source_reviews` counts the material records involved in a possible mismatch. Two records sharing one questionable digest count as two. `claim_status.labeled_hypotheses` and `claim_status.labeled_disputed` show the labels already recorded in the claims register. Kit leaves their interpretation to the researcher.
+
+`review_queue.link_or_correction` counts answers needed to change links or reconsider a stale decision. `review_queue.reading_before_use` counts material records that need a human reading before use. One question can cover several images. A missing counter means zero. You can continue with unaffected records.
+
+Use these views to answer three questions.
+
+- **Can I work?** The session checks the archive, database, tracked live documents and active links. `material_status.verified` counts materials with checked files, `references` counts citations with no required attachment and `requires_review` counts missing or conflicting local material. Check `stale_decisions` and `shared_source_reviews` too. `ready` applies to the selected operation. Use `project open` to check current project and index readiness. `discovery_complete=false` means some candidates could not be compared. A usable case can still have unanswered questions.
+- **Which document is it?** Look up the artifact ID from the register. One catalog entry per distinct SHA-256 lists its files, related materials, people and claims on both sides. A full page, a crop and a typed extract may be related even though their bytes differ. `same_group_artifacts` is a navigation aid. A cached print reading is only a lead. Kit never runs OCR during migration.
+- **What caused a mismatch?** Inspect the file the register names and the files or historical versions matching its old digest. Compare the page, archival reference, person and context. If these point in different directions, leave the question open. A reported temporary search log can retain a search result without claiming verified coverage.
+
+By default, comparison stays inside the active case. To include a specific permitted group, add `--from-group GROUP_ID` using an ID from the report. Repeat for other approved groups. Only if the entire inventory is authorized, add `--all-groups --include-archives`. To consult a private backup, use `--snapshot FILE SHA256` with a separately verified digest. No external file is read merely because its name occurs in a note. Keep the same scope through each preview and approval.
+
+### Read a scan or decide a conflict
+
+```sh
+python3 -IB -X utf8 toolkit.py --workspace "$w" project migrate --next --json
+```
+
+Open the indicated local image privately. Check `review_focus` and any previous reading. For one image, type your exact reading into a private UTF-8 file outside the project. Preserve doubtful words and question marks. Use `read` for a reading, `unclear` for doubt and `unreadable` when a better scan is needed. Use `correct` only after verifying a conflicting digest and `reuse` for a reviewed copy. In those two cases give a reason instead of a transcription. A reviewer label records attribution without authenticating identity.
+
+```sh
+python3 -IB -X utf8 toolkit.py --workspace "$w" project migrate --answer A1 REVIEW_SHA256 read --reviewer reader --json < "$note"
+```
+
+Replace the example ID, digest and reviewer. With several images, add `--image SHA256` for each one actually read. The result is a preview. After checking it, repeat the same command with `--apply PLAN_SHA256` before the input redirection. The original text remains available in history. Readings are tied to the image, people, linked claims and record. A changed dependency needs review. `scan-review queue --json` also shows material decisions. A separate hold in that queue must be resolved first.
+
+### Save a reviewed batch
+
+For several decisions put a JSON object in a private file. Replace the sample values with offered IDs, digests and your actual answers. Omit unanswered questions. Omit `--answers-stdin` and the redirection when there are no answers.
+
+```json
+{"decisions":[{"artifact_id":"A1","review_sha256":"REVIEW_SHA256","choice":"unclear","reviewer":"reader","reading":"Year 1894?","image_sha256":["IMAGE_SHA256"]}]}
+```
+
+```sh
+python3 -IB -X utf8 toolkit.py --workspace "$w" project migrate --batch --answers-stdin --json < "$answers"
+python3 -IB -X utf8 toolkit.py --workspace "$w" project migrate --batch --answers-stdin --json --apply PLAN_SHA256 < "$answers"
+```
+
+Stop between these two commands. Check the proposed files, skipped inputs, revision, free space and any unresolved items. Save `plan_sha256` and `operation_sha256` separately. Use the **batch plan** for approval. The **operation digest** is for material recovery. One batch can keep a separate history receipt and change the artifact register in one journaled revision. Detached files are verified before the register changes. The register backup covers the affected CSV and review. Keep your complete backup too. Atomic application requires macOS or Linux.
+
+For materials alone omit `--batch`. For historical interpretation alone use `--history`. To confirm a suggested direction add `--confirm-parent GROUP RELATIONSHIP_ID A` or `B` and `--reviewer NAME` only after checking the original. Historical interpretations preserve the original CSV. A receipt records the interpretation of exact bytes. It does not certify that the active write succeeded. Technical failures, negative searches and verified page coverage are separate results.
+
+`sync-registers --all` describes the source CSVs. A log can still appear as several unparsed rows there after `project migrate --history` has linked them to one session. Match the file hashes and line numbers. Check `history.reviewed`, `history.ready` and `history.unverified_responses` in the session report before repeating any work.
+
+Check `project open --json`, `store verify --live`, `case audit --json` and a new session. Check index status and rebuild the skill's separate SQLite snapshot if used. Verify the approved transfer of attachments with [case export and import](#csv-registers). A repeated batch should not add another copy or ask for an unchanged decision.
+
+**If interrupted**, stop writers and check the on-disk state and the saved operation digest. `project repair --resume OPERATION_SHA256 --json` writes immediately. To undo, preview `project repair --rollback OPERATION_SHA256 --json`. Review that result and append `--apply ROLLBACK_PLAN_SHA256` to the rollback command. Rollback restores the register and keeps detached copies, receipts and prior history. A cancelled operation stays cancelled. Review a new plan for another attempt.
+
+### Temporary work outside the case
+
+Use `store scratch NEW --json` with a new private directory outside all cases. Save `cleanup_sha256`. Use `store scratch DIR --inspect --receipt CLEANUP_SHA256 --json` for an inventory. Add `--snapshot-sha256 TRUSTED_SHA256` to compare existing snapshots. Sizes are logical bytes. Kit does not delete backups.
+
+On supported POSIX systems `--stage-copy KEY SHA256 --receipt CLEANUP_SHA256` prepares a verified disposable copy. It can use a filesystem clone. With the new `copy_receipt_sha256` run `--inspect --receipt COPY_RECEIPT`. Review `discard_sha256` before `--discard DISCARD_SHA256 --receipt COPY_RECEIPT`. Keep `store scratch DIR` and `--json` on all these commands. Kit rechecks both files before discarding its own staged copy. `--cleanup CLEANUP_SHA256` removes only the empty managed directory. If `workspace_changed_during_scan` appears, coordinate writers, inspect the changes and start a fresh check.
+
 ## Historical geography
 
 Two families lived in the same village. Which church recorded births in 1895? Record the village once, even if nobody is in the tree yet. Reuse its history for both families. Track the search for each person separately.
@@ -625,6 +691,10 @@ Append these commands to `python3 -IB -X utf8 toolkit.py --workspace "$w"`. Use 
 | `index find note` | Search the secondary catalog |
 | `store person P1 --brief --json` or `store claim C1 --brief --json` | Read a registered person or claim by exact ID |
 | `project relink --registered --recover --limit 100 --json` | Look for missing material without rewriting the register |
+| `project migrate --session --json` | Review inventory, integrity and the proposed repairs |
+| `project migrate --inspect ID --json` | Compare documents and versions for one material |
+| `project migrate --batch --json` | Preview joint material changes and historical interpretation |
+| `store scratch NEW --json` | Create a temporary directory outside the shared case |
 | `project repair --request FILE SHA256 --json` | Preview a prepared correction request |
 | `disk` | Report local disk usage on supported platforms |
 

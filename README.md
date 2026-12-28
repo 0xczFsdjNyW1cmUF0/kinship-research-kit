@@ -8,16 +8,9 @@
 
 Use Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-ussr-kinship-research). The skill guides the investigation and already provides CSV registers, SQLite views and evidence checks. Kit connects them to your local files, GEDCOM citations and search history. Your agent can bring back the relevant page, flag a doubtful reading and leave previously reviewed pages out of the next assignment.
 
-**One question before another archive visit.** Send `{"claim":"C1"}` to `investigate --registered` in a prepared case. See who is involved, what supports or contradicts the claim, which searches mention them and which scans need human eyes. Add `check_search` to check a proposed repeat. [Worked example](AGENT-SETUP.md) · `investigate --schema`
+**Start with what you already have.** On an open case, `project migrate --session --json --brief` checks the database, matches files to records and shows which questions still need a person. Preview a batch before changing a single row. [Repair an existing case](MANUAL.md#repair-an-existing-case).
 
-**Five claims, one check of the case.** In an open case, `investigate --registered --claims C1 C2` groups shared sources and search IDs by person. Add up to 100 IDs in total. For a previously reviewed case, `--visit` also runs the self-test, opens the case and previews closing it. No handoff is committed. Add `--ids-only` on every page for short IDs and fixed states. Verify `ids_only=true` and keep the result private. [When to use it](AGENT-SETUP.md).
-
-Two ways to save time and context on 100 known IDs, with the same 947 matches.
-
-- **72% fewer response tokens** when the agent requests line locations without excerpts. It can read the original lines on demand.
-- **7.2× faster and 55% fewer tokens** when it sends those location requests in four batches of 25 instead of one ID at a time.
-
-[See the measurements and trade-offs](#results-on-real-data).
+**Spend tokens on the next question.** Send `{"claim":"C1"}` to `investigate --registered` for supporting and conflicting evidence. For related claims use `investigate --visit --registered --ids-only --rollup --claims C1 C2` on a reviewed case. One visit checks up to 100 claims, groups their search history and previews the handoff. Expand the relevant pages only. [Worked example](AGENT-SETUP.md) · [Measurements and limits](#results-on-real-data)
 
 > **Ask your agent**
 >
@@ -34,54 +27,27 @@ Two ways to save time and context on 100 known IDs, with the same 947 matches.
 | Start with years of unsorted files | Inventory the folder, group related materials and preview a transfer into a new workspace. See which texts were skipped and why. Keep originals and a receipt for recovery. |
 | Find a fact | Search names, places, dates and events. Follow a GEDCOM citation to a local copy. Keep family testimony, hypotheses and contradictory readings distinct. |
 | Find the right parish | Reuse research about a settlement across families. Check its name, district, parish and registry for the event year. See which pages still need a personal search. |
-| Repair a broken link | Compare archive and frame numbers, verify multi-file references and recover a scan from an earlier case copy using its original SHA-256. [Preview or undo a repair](MANUAL.md#restore-a-missing-document-path). |
+| Repair a broken link | Compare the cited document with the file behind the old checksum, recover a historical extract or reuse the same verified page. Review changes together and keep a rollback point. |
 | Avoid repeating a search | Bring in the old log once. See reviewed ranges and gaps from confirmed search events, reserve work across agents and return a linked attempt to the skill’s follow-up list. |
 | Keep working after a skill update | Kit checks the installed files offline. A version bump or an update to recognized regional guides can leave local work and data exchange available. It also fixes explicit relationship direction on import and keeps the original. |
-| Review difficult scans | Reuse local print OCR. On macOS, find possible crops and resized copies across the case. Reuse a verified analysis across visits. A flagged reading needs human review before a negative result. |
+| Read a difficult scan | See one image at a time. Save the exact wording and uncertainty. A rejected image stays out of the queue until there is new evidence. Cached print OCR remains a lead. |
 | Correct a mistake | Trace affected claims and review decisions. Compare versions, keep the history and restore a verified snapshot into a separate directory. |
 
 **With a GEDCOM**, Kit catalogs supporting documents and can combine multiple trees in a separate draft. Ambiguous people stay separate. **With loose files**, it extracts leads and can build a draft GEDCOM when the records contain enough structure. Check every proposed family link. With several cases, review the selected scope. With an empty folder, point the agent to local materials or a downloaded export.
 
-**Find a citation when its path is stale.** Kit checks pinned copies and multi-file sources first. It groups identical files by SHA-256, flags conflicting hashes and suggests related records by person, archive reference and frame. A lead points back to the file, page or line for verification.
+**One scan, several people.** A page can support a birth date and contradict a later account. The catalog links the file to both claims, related images and readings. Identical bytes under different names cannot add independent support.
 
-**Old exports and notes.** On first use, Kit skips software and models, screens logs and JSON for research leads and checks backup contents for duplicates. It can repair unambiguous child–family backlinks in a separate copy. Earlier exports stay in history. Kit keeps them out of the selected tree and does not ask you to reconsider old hypotheses.
+**What happens to old work?** Programs and models are skipped. A journal can preserve a real search even when its temporary file has gone. A failed request never counts as a negative result. Confirmed search coverage stays separate. Historical registers retain their original bytes and each interpretation has a receipt.
 
-**Recovery in a blind trial.** A transcript can sit beside an incomplete search log. Compare all authorized folders together to find the best match. On a private copy, an agent recovered six more file links, raising the verified count from 52 to 58 of 89. All six stayed research leads. For a scan from an earlier copy of the same case, Kit checks the saved digest and source references. If the hash and filename point to different images, Kit preserves both and stops the repair.
-
-**One village, several families.** Kit located all 474 event-place mentions in the selected GEDCOM, with 164 distinct spellings. Use [a place card](MANUAL.md#historical-geography) to record changes in name, district or parish once, with dates and source pages. A page checked for one family stays open for the others.
-
-**Ready for local work?** After migration, check `transfer_verified` and `local_work_ready`. You can work on the verified subset while `optional_review` lists outstanding items. Keep both folders and the original receipt until review is complete. A successful import refreshes an existing index. If that step fails after the write, keep the reported revision and check the index before continuing.
-
-**Recover legacy registers.** On a project copy, Kit separated 24 groups and preserved all 92 CSV files byte for byte. It compared eight incomplete snapshots with their local cases and extracted 84 entries from four legacy logs, setting aside seven lines for review. One converted case passed import, audit and export. The other three groups contained only a log.
+**After a transfer**, check `transfer_verified`, `local_work_ready` and `optional_review`. Keep the original folder, independent backup and receipt. After a repair, check the saved revision and index. Kit never writes to the original tree.
 
 ## Results on real data
 
-**Five separate Kit queries took 59.49 s. One grouped review took 12.31 s** and returned 732 response tokens instead of 3,563. Medians of three runs on an open case. The compact report omits detailed histories.
+**One archive, 89 material records.** On an isolated copy with skill 1.84.0, a reviewed migration brought verified attachments from 52 to 64. The other 25 records were references without a mandatory local file. Nine decisions came from earlier human review. All 75 exported files matched after reimport. A second review proposed no duplicate edits. This measures file recovery, not proof of kinship.
 
-**30 linked claims in a blind review.** The skill alone took 232 s and 413,682 total tokens. With Kit the agent took 162 s and 262,706 tokens on a current index, or 176 s and 367,653 tokens with a refresh pending. All three identified 23 forward-only and three reverse-only pairs. Use `--ids-only --rollup` for the combined counts. One run per setup. [Scope and limitations](examples/research-benchmark.md).
+**Where an agent saved time.** In an earlier blind comparison on 30 related claims, the skill alone took 232 seconds and 413,682 total tokens. With Kit and a current index it took 162 seconds and 262,706 tokens. Both identified the same one-way links. That is one run per setup, outside initial migration.
 
-**Budget for the first visit.** In an earlier blind trial with skill 1.80.0, an agent using Kit took 14 min 31 s and 62,833 tokens excluding cached input. The agent using the skill alone took 4 min 07 s and 38,227 tokens. The Kit run also migrated and checked the case. The savings below apply to specific lookups once the case is ready.
-
-**Four checks in one call.** On a migrated case, `lookup --session --visit --registered` checked a person’s log, a GEDCOM citation and ten claims, then rechecked the files by ID. Across three pairs of fresh agents using skill 1.81.0, total tool calls fell from 33 to 22 and time from 295.8 to 211.1 seconds. **39.3% fewer total tokens** (942,838 → 572,103), or **10.6% fewer** excluding cached input. All seven answer checks matched. Agents knew the required tools and used the same Python 3.13 path. Reference answers were hidden. These results exclude migration and indexing. [Trial details and failed pilot](examples/research-benchmark.md).
-
-**When agents chose their own commands**, three more complex audits took 195.8 seconds and 678,412 tokens with the skill alone, versus 235.4 seconds and 691,969 tokens with Kit available. All structured answers matched. Two of three agents used the Kit CLI. [Method and limits](examples/research-benchmark.md).
-
-We compared skill 1.81.0 on its own with the same questions using Kit on a private copy. These are **response tokens** and elapsed command times on one Intel Mac. They exclude model reasoning, setup and indexing.
-
-| Question | Skill alone | With Kit | What matched |
-|---|---:|---:|---|
-| Where is the citation for one GEDCOM event? | 12,286 tokens · 0.44 s | 375 tokens · 5.24 s | Same source title and page reference |
-| Which searches mention this person? | 12,357 tokens · 0.33 s | 1,452 tokens · 3.30 s | Same seven search IDs |
-
-The skill returned more context, including other events and 41 unassigned log entries. Filtering its responses locally brought them down to 570 and 1,592 tokens respectively. Kit spent more time checking the store, references and review status. Keep the full report for broader questions.
-
-**A session for mixed questions.** On a migrated case, two separate commands for a GEDCOM citation and a person took 10.30 s. One `lookup --session` took 5.43 s for the same answers (1,853 response tokens including the header, up from 1,827). Asking for just the person’s CSV log alongside the citation took **902 tokens** and kept all seven log entries. Other person details were omitted.
-
-**Search across 100 IDs.** Ten batches in one verified session returned the same 947 locations in 59,996 tokens with excerpts or **16,643** with locations only. Both took about 8 seconds, including startup. A direct scan of 2,287 files took 0.60 s and returned 936 file locations in 18,999 tokens. Kit also found 11 card matches and reported versions and freshness.
-
-**When the IDs are known in advance**, four groups of 25 took 5.75 s and 13,527 tokens. Sending each ID separately took 41.62 s and 30,314 tokens. Both used location-only replies in one session and returned all 947 matches.
-
-**Review the 31 remaining links.** After six repairs, the full Kit response used 15,822 tokens and the summary used 583. All row decisions matched. Seven items still required human reading. Check the details before writing. These counts cover Kit responses only. [Method, limits and SQL comparison](examples/research-benchmark.md).
+**Where it took longer.** On three more complex audits with free choice of commands, the skill alone used 195.8 seconds and 678,412 tokens. With Kit available, agents used 235.4 seconds and 691,969 tokens. Answers matched. Two of three agents used Kit. [Tasks, methods and earlier trials](examples/research-benchmark.md).
 
 <details>
 <summary>Reproduce the file search comparison on 1,000 to 50,000 documents</summary>
@@ -90,13 +56,13 @@ On an Intel Mac, we measured two known terms in one pass and five successive que
 
 | Files | Full files | Lines | Kit | Scan | Kit batch | 5 scans | Kit session |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 239 | 483 | 1208 | 531 |
-| 10000 | 5071 | 717 | 889 | 785 | 1153 | 3880 | 1462 |
-| 50000 | 5071 | 717 | 889 | 7079 | 4654 | 17030 | 5091 |
+| 1000 | 4951 | 711 | 877 | 916 | 1837 | 4354 | 1859 |
+| 10000 | 5071 | 717 | 889 | 5851 | 3989 | 43266 | 5787 |
+| 50000 | 5071 | 717 | 889 | 45566 | 29107 | 196626 | 31349 |
 
-<!-- KRK benchmark 0.1.0-rc.3 -->
+<!-- KRK benchmark 0.1.0-rc.4 -->
 
-One verified session answered five successive questions **2.3–3.3× faster** than five scans. For two known terms, scanning won at 1,000 and 10,000 files. At 50,000, the Kit batch took 4.65 s. The two file scans took 6.01 and 8.15 s. This small, variable sample cannot predict which will win a single search on your disk. Kit used about **82% fewer response tokens** than sending whole matching files. A line filter returned fewer tokens still. Kit also reports the revision and checks whether each matching file has changed. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
+One verified session answered five questions **2.3–7.5× faster** than five scans in this test. For two known terms, direct search won at 1,000 files. Kit’s batch was faster at 10,000 and 50,000. The Mac was under heavy, varying load from concurrent tasks. Two runs cannot predict performance on another archive. Kit used about **82% fewer response tokens** than sending whole matching files. A line filter returned fewer tokens still. Kit also reports the revision and checks whether each matching file has changed. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
 
 </details>
 
@@ -118,7 +84,9 @@ Ask your agent to follow [setup](AGENT-SETUP.md), run `project open --json` and 
 | Include the active case’s authorized attachments in older folders | `project places --discover --documents --registered --json --brief` | `"include_registered":true` |
 | [Check several spellings in one saved survey](MANUAL.md#review-a-large-collection-in-one-pass) | `project places --from-report DIR SHA256 --contains Белое --contains Зимное --json` | `"snapshot_only":true` |
 | Check a reviewed parish for a birth | `project places --name Белое --year 1895 --event birth --faith orthodox --json` | `"parish_supported":true` in the [worked example](MANUAL.md) |
-| Preview local matches for unbound records | `project reconcile --brief --json` | `"written":false` |
+| Preview a migration with history | `project migrate --batch --json` | `"written":false` |
+| See who shares one document | `project migrate --catalog A1 --json` | `"independent_copies":false` |
+| Get the next question for a reader | `project migrate --next --json` | `"review":null` when the queue has no actionable question |
 | Check one claim’s files | `lookup --claim C1 --registered` | `"primary_verified":1` |
 | Open an event citation | `fact CAT HASH I1 BIRT --json` | `"verified_fact":false` |
 | Check for earlier work | `store check-search --brief --json < plan.json` | `"gaps":[[21,25]]` |
@@ -141,4 +109,4 @@ Run `store status --live`. Review differences privately with the writer using th
 
 </details>
 
-**Local RC.3 candidate** · Checked against skill releases 1.80.0 through 1.84.0 · Standalone local search · Windows experimental · [Security](SECURITY.md) · [MIT](LICENSE)
+**RC.4 in local testing** · Register formats for skill versions 1.80.0 through 1.84.0 · Standalone local search · Windows experimental · [Security](SECURITY.md) · [MIT](LICENSE)

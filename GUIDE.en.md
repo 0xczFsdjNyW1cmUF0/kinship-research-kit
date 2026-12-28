@@ -4,6 +4,12 @@
 
 **[Use Kit without a skill or an AI agent](MANUAL.md)** · From your first note to a tested restore.
 
+## Repair a case without repeated file searches
+
+After opening a case, run `project migrate --session --json` once on an authorized copy. Reuse its catalog summary, proposals, historical groups and questions. Check `case_id` and `revision`. Add `--all-groups --include-archives` only for an explicitly authorized full inventory. For a known set use repeated `--from-group ID`. A saved search result is distinct from page coverage. Never infer absence from an unreadable page.
+
+Use `--inspect ARTIFACT_ID` to compare a mismatched digest. Use `--next` for one human question or review the saved proposals privately. Use `--batch`, the same selections and reviewed answers to prepare one approval. Preserve both the approval and operation digests. The [repair guide](MANUAL.md#repair-an-existing-case) covers exact inputs, interruption, rollback and safe scratch space. `project reconcile` below remains available for targeted comparisons.
+
 ## Agent quick reference
 
 **GEDCOM families.** `catalog find` takes an individual XREF. For family IDs use `investigate` once with a JSON list of `tree`, `tree_sha256`, `family` objects. It returns events, direct citations and shared people. No catalog is required.

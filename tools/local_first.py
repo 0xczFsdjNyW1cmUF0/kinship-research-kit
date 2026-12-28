@@ -80,7 +80,8 @@ def claim_index(r,app,db,hashes,*,snapshot=None,pinned=None):
     links = app.load("relink",r.ROOT)
     paths = links.aliases(hashes)
     groups = app.load("link_repair",r.ROOT).shared(
-        (entry["line"],r.case_format["artifact_source"](entry["fields"])) for entry in snapshot.rows["artifacts"].values())
+        ((entry["line"],r.case_format["artifact_source"](entry["fields"])) for entry in snapshot.rows["artifacts"].values()),
+        sheet_match=app.load("migration_catalog",r.ROOT).match_sheet)
     shared = {aid for group in groups if group["review_source"] for aid in group["artifact_ids"]}
     def lookup(aid):
         row = snapshot.rows["artifacts"][aid]["fields"]

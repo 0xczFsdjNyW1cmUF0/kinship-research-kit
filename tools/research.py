@@ -708,11 +708,15 @@ def check_branch(key):
     if not re.fullmatch(r'[\w-]+',key): raise ValueError('branch key')
 
 # Only trusted schema field names and fixed diagnostics may appear in rejections.
+# Digest auth parameters may start with short names (e.g. realm or qop).
+# Keep the opaque-token guard except for the complete prose phrase below.
 UNSAFE_CREDENTIAL=re.compile(
-    r'password|bearer\s+|\b(?:basic|digest)\s+[A-Za-z0-9+/]{8,}={0,2}'
+    r'password|bearer\s+|\bbasic\s+[A-Za-z0-9+/]{8,}={0,2}'
+    r'|\bdigest\s+[\w.*-]+\s*='
+    r'|\bdigest\s+(?!(?<=\boriginal digest )retained(?=[.,;:!?)]?(?:\s|$)))[A-Za-z0-9+/]{8,}={0,2}'
     r'|(?:api[\s_-]*key|token|secret|passwd|pwd|authorization|cookie|private[\s_-]*key)\s*["\']?\s*[:=]'
     r'|\b(?:session(?:[\s_-]*id)?|api[\s_-]*key|sid|jsessionid|phpsessid)["\x27]?\s*[:=]'
-    r'|\b(?:api[\s_-]*key|session[\s_-]*id)\s+\S+|[^\s/:@]+:[^\s/@]+@[^\s/@]+'
+    r'|\b(?:api[\s_-]*key|session[\s_-]*id)\s+\S+|(?<![^\s/:@])[^\s/:@]+:[^\s/@]+@[^\s/@]+'
     r'|\b(?:aws_secret_access_key|aws_access_key_id|aws_session_token|authorization|client[\s_-]*secret|(?:(?:api|access|refresh)[\s_-]*)?token)(?:["\x27]?\s*[:=]|\s+\S+)'
     r'|-{5}BEGIN [^\n]*PRIVATE KEY-----',re.IGNORECASE)
 UNSAFE_CARD=re.compile(
@@ -922,16 +926,28 @@ def drift(db, scan):
             if files.get(key)!=digest:
                 entries.append(dict(path=key,state="changed" if key in files else "new",sha256=digest))
     for directory, before in scan["directories"].items():
-        after = directory.lstat()
-        if not os.path.samestat(before, after):
-            raise ValueError("directory replaced during scan")
-        if directory in scan.get("names", {}):
-            if boundary["windows"]:
-                boundary["windows"]["private"](directory, directory=True)
-            elif after.st_uid != os.getuid() or after.st_mode & 0o077:
-                raise ValueError("unsafe directory during scan")
-            if set(os.listdir(directory)) != scan["names"][directory]:
-                raise ValueError("directory changed during scan")
+        parts = directory.relative_to(ROOT).parts
+        work_tmp = bool(parts and parts[0].casefold()=="work-tmp")
+        try:
+            after = directory.lstat()
+            if not os.path.samestat(before, after):
+                raise ValueError("directory replaced during scan")
+            if directory in scan.get("names", {}):
+                if boundary["windows"]:
+                    boundary["windows"]["private"](directory, directory=True)
+                elif after.st_uid != os.getuid() or after.st_mode & 0o077:
+                    raise ValueError("unsafe directory during scan")
+                changed = set(os.listdir(directory)) ^ scan["names"][directory]
+                final = directory.lstat()
+                if not os.path.samestat(before,final):
+                    raise ValueError("directory replaced during scan")
+                if (changed or final.st_mtime_ns!=before.st_mtime_ns
+                        or final.st_ctime_ns!=before.st_ctime_ns):
+                    if changed and not parts:
+                        work_tmp = all(name.casefold()=="work-tmp" for name in changed)
+                    raise boundary["ScanChanged"](work_tmp)
+        except FileNotFoundError:
+            raise boundary["ScanChanged"](work_tmp) from None
     # Never infer absence underneath a directory we could not inspect.
     for key in sorted(pending):
         path = Path(key)
@@ -951,7 +967,13 @@ def drift(db, scan):
 
 
 def report_live(db, scan, args):
-    report = drift(db, scan)
+    try:
+        report = drift(db, scan)
+    except boundary["ScanChanged"] as exc:
+        if args.cmd!="drift" or not args.json:
+            raise
+        print(json.dumps(exc.report(revision(db)),sort_keys=True))
+        return 2
     state = report["state"]
     total = len(report["entries"])
     summary = " ".join(f"{key}={value}" for key,value in report["counts"].items())
@@ -1859,6 +1881,12 @@ def main(scan=None, *, recheck=None, app=None):
     os.umask(0o077)
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest='cmd',required=True)
+    scratch = sub.add_parser("scratch",allow_abbrev=False,
+                             help="create a private external directory or remove it only when empty")
+    scratch.add_argument("path")
+    if app is not None:
+        app.load("scratch", ROOT).options(scratch)
+    scratch.add_argument("--json",action="store_true",required=True)
     gate = sub.add_parser("dispatch",allow_abbrev=False)
     gate.add_argument("plan")
     gate.add_argument("sha256")
@@ -1977,6 +2005,9 @@ def main(scan=None, *, recheck=None, app=None):
         parser.error("--cursor requires --max-bytes")
     if not HOME.exists(): raise ValueError('missing primary store')
     private(HOME)
+    if a.cmd=="scratch":
+        from types import SimpleNamespace
+        return app.load("scratch",ROOT).run(a,SimpleNamespace(**globals()),app,recheck)
     if a.cmd in ('backup','verify'):private(ARCH)
     write = a.cmd == "record" or (a.cmd == "import" and not a.preview)
     write = write or a.cmd == "finish" or (a.cmd == "dispatch" and a.reserve is not None)

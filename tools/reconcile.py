@@ -20,6 +20,7 @@ TEXT = {".html",".htm",".txt",".json",".jsonl"}
 MAX_FILE = 8*1024**2
 BAD_SCAN = {"partial","poor","unclear","illegible","unreadable"}
 ADDRESS = re.compile(r"""(?<![\w+.-])https?://[^\s<>"'\\]+""",re.I)
+HTTP = re.compile(br"http",re.I)
 
 
 def require(ok):
@@ -35,7 +36,7 @@ def context(r,app):
     return r.sha(app.load("link_repair",r.ROOT).encode([info,rules["review_sha256"]]))
 
 
-def eligible_files(r,app,scan,groups,retired,selected):
+def eligible_files(r,app,scan,groups,retired,selected,*,registered_groups=False):
     """Offer opaque IDs. Do not follow a locator or enter another case by default."""
     intake = app.load("intake",r.ROOT)
     move = app.load("onboard_move",r.ROOT)
@@ -86,8 +87,13 @@ def eligible_files(r,app,scan,groups,retired,selected):
                             selected=token in selected,types=dict(Counter(Path(k).suffix.lower() for k in names))))
         if token in selected:
             keys.update(dict.fromkeys(names,token))
-    require(len({x["id"] for x in sources})==len(sources)
-            and len(selected)==len(set(selected))==sum(x["selected"] for x in sources))
+    require(len({x["id"] for x in sources})==len(sources) and len(selected)==len(set(selected)))
+    if registered_groups:
+        # A caller that has already selected register groups may include ones
+        # containing only scans. No text from an unselected group is opened.
+        require(set(selected)<={"g-"+r.sha(g.encode("utf-8"))[:16] for g in groups if g!="registers"})
+    else:
+        require(len(selected)==sum(x["selected"] for x in sources))
     withheld = sum(move.root_of(k) in blocked for k in groups if k!="registers")
     return sources,keys,skipped,withheld
 
@@ -219,6 +225,21 @@ def log_match(text,key,queries,r):
                             matching_numbers=common,lead_only=True)
 
 
+def address_spans(text):
+    """Same boundaries as ADDRESS.finditer, skip prose without a URL prefix."""
+    # str.lower() can expand a Unicode character. Never reuse shifted offsets.
+    search=text.lower() if any(prefix in text for prefix in ("H","hT","htT","httP")) else text
+    if len(search)!=len(text):
+        yield from ADDRESS.finditer(text)
+        return
+    at=0
+    while (at:=search.find("http",at))>=0:
+        hit=ADDRESS.match(text,at)
+        if hit:
+            yield hit
+        at=hit.end() if hit else at+4
+
+
 def candidates(r,app,records,keys,holds,frame_review):
     components = app.load("intake",r.ROOT).components
     seen_pins = set()
@@ -288,7 +309,7 @@ def candidates(r,app,records,keys,holds,frame_review):
                 hits[line][digest] = candidate
         if not raw or digest in seen_pins:
             return
-        if ext!=".jsonl" and b"http" not in raw:
+        if ext!=".jsonl" and b"http" not in raw and not HTTP.search(raw):
             return
         try:
             text = read_text(raw,ext,r)
@@ -301,7 +322,7 @@ def candidates(r,app,records,keys,holds,frame_review):
                     for line,why in results:
                         offer(line,why)
                 return
-            addresses = set(ADDRESS.findall(text))
+            addresses = {hit[0] for hit in address_spans(text)}
             matches = by_url.keys() & addresses
             anchors = set()
             if ext in {".htm",".html"}:
@@ -319,8 +340,15 @@ def candidates(r,app,records,keys,holds,frame_review):
                 # Attributes, scripts and navigation labels aren't document content.
                 prose = re.sub(r"(?is)<(script|style|a|nav)\b[^<>]{0,4096}>.*?</\1\s*>"," ",text)
                 prose = re.sub(r"<[^<>]{0,4096}>"," ",prose)
-            visible = set(ADDRESS.findall(prose))
-            body = tokens(ADDRESS.sub(" ",prose))
+            visible=set()
+            stripped=[]
+            last=0
+            for hit in address_spans(prose):
+                visible.add(hit[0])
+                stripped.append(prose[last:hit.start()])
+                last=hit.end()
+            stripped.append(prose[last:])
+            body=tokens(" ".join(stripped))
             for address in matches:
                 if len(by_url[address])!=1:
                     continue

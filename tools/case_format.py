@@ -262,6 +262,17 @@ def audit(files, boundary):
     return {name: len(ids[kind]) for name, kind in TABLES.items() if name in files}
 
 
+def claim_status(files,boundary):
+    """Count only declared labels. Missing or unfamiliar labels do not imply confirmation."""
+    total=hypotheses=disputed=0
+    for _,row in boundary["register_records"]("claims",files["claims-register.csv"]):
+        state=row.get("status","").strip().casefold()
+        total+=1
+        hypotheses+=state in {"hypothesis","гипотеза"}
+        disputed+=state in {"disputed","contradicted","оспаривается","противоречие"}
+    return dict(total=total,labeled_hypotheses=hypotheses,labeled_disputed=disputed,kinship_verified=False)
+
+
 def stored(db):
     result = {}
     for key, body in db.execute("select v.path,v.body from current c join versions v using(id) "
@@ -549,6 +560,56 @@ def artifact_source(row):
     return row
 
 
+def physical_groups(rows):
+    """Keep the original group labels; count overlapping copies only once for triage.
+
+    Declared file digests can reduce the number of potential sources. They
+    cannot validate independence, prove an identity or certify file contents.
+    """
+    owner={}
+    parent={}
+    def root(label):
+        while parent[label]!=label:
+            parent[label]=parent[parent[label]]
+            label=parent[label]
+        return label
+    for row in rows:
+        group=row.get("independence_group","").strip()
+        if not group or re.search("[;,]",group) or lead_only(row):
+            continue
+        parent.setdefault(group,group)
+        pins=[row.get("sha256","").strip().lower()]
+        if row.get("krk_review"):
+            try:
+                reading=json.loads(row["krk_review"])
+                if (isinstance(reading,dict) and reading.get("schema")==1
+                        and reading.get("artifact_id")==row.get("artifact_id","").strip()
+                        and reading.get("choice") in ("read","unclear","unreadable")
+                        and isinstance(reading.get("files"),list)):
+                    for pair in reading["files"]:
+                        if (isinstance(pair,list) and len(pair)==2 and isinstance(pair[0],str)
+                                and pair[0] and isinstance(pair[1],str)):
+                            pins.append(pair[1].lower())
+            except (ValueError,TypeError,RecursionError):
+                # The reading queue reports invalid reviews. Never infer a
+                # new source identity from a malformed optional column.
+                pass
+        # A digest written at the end of a component entry can show that
+        # differently labelled sets share a file. Never open a path from prose.
+        notes=row.get("access_notes","")
+        pins.extend(v.lower() for v in re.findall(r" \[([0-9a-fA-F]{64})\](?= \| |$)",notes.strip()))
+        for pin in pins:
+            if re.fullmatch("[0-9a-f]{64}",pin):
+                previous=owner.setdefault(pin,group)
+                left,right=root(group),root(previous)
+                if left!=right:
+                    parent[max(left,right)]=min(left,right)
+    buckets={}
+    for group in sorted(parent):
+        buckets.setdefault(root(group),[]).append(group)
+    return list(buckets.values())
+
+
 def place_references(r,app,files,standard,incoming,plan):
     """Resolve only explicitly requested, digest-pinned, same-case place sources."""
     cards = app.load("place_cards",r.ROOT)
@@ -614,16 +675,19 @@ def material_plan(opt, r, app, files, revision, *, incoming=None, conversion=Non
     plan["relationships"] = conversion if conversion is not None else relationships(files[RELATIONS],r.boundary)[1]
     candidates = {}
     intake = app.load("intake", r.ROOT)
+    reading = app.load("material_reading", r.ROOT)
+    rows = list(rows)
+    reviews = {v["artifact_id"].strip():v for _,v in rows if v.get("krk_review")}
     if opt.with_materials:
         plan["scope"] = "registered_local_materials"
         if getattr(opt,"place_sources",False):
             plan["place_sources"] = True
         if incoming is None:
-            scoped = intake.scope(r, app)
+            extra = reading.declared(r,reviews) if opt.registered else set()
+            scoped = intake.scope(r, app,reviewed_copies=extra)
             candidates = {key:key for key in scoped["documents"] | scoped["trees"]}
             plan["registered"] = opt.registered
             if opt.registered:
-                rows = list(rows)
                 candidates.update({key:key for key in intake.registered(r, app, rows)})
         else:
             allowed = intake.document_filter(r, app, app.load("local_index", r.ROOT),
@@ -636,6 +700,15 @@ def material_plan(opt, r, app, files, revision, *, incoming=None, conversion=Non
     bundles = opt.with_materials and (incoming is not None or opt.registered)
     def material_rows():
         for line,row in rows:
+            if row.get("krk_review"):
+                decision=reading.parse(r,row)
+                if not decision:
+                    plan["gaps"].append(dict(line=line,reason="review_invalid_reading"))
+                elif decision["files"] and not bundles:
+                    plan["gaps"].append(dict(line=line,reason="reading_materials_not_requested"))
+                else:
+                    for key,digest in decision["files"]:
+                        yield line,dict(local_path=key,sha256=digest)
             snapshot = source_snapshot(row)
             if snapshot and snapshot["state"]=="invalid":
                 if opt.with_materials:

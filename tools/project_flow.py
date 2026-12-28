@@ -13,7 +13,7 @@ from pathlib import Path
 
 def main(command,args,r,app,recheck):
     parser = argparse.ArgumentParser(prog=command,allow_abbrev=False)
-    actions = ("open","close","link","relink","repair","reconcile","places","compat","resume","recover","helpers") if command=="project" else ("prepare","record","migrate-log")
+    actions = ("open","close","link","relink","repair","reconcile","migrate","places","compat","resume","recover","helpers") if command=="project" else ("prepare","record","migrate-log")
     parser.add_argument("action",choices=actions)
     parser.add_argument("args",nargs=argparse.REMAINDER)
     a = parser.parse_args(args)
@@ -21,7 +21,7 @@ def main(command,args,r,app,recheck):
         return app.load("helper_skills",r.ROOT).main(a.args,r,app,recheck)
     if a.action=="recover":
         return app.load("migration_recovery",r.ROOT).main(a.args,r,app,recheck)
-    if a.action in ("reconcile","places"):
+    if a.action in ("reconcile","places","migrate"):
         return app.load(a.action,r.ROOT).main(a.args,r,app,recheck)
     if a.action in ("link","relink","repair","compat"):
         module = {"link":"agent_link","relink":"relink","repair":"link_repair","compat":"skill_changes"}[a.action]
@@ -529,7 +529,20 @@ def lifecycle(action,args,r,app,recheck):
     links = app.load("relink",r.ROOT).inspect(r,app,registered=True)
     stable()
     counts = links["counts"]
-    report["links"] = counts
+    report["links"] = dict(counts)
+    report["claim_status"] = links["claim_status"]
+    review = links["file_review"]
+    readings = links["reading_states"]
+    stale = readings.get("stale_reading",0)+readings.get("invalid_review_record",0)
+    requires = review.get("review_local_reference",0) + review.get("broken_pin_or_conflict",0)
+    report["material_status"] = dict(verified=review.get("verified_bytes",0),
+        references=review.get("reference_only",0), requires_review=requires,
+        shared_source_reviews=links["review_shared_sources"], integrity_checked=True,
+        complete=not (requires or links["review_shared_sources"] or stale), research_coverage="not_assessed",
+        human_readings=readings,stale_decisions=stale,
+        reviewed_scans_needing_replacement=readings.get("unclear",0)+readings.get("unreadable",0),
+        kinship="not_assessed")
+    report["migration_argv"] = ["project","migrate","--session","--json","--brief"]
     report["byte_coverage"] = links["byte_coverage"]
     report["file_review"] = links["file_review"]
     report["review_shared_sources"] = links["review_shared_sources"]
@@ -545,12 +558,12 @@ def lifecycle(action,args,r,app,recheck):
     changed = any(counts[key] for key in ("registered_missing","registered_changed","snapshots_missing",
                                          "snapshots_changed","snapshots_invalid","components_missing",
                                          "components_conflicting","malformed_component_sets"))
-    need_review = links["review_shared_sources"] or links["file_review"].get("review_local_reference",0)
+    need_review = links["review_shared_sources"] or requires or stale
     if changed or need_review or counts["conflict"] or counts["invalid_digest"]:
         report["recovery_argv"] = ["project","relink","--recover","--json"]+(["--brief"] if a.brief else [])
         report["review_argv"] = ["project","relink","--investigate","--brief","--json"]
         report["repair_preview_argv"] = ["project","repair","--request","FILE","SHA256","--json"]
-    if counts["unresolved"]:
+    if requires:
         report["match_preview_argv"] = ["project","reconcile","--json","--brief"]
     if changed:
         return finish("review_changed_material_pins",2)

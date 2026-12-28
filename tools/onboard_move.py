@@ -423,7 +423,7 @@ def link_report(app,r,links,records,audit,copied,documents,eligible,read_row):
     rows = [item for _,item in records]
     semantics = app.load("link_origins",r.ROOT).semantics(
         rows,media=app.load("link_media",r.ROOT),bio=app.load("biography",r.ROOT))
-    shared = app.load("link_repair",r.ROOT).shared(records)
+    shared = app.load("link_repair",r.ROOT).shared(records,sheet_match=app.load("migration_catalog",r.ROOT).match_sheet)
     for group in shared:
         if group["review_source"]:
             for aid in group["artifact_ids"]:

@@ -56,12 +56,16 @@ def main(args,r,app):
     with closing(r.connect(r.DB,writing)) as db:
         db.execute("begin")
         with redirect_stdout(io.StringIO()):
-            r.verify_snapshot(db,True)
+            _,retired=r.verify_snapshot(db,True)
         revision = r.revision(db)
         legacy = []
         rows = {x["key"]:x for x in r.review["scan_rows"](db,legacy)}
         if not writing:
+            readings=app.load("material_reading",r.ROOT).queue(db,r,app,retired=retired)
             result = dict(schema=1,revision=revision,legacy_collisions=legacy,identity_authenticated=False,
+                          material_readings=readings,
+                          better_copy=[v["artifact_id"] for v in readings if v["status"] in {"unclear","unreadable"}],
+                          inspect_changed=[v["artifact_id"] for v in readings if v["status"] in {"stale_reading","invalid_review_record"}],
                           pending=[x for x in rows.values() if x["status"] in ("pending","unclear","stale")],
                           possible=[x for x in rows.values() if x["status"]=="possible"])
             if a.all:

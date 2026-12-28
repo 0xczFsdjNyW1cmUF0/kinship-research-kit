@@ -317,7 +317,8 @@ def historical(r, app, scan, entries, directory):
     rows = {row["artifact_id"].strip():row for _,row in current if row["source_title"].strip()
             and previous.get(row["artifact_id"].strip(),{}).get("source_title")==row["source_title"]}
     require(rows,"no common source identity")
-    shared = {aid for group in app.load("link_repair",r.ROOT).shared(current)
+    shared = {aid for group in app.load("link_repair",r.ROOT).shared(
+              current,sheet_match=app.load("migration_catalog",r.ROOT).match_sheet)
               if group["review_source"] for aid in group["artifact_ids"]}
     links = app.load("relink",r.ROOT)
     module = app.load("link_sources",r.ROOT)

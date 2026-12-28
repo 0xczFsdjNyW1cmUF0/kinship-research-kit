@@ -363,7 +363,7 @@ def reference_kind(row):
 
 
 def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,registered=False,tree=None,document_offset=None,compare=None,candidate_limit=3,recover=False,origins=(),prints=(),archives=(),visuals=(),session=None,cache=None,scan_offset=None,focus=None,window=0,evidence_dirs=()):
-    _,existing,_ = app.load("register_sync",r.ROOT).discover(r,app)
+    scan,existing,_ = app.load("register_sync",r.ROOT).discover(r,app)
     if not existing:
         raise ValueError("active workspace required")
     with closing(r.connect(r.DB)) as db:
@@ -409,7 +409,7 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
             snapshots = {line:info for line,row in records
                          if (info:=r.case_format["source_snapshot"](row,selected if registered else hashes,retired))}
             records = [(line,r.case_format["artifact_source"](row)) for line,row in records]
-            shared = repair.shared(records)
+            shared = repair.shared(records,sheet_match=app.load("migration_catalog",r.ROOT).match_sheet)
             suspects = {aid for group in shared if group["review_source"] for aid in group["artifact_ids"]}
             index = indices(hashes,receipts)
             diagnostics = digest_diagnostics([v for _,v in records],hashes)
@@ -577,6 +577,13 @@ def inspect(r,app,offset=0,limit=0,investigate=False,artifact=None,cursor=0,regi
                           next_action="review_candidates")
             result.update(shared_digest_groups=len(shared),review_shared_sources=len(suspects))
             if registered:
+                decisions=app.load("material_reading",r.ROOT).queue(db,r,app,files=files,scan=scan,
+                                                                    retired=retired,known=hashes)
+                result["claim_status"]=r.case_format["claim_status"](files,r.boundary)
+                result["reading_states"]=dict(Counter(v["status"] for v in decisions))
+                counts["unmatched_locators"]=counts["unresolved"]
+                counts["unresolved"]=sum(s in ("review_local_reference","broken_pin_or_conflict")
+                                         for s in file_review.values())
                 result.update(byte_coverage=dict(coverage),without_complete_pins_by_reference=dict(unresolved_kinds),
                               file_review=dict(Counter(file_review.values())))
             semantics = {}

@@ -227,13 +227,36 @@ def _check_name(name, reserved, expected):
         raise ValueError("noncanonical workspace directory")
 
 
+class ScanChanged(ValueError):
+    """A membership change is a stop, even in a nominally temporary directory."""
+    code = "workspace_changed_during_scan"
+
+    def __init__(self, work_tmp=False):
+        self.area = "work_tmp" if work_tmp else "workspace"
+        self.next_action = "pause_writers_and_review_changes"
+        hint = "pause writers and review changes"
+        if work_tmp:
+            hint += ". For new disposable files outside the workspace use store scratch NEW --json"
+        super().__init__(f"directory changed during scan ({self.code} area={self.area}). {hint}")
+
+    def report(self, revision=None):
+        failure = dict(schema=1, revision=revision, state="incomplete", manifest=None,
+                       error=self.code, area=self.area, next_action=self.next_action)
+        if self.area=="work_tmp":
+            failure["scratch_argv"] = ["store","scratch","NEW","--json"]
+        return failure
+
+
 def _check_tree(root, expected, managed, root_info):
     """Stream every entry on POSIX. Pin ancestors and never follow a child link."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     by_name = {path.name: names for path, names in managed.items()}
 
-    def visit(parent, name, inode, reserved, top):
-        fd = os.open(name, flags, dir_fd=parent)
+    def visit(parent, name, inode, reserved, top, work_tmp=False):
+        try:
+            fd = os.open(name, flags, dir_fd=parent)
+        except FileNotFoundError:
+            raise ScanChanged(work_tmp) from None
         try:
             info = os.fstat(fd)
             if info.st_dev != root_info.st_dev:
@@ -250,12 +273,15 @@ def _check_tree(root, expected, managed, root_info):
                         children.append((entry.name, entry.inode()))
             for child, child_inode in children:
                 child_names = by_name.get(child, ()) if top else ()
-                visit(fd, child, child_inode, child_names, None)
+                visit(fd, child, child_inode, child_names, None,
+                      work_tmp or (top is not None and child.casefold()=="work-tmp"))
             current = os.stat(name, dir_fd=parent, follow_symlinks=False)
-            if (not os.path.samestat(info, current)
-                    or info.st_mtime_ns != current.st_mtime_ns
-                    or info.st_ctime_ns != current.st_ctime_ns):
-                raise ValueError("directory changed during scan")
+            if not os.path.samestat(info, current):
+                raise ValueError("directory replaced during scan")
+            if info.st_mtime_ns != current.st_mtime_ns or info.st_ctime_ns != current.st_ctime_ns:
+                raise ScanChanged(work_tmp)
+        except FileNotFoundError:
+            raise ScanChanged(work_tmp) from None
         finally:
             os.close(fd)
 
@@ -267,6 +293,16 @@ def _check_tree(root, expected, managed, root_info):
 
 def workspace(root, scan=None):
     """Refuse nested repositories as well as a workspace inside a repository."""
+    try:
+        return _workspace(root,scan)
+    except FileNotFoundError as error:
+        if not error.filename or not Path(error.filename).is_relative_to(root):
+            raise
+        parts = Path(error.filename).relative_to(root).parts
+        raise ScanChanged(bool(parts and parts[0].casefold()=="work-tmp")) from None
+
+
+def _workspace(root, scan):
     location(root)
     if not root.exists():
         return
@@ -283,7 +319,8 @@ def workspace(root, scan=None):
         return _check_tree(root, expected, managed, root_info)
     device = root_info.st_dev
     def fail(err):
-        if scan is None or not err.filename or not Path(err.filename).is_relative_to(root):
+        if (scan is None or isinstance(err,FileNotFoundError)
+                or not err.filename or not Path(err.filename).is_relative_to(root)):
             raise err
         scan["issues"][Path(err.filename).relative_to(root).as_posix()] = "unreadable"
 
@@ -329,7 +366,7 @@ def workspace(root, scan=None):
                         raise ValueError("unsafe directory")
                     scan["directories"][child] = info
                 except (ValueError, OSError) as exc:
-                    if child in managed:
+                    if child in managed or isinstance(exc,FileNotFoundError):
                         raise
                     dirs.remove(name)
                     scan["issues"][key] = "unsafe" if isinstance(exc, ValueError) else "unreadable"

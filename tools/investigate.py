@@ -287,11 +287,14 @@ def relations(tables,ids,r):
         status = safe(r,row.get("status",""))
         if row.get("status") and not status:
             redacted.append(key)
-        if len(groups)<2 or against:
+        sources=r.case_format["physical_groups"](tables["artifacts"][aid] for aid in support-leads
+            if tables["artifacts"][aid].get("independence_group","").strip() in groups)
+        if len(sources)<2 or against:
             risk.append(key)
         output.append(dict(id=key,people=[row["person_a_id"],row["person_b_id"]],claims=claims,
             support=sorted(support),against=sorted(against),groups=sorted(groups),
-            only_claim=sorted(support-direct),lead_only=sorted(leads),status=status))
+            only_claim=sorted(support-direct),lead_only=sorted(leads),status=status,
+            distinct_source_sets=len(sources),overlapping_groups=[origin for origin in sources if len(origin)>1]))
     return dict(relations=output,shared=sorted(k for k,n in uses.items() if n>1),risk=risk,
                 automatic_proof=False,independence_verified=False,
                 unknown_group=sorted(ambiguous),redacted_status=redacted,
