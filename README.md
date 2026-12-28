@@ -12,13 +12,15 @@ Use Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-u
 
 **Spend tokens on the next question.** Send `{"claim":"C1"}` to `investigate --registered` for supporting and conflicting evidence. For related claims use `investigate --visit --registered --ids-only --rollup --claims C1 C2` on a reviewed case. One visit checks up to 100 claims, groups their search history and previews the handoff. Expand the relevant pages only. [Worked example](AGENT-SETUP.md) · [Measurements and limits](#results-on-real-data)
 
+**Check a list before splitting the work.** `research prepare --plans-stdin --json` reads up to 32 [search plans](GUIDE.en.md#coordinated-searches). One compact reply per ID shows remaining pages, contributing event IDs and access holds. Only confirmed intervals under matching conditions count.
+
 > **Ask your agent**
 >
-> What supports the date in this tree? Check my files and earlier searches first. Show me the source and page. Tell me what still needs checking.
+> The skill suggests checking pages 1–20 of the birth register. Have we already searched them for this person?
 >
 > **Example answer**
 >
-> The tree cites book 1, page 25. I found two identical copies of the scan. They count as one source. The date is legible, but one letter in the surname is unclear. Please check the line on the scan before we rule this person out.
+> I found two confirmed searches for this person in the same edition, with the same spelling variants. They cover pages 1–9 and 11–20. **Only page 10 remains.** One other reader has the same task, so we can coordinate before opening the volume again.
 
 ## What changes in practice
 
@@ -28,7 +30,8 @@ Use Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-u
 | Find a fact | Search names, places, dates and events. Follow a GEDCOM citation to a local copy. Keep family testimony, hypotheses and contradictory readings distinct. |
 | Find the right parish | Reuse research about a settlement across families. Check its name, district, parish and registry for the event year. See which pages still need a personal search. |
 | Repair a broken link | Compare the cited document with the file behind the old checksum, recover a historical extract or reuse the same verified page. Review changes together and keep a rollback point. |
-| Avoid repeating a search | Bring in the old log once. See reviewed ranges and gaps from confirmed search events, reserve work across agents and return a linked attempt to the skill’s follow-up list. |
+| Avoid repeating a search | Keep the old log. Use confirmed events to identify reviewed pages and gaps. Save questions about a person, place or fonds even before you know which claim they concern. |
+| Work with several readers | [Check up to 32 plans together](GUIDE.en.md#coordinated-searches), catch overlapping assignments and give each reader a separate packet. One writer checks the receipts and records a batch for export to the skill. |
 | Keep working after a skill update | Kit checks the installed files offline. A version bump or an update to recognized regional guides can leave local work and data exchange available. It also fixes explicit relationship direction on import and keeps the original. |
 | Read a difficult scan | See one image at a time. Save the exact wording and uncertainty. A rejected image stays out of the queue until there is new evidence. Cached print OCR remains a lead. |
 | Correct a mistake | Trace affected claims and review decisions. Compare versions, keep the history and restore a verified snapshot into a separate directory. |
@@ -43,11 +46,13 @@ Use Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-u
 
 ## Results on real data
 
-**One archive, 89 material records.** On an isolated copy with skill 1.84.0, a reviewed migration brought verified attachments from 52 to 64. The other 25 records were references without a mandatory local file. Nine decisions came from earlier human review. All 75 exported files matched after reimport. A second review proposed no duplicate edits. This measures file recovery, not proof of kinship.
+**One archive, 89 material records.** On an isolated copy with skill 1.84.0, a reviewed migration brought verified attachments from 52 to 64. The other 25 records were references without a mandatory local file. Nine decisions came from earlier human review. All 75 exported files matched after reimport. A second review proposed no duplicate edits. Kinship still requires evidence review.
 
-**Where an agent saved time.** In an earlier blind comparison on 30 related claims, the skill alone took 232 seconds and 413,682 total tokens. With Kit and a current index it took 162 seconds and 262,706 tokens. Both identified the same one-way links. That is one run per setup, outside initial migration.
+## What goes into the agent’s context
 
-**Where it took longer.** On three more complex audits with free choice of commands, the skill alone used 195.8 seconds and 678,412 tokens. With Kit available, agents used 235.4 seconds and 691,969 tokens. Answers matched. Two of three agents used Kit. [Tasks, methods and earlier trials](examples/research-benchmark.md).
+**24 fictional search plans, one short reply.** Kit returned the remaining intervals and event IDs in **826 tokens**. The skill’s coverage report used **6,075 tokens** and required a separate calculation. Both workflows found 9 repeats, 3 holds and 12 open searches. For this small log the skill plus that calculation was faster, 0.30 s versus 1.09 s.
+
+**What the whole task cost.** In one blind trial both agents got all 24 answers right. The skill alone took 31 s and 144,763 total tokens. With Kit it took 55 s and 288,781 tokens, including setup checks and a second pass over the log. A shorter reply only helps if the agent can use it without rereading everything. [Method and limits](examples/research-benchmark.md#checking-24-search-plans)
 
 <details>
 <summary>Reproduce the file search comparison on 1,000 to 50,000 documents</summary>
@@ -56,13 +61,13 @@ On an Intel Mac, we measured two known terms in one pass and five successive que
 
 | Files | Full files | Lines | Kit | Scan | Kit batch | 5 scans | Kit session |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 916 | 1837 | 4354 | 1859 |
-| 10000 | 5071 | 717 | 889 | 5851 | 3989 | 43266 | 5787 |
-| 50000 | 5071 | 717 | 889 | 45566 | 29107 | 196626 | 31349 |
+| 1000 | 4951 | 711 | 877 | 240 | 474 | 1191 | 533 |
+| 10000 | 5071 | 717 | 889 | 766 | 1255 | 3866 | 1378 |
+| 50000 | 5071 | 717 | 889 | 4478 | 4732 | 16784 | 5009 |
 
 <!-- KRK benchmark 0.1.0-rc.4 -->
 
-One verified session answered five questions **2.3–7.5× faster** than five scans in this test. For two known terms, direct search won at 1,000 files. Kit’s batch was faster at 10,000 and 50,000. The Mac was under heavy, varying load from concurrent tasks. Two runs cannot predict performance on another archive. Kit used about **82% fewer response tokens** than sending whole matching files. A line filter returned fewer tokens still. Kit also reports the revision and checks whether each matching file has changed. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
+One verified session answered five questions **2.2–3.4× faster** than five scans. A direct scan won for two known terms at all three sizes. At 50,000 files, it took 4.48 s and Kit took 4.73 s. Kit used about **82% fewer response tokens** than sending whole matching files. A line filter returned fewer tokens still. Kit also reports the revision and checks whether each matching file has changed. Results are specific to this machine and workload. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
 
 </details>
 
@@ -79,6 +84,8 @@ Ask your agent to follow [setup](AGENT-SETUP.md), run `project open --json` and 
 | Ask about a person and their log in one session | `lookup --session`, then `{"person":"P1"}` and `{"person":"P1","logs":true}` on separate lines | `"scope":"verified memory snapshot"` |
 | Check related claims from a reviewed case at entry | `investigate --visit --registered --claims C1 C2` | `"close":"review_close"` |
 | Review a claim and its search history | `investigate --registered`, stdin `{"claim":"C1"}` | `"repeat_decision":"not_checked"` |
+| [Find gaps in several plans](GUIDE.en.md#coordinated-searches) | `research prepare --plans-stdin --json < plans.json` | `"gaps":[[10,10]]` under matching conditions |
+| List questions without inventing a claim | `research questions --brief --json` | `"counts":{"linked":0,"pending":1,"stale":0}` |
 | Check a historical copy separately | `sync-registers --all --recover-from OLD --into NEW --json` | `"written":false` |
 | Find place research, even without a family tree | `project places --discover --json --brief` | `"automatic_claims":false` |
 | Include the active case’s authorized attachments in older folders | `project places --discover --documents --registered --json --brief` | `"include_registered":true` |

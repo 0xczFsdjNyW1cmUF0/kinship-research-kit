@@ -752,9 +752,12 @@ def record(db,author,payload):
     write_cards(db, author, [payload])
 
 
-def write_cards(db, author, cards, expected=None, recheck=None, *, dispatch=False, decision=False, scan=False, search_once=False, migrate_log=False):
+def write_cards(db, author, cards, expected=None, recheck=None, *, dispatch=False, decision=False, scan=False,
+                search_once=False, migrate_log=False, question=False):
     check_author(author)
     batch = expected is not None
+    if search_once and (not batch or not cards or len(cards)%2):
+        raise ValueError("incomplete search pairs")
     history = events["History"]()
     seen, records = set(), []
     with db:
@@ -777,12 +780,15 @@ def write_cards(db, author, cards, expected=None, recheck=None, *, dispatch=Fals
                                           (key,)).fetchone()
                     if previous and events["log_projection"](json.loads(previous[0])):
                         raise events["Invalid"]("immutable_log_projection")
-                if key.startswith(receipt) != (search_once and line==2):
+                if key.startswith(receipt) != (search_once and line%2==0):
+                    raise events["Invalid"]("reserved_namespace")
+                if search_once and line%2==0 and key!=receipt+sha(cards[line-2]["id"].encode()):
                     raise events["Invalid"]("reserved_namespace")
                 if payload["base"] and head(db,receipt+sha(payload["id"].encode())):
                     raise events["Invalid"]("immutable_search_receipt")
                 if (key.startswith("@krk-dispatch-") != dispatch or
                         key.startswith("@krk-decision-") != decision or
+                        key.startswith("@krk-question-") != question or
                         key.startswith("@krk-scan-") != scan):
                     raise events["Invalid"]("reserved_namespace")
                 if key in seen:
@@ -806,12 +812,12 @@ def write_cards(db, author, cards, expected=None, recheck=None, *, dispatch=Fals
             vid = add(db,key,data,author,payload["kind"],payload["branch"])
             records.append(dict(line=line,key=key,version=vid))
         check_fts(db,writing=True)
-        if dispatch or decision or scan:
+        if dispatch or decision or scan or question:
             verify_documents(db,retired)
         if recheck is not None:
             recheck()
             db.check_paths()
-    if dispatch or decision or scan:
+    if dispatch or decision or scan or question:
         return vid
     if batch:
         print(json.dumps(dict(schema=1,base=base,revision=vid,records=records)))
@@ -1144,7 +1150,7 @@ def project_verified(db,a,*,search_plan=None):
     elif a.cmd == "summary":
         if not 0 <= a.since <= rev:
             raise ValueError("unknown revision")
-        result = review["summary"](db,a.since)
+        result = review["summary"](db,a.since,review["persons"](reg))
     elif a.cmd == "person-backfill":
         result = review["backfill"](db,reg)
     result.update(schema=1,revision=rev,scope="stored case only",live="unchecked",authorized=False)
@@ -1701,7 +1707,9 @@ def output(db,a):
         if not lines and start==1 and end==0:
             print(a.key,version,row[1],'0 lines')
             return
-        if start<1 or start>end or end>len(lines): raise ValueError('invalid range')
+        if start<1 or start>end or end>len(lines):
+            raise ValueError(f"invalid range for store read. {len(lines)} lines. "
+                             "Use one-based inclusive lines or omit --end to read through the last line.")
         print(a.key,version,row[1],len(lines),'lines')
         for n in range(start,end+1): print(str(n),lines[n-1])
         return

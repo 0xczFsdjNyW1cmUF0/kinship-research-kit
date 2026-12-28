@@ -153,7 +153,7 @@ def access_holds(db, names):
             yield dict(key=k,version=v,event=event["id"],result=event["result"])
 
 
-def compare(plan, old, aliases=()):
+def compare(plan, old, aliases=(), *, planned=False):
     hint = None
     if old["resource"] != plan["resource"]:
         if not resource_names(old["resource"]) & resource_names(plan["resource"]).union(aliases):
@@ -199,6 +199,11 @@ def compare(plan, old, aliases=()):
         return "candidate","incomplete_scope",[]
     if variants(plan) != variants(old):
         return "candidate","different_variants",[]
+    if planned:
+        # A proposed assignment conveys no result, participant link or coverage.
+        if people and people==previous and ((desired and previous_span) or plan["range"]==old["range"]):
+            return "overlap","overlapping_requests",[]
+        return "candidate","review_scope",[]
     if not people or people != previous or old["link"] != "confirmed" or plan.get("link","confirmed") != "confirmed":
         return "candidate","uncertain_participants",[]
     covered = parse(old["range"] if old["coverage"] == "complete" else old["reviewed"] or "")
@@ -373,7 +378,7 @@ def guard(db, key, card, invalid):
             raise invalid("repeat_requires_reference "+repeats[0]["key"]+" "+str(repeats[0]["version"]))
 
 
-def numeric_coverage(db, plan, *, parse=interval, hits=None):
+def numeric_coverage(db, plan, *, parse=interval, hits=None, event_ids=None):
     """Union of explicit complete card intervals, never inferred CSV coverage."""
     target = parse(plan["range"])
     if not target or not plan["people"] or not all(plan.get(k) for k in SCOPE):
@@ -395,6 +400,8 @@ def numeric_coverage(db, plan, *, parse=interval, hits=None):
         lo, hi = max(start, span[0]), min(end, span[1])
         if lo <= hi:
             spans.append((lo, hi))
+            if event_ids is not None:
+                event_ids.append(event["id"])
             if hits is not None:
                 hits.append(event["result"])
     reviewed = []
@@ -428,14 +435,19 @@ def brief_check(result):
         result["details_omitted"] |= len(candidates) > 3
 
 
-def check(db, plan, validators, unsafe, reg):
+def validate_plan(plan, validators, unsafe):
+    """Validate the fixed request schema without opening any case or inventory."""
     require = validators["require"]
     require(isinstance(plan,dict) and PLAN <= plan.keys() <= PLAN.union(SCOPE),"invalid_plan")
     for field in plan.keys()-{"people","variants"}:
         validators["text"](plan[field],unsafe)
     validators["identifier"](plan["resource"],unsafe)
     validators["strings"](plan["variants"],unsafe)
-    ids = validators["strings"](plan["people"],unsafe)
+    return validators["strings"](plan["people"],unsafe)
+
+
+def check(db, plan, validators, unsafe, reg):
+    ids = validate_plan(plan,validators,unsafe)
     names = resource_scope(db,plan["resource"])
     rows = matches(db, plan, aliases=names)
     order = ("unavailable","repeat_found","repeat_not_found","overlap","candidate")
@@ -575,16 +587,55 @@ def justified(db, event):
     return False
 
 
-def summary(db, since):
-    rows = [card for _,vid,card,_ in cards(db) if vid>since and active(card)
-            and card["kind"] in ("finding","hypothesis","check")]
-    searches = [s for c in rows for s in c.get("searches",[])]
+def range_counts(db, searches, scans, known):
+    """Count unions within one exact question, resource edition and coordinate system."""
+    groups={}
+    checked=0
+    names={}
+    for event in searches:
+        if (event["link"]!="confirmed" or event["coverage"]!="complete"
+                or event["result"] not in ("found","not_found") or not event["people"]
+                or not set(event["people"]).issubset(known) or not all(event.get(k) for k in SCOPE)):
+            continue
+        parse=folios if folios(event["range"]) else interval
+        span=parse(event["range"])
+        if not span or parse(event["reviewed"])!=span:
+            continue
+        resource=event["resource"]
+        if resource not in names:
+            scope=resource_scope(db,resource)
+            names[resource]=None if any(access_holds(db,scope)) else scope
+        if names[resource] is None or any(scan_holds(db,event,scans,names=names[resource])):
+            continue
+        key=plan_key(event)
+        unit=key.pop("range")[0]
+        groups.setdefault((unit,json.dumps(key,sort_keys=True)),[]).append(span)
+        checked+=1
+    total=0
+    for spans in groups.values():
+        end=None
+        for lo,hi in sorted(spans):
+            if end is None or lo>end+1:
+                total+=1
+            end=hi if end is None else max(hi,end)
+    return dict(verified_ranges=total,verified_range_events=checked,coverage_complete=False)
+
+
+def summary(db, since, known):
+    current = [card for _,vid,card,_ in cards(db) if vid>since and active(card)]
+    rows = [card for card in current if card["kind"] in ("finding","hypothesis","check")]
+    searches = [s for c in current for s in c.get("searches",[])]
     scans = [x for x in scan_rows(db) if x["status"]!="excluded"]
     return dict(open_scan_reviews_total=len(scans),unconfirmed_events=sum(s["link"]!="confirmed" for s in searches),
                 since=since,research_cards=len(rows),unlinked=sum(not c.get("people") for c in rows),
+                cards_without_searches=sum("searches" not in c for c in rows),
+                cards_with_events=sum(bool(c.get("searches")) for c in rows),
+                all_event_cards=sum(bool(c.get("searches")) for c in current),
+                cards_with_empty_searches=sum(c.get("searches")==[] for c in rows),
                 events=len(searches),unknown_coverage=sum(s["coverage"]=="unknown" for s in searches),
                 justified_repeats=sum(justified(db,s) for s in searches),
-                resources=sorted({s["resource"] for s in searches}))
+                resources=sorted({s["resource"] for s in searches}),
+                **range_counts(db,searches,scans,known))
 
 
 def backfill(db,reg):

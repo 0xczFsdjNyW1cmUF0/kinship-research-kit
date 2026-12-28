@@ -18,6 +18,7 @@ LAUNCHERS = frozenset(base + suffix for base in ("ledger", "krk")
 TOKEN = b"krk-agent-link"
 # Historical managed bodies shipped by this codebase. Never trust a self-hash alone.
 PRIOR_BODIES = {
+    "a223a17eb9d9b3650463db45f2827bd582f946b3e5e265449d99d1ab5ed4463d",  # earlier RC.4
     "7ad5c35b9905db8fb7b625c237c7547e7f1a850ae9319e5755dda2554e599cb8",  # shipped RC.3
     "a7d98e4e2beab9a9295efa10716a04a74daaad3918ee2f77f9723d64a679f0c4",  # previous RC.3
     "487cfd3009ffe4f2476172e0158e5d97eb13ae1eb7a4d30a77063b6e03e9d428",  # shipped RC.2
@@ -88,7 +89,19 @@ plan_sha256 with identical scope and inputs after authorization. Save
 operation_sha256 separately when present. Use --history for group receipts.
 Use project reconcile --brief --json for specialized text comparisons.
 Reference-only and better_scan_needed are not missing mandatory attachments.
-Put scratch files outside cases with store scratch NEW --json.
+Give each reader a separate store scratch NEW --json outside every case.
+Coordinate one writer and a handoff window. Never write drafts in the case.
+For local comparison use research prepare --plans-stdin --json with a list
+of {id, claim, plan}. Check gaps and event_ids. No receipts in this summary.
+For several plans or pages use research prepare --session --into NEW --json.
+Give each reader only their checked packet. Review every page. For separate
+pages follow next_page_argv with the identical plan. Check revision,
+review_sha256 and each page_sha256 in order. Never mix reviews or retry.
+For questions without a claim use research questions --json. A link still
+requires preparation. No pending result establishes novelty or permission.
+Preview research record --batch --json with --author and --revision.
+Check every request and receipt before authorized --apply. Verify delta,
+store verify --live and store drift --json. See AGENT-SETUP.md for formats.
 Use project places --discover --brief --json for historical geography, even
 without people. Check names, jurisdictions, faith and events on the right dates.
 See AGENT-SETUP.md for migration, place cards and redacted diagnostics.

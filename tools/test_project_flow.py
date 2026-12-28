@@ -210,6 +210,8 @@ class Flow(unittest.TestCase):
         self.create()
         current = self.project("open",profile=True)
         self.assertTrue(current["local_ready"])
+        self.assertEqual(current["compare_plans_argv"],["research","prepare","--plans-stdin","--json"])
+        self.assertEqual(current["compare_plans_input"],["id","claim","plan"])
         rev = str(current["revision"])
         self.project("close","--revision","0",ok=False)
         dest = self.home/"exchange"
@@ -246,6 +248,187 @@ class Recording(unittest.TestCase):
     copy = test_search_once.SearchOnce.copy
     report = test_search_once.SearchOnce.report
     manifest = test_search_once.SearchOnce.manifest
+
+    def page_fixture(self):
+        events=[dict(self.event,id=f"event-{i}",query=f"Previous {i}",locator=f"sheet {i}",
+                     repeat_reason="different sheet") for i in range(11)]
+        self.cli("store","record","--author","reader",
+                 data=json.dumps(dict(self.card,id="previous",searches=events)))
+        return ("research","prepare","--claim","C1","--json")
+
+    def test_prepare_unbound_continuation_does_not_mix_inventories(self):
+        args=self.page_fixture()
+        first=json.loads(self.cli(*args))
+        self.assertEqual(first["pages"],3)
+        (self.work/"new-private.jpg").write_bytes(b"synthetic new document")
+        self.assertEqual(self.report()["revision"],first["revision"])
+        rejected=json.loads(self.cli(*args,"--page","2",profile=True,rc=2))
+        self.assertEqual(rejected["error"],"incomplete_page_chain")
+        self.assertNotIn("local_evidence",rejected)
+        self.assertNotIn("page_sha256",rejected)
+        rejected=json.loads(self.cli(*first["next_page_argv"],profile=True,rc=2))
+        self.assertEqual(rejected["error"],"inventory_changed")
+        self.assertEqual(rejected["revision"],first["revision"])
+        self.assertNotIn("local_evidence",rejected)
+        self.assertNotIn("page_sha256",rejected)
+        self.assertNotIn("new-private",str(rejected))
+
+    def test_close_revision_stop_is_explicit(self):
+        for profile in (True,False):
+            report=json.loads(self.cli("project","close","--revision","0","--json",profile=profile,rc=2))
+            self.assertEqual(report["error"],"revision_changed")
+            self.assertEqual(report["next_action"],"review_current_revision")
+            self.assertEqual(report["revision"],self.rev)
+            self.assertFalse(report["ready"] or report["network_authorized"])
+            self.assertNotIn("backup",report)
+
+    def test_inventory_changes_at_final_guard(self):
+        import io,runpy,sys,test_drift
+        from contextlib import redirect_stdout
+        from types import SimpleNamespace
+        api=runpy.run_path(str(test_drift.CODE/"toolkit.py"))
+        app=SimpleNamespace(**api)
+        load=app.load
+        changed=[]
+        def guarded(name,root):
+            module=load(name,root)
+            if name=="local_first":
+                inspect=module.inventory_snapshot
+                def inventory(*args):
+                    result=inspect(*args)
+                    if not changed:
+                        changed.append(self.work/"private-scan.jpg")
+                        changed[0].write_bytes(b"synthetic new document")
+                    return result
+                module.inventory_snapshot=inventory
+            return module
+        app.load=guarded
+        for loc in (["--workspace",str(self.work)],["--profile",str(self.profile)]):
+            argv=["toolkit.py",*loc,"research","prepare","--claim","C1","--json"]
+            with patch.object(sys,"argv",argv),patch.dict(sys.modules,{api["__name__"]:app}), \
+                    redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(api["main"](),2)
+            self.assertEqual(json.loads(out.getvalue())["error"],"inventory_changed")
+            self.assertNotIn("private-scan",out.getvalue())
+            self.assertNotIn("local_evidence",out.getvalue())
+            changed.pop().unlink()
+
+    def test_close_detects_unsaved_document_without_leaking_name(self):
+        file=self.work/"private-draft.md"
+        file.write_text("private\n")
+        for use_profile in (True,False):
+            state=json.loads(self.cli("project","close","--json",profile=use_profile,rc=2))
+            self.assertEqual(state["error"],"inventory_changed")
+            self.assertFalse(state["ready"])
+            self.assertNotIn("private-draft",str(state))
+
+    def test_read_range_has_its_own_diagnostic(self):
+        self.cli("store","read","registers/person-register.csv","--end","900",rc=1)
+        self.assertIn("invalid range for store read",self.stderr)
+        self.assertIn("omit --end",self.stderr)
+        self.assertNotIn("invalid_plan",self.stderr)
+
+    def test_prepare_receipts_cover_exactly_one_prefix(self):
+        args=self.page_fixture()
+        first=json.loads(self.cli(*args))
+        second=json.loads(self.cli(*first["next_page_argv"],profile=True))
+        third=json.loads(self.cli(*second["next_page_argv"]))
+        self.assertNotIn("next_page_argv",third)
+        pages=(first,second,third)
+        self.assertEqual([p["page"] for p in pages],[1,2,3])
+        self.assertEqual(len({p["review_sha256"] for p in pages}),1)
+        pins=[p["page_sha256"] for p in pages]
+        self.assertEqual(len(set(pins)),3)
+        for missing in ([pins[0]],[pins[0],pins[0]],pins[:2][::-1],["a"*64,pins[1]],pins):
+            cmd=[*args,"--page","3","--revision",str(first["revision"]),"--review",first["review_sha256"]]
+            for pin in missing:
+                cmd.extend(["--seen",pin])
+            result=json.loads(self.cli(*cmd,rc=2))
+            self.assertEqual(result["error"],"incomplete_page_chain")
+            self.assertNotIn("local_evidence",result)
+        write=["research","record","--claim","C1","--author","writer","--json","--review",first["review_sha256"]]
+        for seen in (pins[:2],pins[::-1],[pins[0],pins[0],pins[2]],["f"*64,*pins[1:]],pins):
+            cmd=[*write,*(x for pin in seen for x in ("--seen",pin))]
+            result=json.loads(self.cli(*cmd,rc=0 if seen==pins else 2,data=json.dumps(self.request)))
+            if seen==pins:
+                self.assertTrue(result["recorded"])
+            else:
+                self.assertEqual(result["next_action"],"repeat_local_review")
+
+    def test_prepare_revision_and_plan_switch_do_not_publish_pages(self):
+        args=(*self.page_fixture(),"--plan-stdin","--registered")
+        plan={k:self.event[k] for k in ("people","resource","locator","query","variants","period","range")}
+        plan["query"]="different question"
+        data=json.dumps(plan)
+        first=json.loads(self.cli(*args,data=data))
+        after=first["next_page_argv"]
+        second=json.loads(self.cli(*after,data=data,profile=True))
+        self.assertEqual(second["review_sha256"],first["review_sha256"])
+        other=json.loads(self.cli(*after,data=json.dumps(dict(plan,query="private question")),rc=2))
+        self.assertEqual(other["error"],"review_changed")
+        self.assertNotIn("private",str(other))
+        self.assertNotIn("page_sha256",other)
+        import test_drift
+        card=json.loads((test_drift.CODE/"examples/card.json").read_bytes())
+        self.cli("store","record","--author","reader",data=json.dumps(card))
+        newer=json.loads(self.cli(*after,data=data,rc=2))
+        self.assertEqual(newer["error"],"revision_changed")
+        self.assertGreater(newer["revision"],first["revision"])
+        self.assertNotIn("repeat_check",newer)
+        self.assertNotIn("local_evidence",newer)
+
+    def test_invalid_plan_rejected_before_inventory(self):
+        import io,runpy,sys,test_drift
+        from contextlib import redirect_stdout
+        api=runpy.run_path(str(test_drift.CODE/"toolkit.py"))
+        plan={k:self.event[k] for k in ("people","resource","locator","query","variants","period")}
+        plan["query"]="private-search"
+        args=["research","prepare","--claim","C1","--json","--plan-stdin"]
+        def unexpected(*args):
+            self.fail("inventory reached before validating the search plan")
+        for obj,missing in ((plan,["range"]),(dict(plan,range=3),[]),(dict(plan,range="1-20",private=1),[])):
+            with patch.object(sys,"argv",["toolkit.py","--profile",str(self.profile),*args]), \
+                    patch.object(sys,"stdin",io.StringIO(json.dumps(obj))), \
+                    patch.dict(api["boundary"],workspace=unexpected),redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(api["main"](),2)
+            result=json.loads(out.getvalue())
+            self.assertEqual(result["error"],"invalid_plan")
+            self.assertEqual(result["missing_fields"],missing)
+            self.assertNotIn("private",out.getvalue())
+        valid=json.loads(self.cli(*args,data=json.dumps(dict(plan,range="1-20"))))
+        self.assertIn("review_sha256",valid)
+
+    def test_early_scan_stops_are_private(self):
+        import runpy, io, sys
+        from contextlib import redirect_stdout
+        import test_drift
+        api=runpy.run_path(str(test_drift.CODE/"toolkit.py"))
+        boundary=api["boundary"]
+        def stop(*args):
+            raise boundary["ScanChanged"](True)
+        for cmd in (["project","close"],["research","prepare","--claim","C1"]):
+            for loc in (["--workspace",str(self.work)],["--profile",str(self.profile)]):
+                with patch.object(sys,"argv",["toolkit.py",*loc,*cmd,"--json"]), \
+                        patch.dict(boundary,workspace=stop),redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(api["main"](),2)
+                result=json.loads(out.getvalue())
+                self.assertEqual(result["error"],"workspace_changed_during_scan")
+                self.assertEqual(result["area"],"work_tmp")
+                self.assertEqual(result["next_action"],"pause_writers_and_review_changes")
+                self.assertNotIn(str(self.home),out.getvalue())
+                self.assertFalse(result["ready"] or result["network_authorized"])
+
+    def test_unmatched_claim_needs_manual_link(self):
+        fields=("people","resource","locator","query","variants","period","range")
+        plan={k:self.event[k] for k in fields}
+        for claim,people in (([],["P1"]),(["--claim","PrivateMissing"],["P1"]),(["--claim","C1"],["P99"])):
+            data=json.dumps(dict(plan,people=people))
+            result=json.loads(self.cli("research","prepare",*claim,"--plan-stdin","--json",data=data,rc=2))
+            self.assertEqual(result["error"],"manual_claim_link_required")
+            self.assertEqual(result["next_action"],"select_or_link_claim_manually")
+            self.assertNotIn("PrivateMissing",str(result))
+            self.assertNotIn("page_sha256",result)
+            self.assertFalse(result["network_authorized"])
 
     def test_plan_and_record_must_agree(self):
         event = self.event

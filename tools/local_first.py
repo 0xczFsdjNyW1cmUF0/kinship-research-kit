@@ -140,7 +140,7 @@ def claim_index(r,app,db,hashes,*,snapshot=None,pinned=None):
     return revision,evidence,snapshot,lookup,scan_targets
 
 
-def report(a,r,app,db,hashes,*,index=None):
+def report(a,r,app,db,hashes,*,index=None,collect=None):
     revision,evidence,snapshot,lookup,scan_targets = index or claim_index(r,app,db,hashes)
     key = a.claim if a.claim is not None else select_claim(snapshot,evidence,lookup)
     base = dict(schema=1,revision=revision,claim_id=key,authorized=False,kinship_verified=False,
@@ -240,6 +240,8 @@ def report(a,r,app,db,hashes,*,index=None):
     base["byte_matches"] = {side:sum(item["identical_file_count"]>0 for item in sections[side])
                             for side in ("support","against")}
     if getattr(a,"bind_inventory",False):
+        if collect is not None:
+            collect.update(sections)
         base["page_digests"] = [
             r.sha(json.dumps({key:rows[i:i+a.limit] for key,rows in sections.items()},sort_keys=True).encode())
             for i in range(0,max(1,max(counts.values())),a.limit)]
@@ -253,7 +255,7 @@ def report(a,r,app,db,hashes,*,index=None):
 
 def inventory_snapshot(r,app,pins=None):
     intake = app.load("intake",r.ROOT)
-    catalog,selected = intake.catalog_and_pins(r,app,pins or ())
+    catalog,selected = intake.catalog_and_pins(r,app,pins or (),case_only=True)
     if pins is not None:
         catalog["registered"] = selected
     return include_captures(r,app,catalog)

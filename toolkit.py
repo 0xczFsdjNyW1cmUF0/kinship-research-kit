@@ -365,6 +365,11 @@ def doctor(args):
                                      "project places":"--brief","project reconcile":"--brief",
                                      "sync-registers --all":"--brief"}
         report["before_external_search"] = ["research","prepare","--claim","CLAIM_ID","--plan-stdin","--json"]
+        report["research_session"] = dict(schema=1,max_readers=32,network_authorized=False,
+            compare=["research","prepare","--plans-stdin","--json"],compare_fields=["id","claim","plan"],
+            prepare=["research","prepare","--session","--into","NEW_DIRECTORY","--json"],
+            preview=["research","record","--batch","--revision","REV","--author","LOCAL","--json"],
+            questions=["research","questions","--json"],continuation="next_page_argv",all_receipts=True)
         report["case_columns"] = True
         report["import_preview"] = True
         report["evidence_reports"] = ["store claim", "store impact"]
@@ -443,6 +448,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,epilog=(
         "Prepared case: --workspace CASE investigate < questions.json for family, relationship "
         "or inventory audits. For one claim use investigate --registered with a claim object. Use investigate --schema for the compact contract. "
+        "Compare planned searches with research prepare --plans-stdin --json < plans.json. "
         "For a new case start with doctor --self-test and project open --json."))
     location=parser.add_mutually_exclusive_group()
     location.add_argument("--workspace", type=checked_path)
@@ -500,6 +506,12 @@ def main():
         return pace(a.args)
     if a.command == "preflight":
         return load("preflight", CODE).check(a.args)
+    if a.command=="research" and a.args and a.args[-1] in ("--help","-h"):
+        flow=load("project_flow",CODE)
+        if len(a.args)==1:
+            return flow.main("research",a.args,None,None,None)
+        if a.args[0] in flow.RESEARCH_ACTIONS and set(a.args[1:-1])<={"--session","--plans-stdin","--batch"}:
+            flow.options(a.args[0],a.args[1:],None)
     if not (a.workspace or a.profile) and a.args in (["--help"],["-h"]) and a.command in ("start","local-first","case","onboard","sync-registers"):
         app = sys.modules[__name__]
         if a.command=="case":
@@ -520,6 +532,24 @@ def main():
             print(json.dumps(dict(schema=1,ready=False,network_authorized=False,next_action="check_doctor")))
             return 2
     root,pin=profile(a.profile) if a.profile else (a.workspace,None)
+    r=plan=None
+    if (a.command=="research" and "--json" in a.args and not {"-h","--help"}.intersection(a.args)
+            and (a.args[:1]==["prepare"] and {"--session","--plan-stdin","--plans-stdin"}.intersection(a.args)
+                 or a.args[:1]==["record"] and "--batch" in a.args)):
+        # Only trusted modules and request validation run before workspace checks.
+        flow=load("project_flow",CODE)
+        opts=flow.options(a.args[0],a.args[1:],None)
+        r=load("research",root)
+        if {"--session","--plans-stdin","--batch"}.intersection(a.args):
+            plan=load("research_session",CODE).read_input(opts,r,load)
+            if plan is None:
+                return 2
+        else:
+            plan,missing=flow.read_plan(r)
+            if plan is None:
+                return flow.stopped("invalid_plan",missing_fields=missing)
+            if not plan["people"] or not (opts.claim or "").strip():
+                return flow.stopped("manual_claim_link_required")
     scan = None
     if a.command == "store" and (a.args[:1] == ["drift"] or
                                  (a.args[:1] in (["status"], ["verify"]) and "--live" in a.args)):
@@ -528,6 +558,10 @@ def main():
     try:
         boundary["workspace"](root, scan)
     except boundary["ScanChanged"] as error:
+        if "--json" in a.args and (a.command=="project" and a.args[:1]==["close"] or
+                                   a.command=="research" and (a.args[:1] in (["prepare"],["questions"])
+                                                                or a.args[:1]==["record"] and "--batch" in a.args)):
+            return load("project_flow",CODE).conflict(error)
         if not (a.command=="store" and a.args==["drift","--json"] or
                 a.command=="project" and a.args[:1] in (["open"],["migrate"]) and "--json" in a.args):
             raise
@@ -536,7 +570,8 @@ def main():
             report.update(ready=False,network_authorized=False)
         print(json.dumps(report,sort_keys=True))
         return 2
-    r = load("research", root)
+    if r is None:
+        r = load("research", root)
     if pin:
         if a.command=="init":
             parser.error("an archive pin requires a matching snapshot")
@@ -565,7 +600,7 @@ def main():
             check_folder(checked_path(str(root)))
         if a.command in ("project","research"):
             check_source()
-            return load("project_flow",root).main(a.command,a.args,r,sys.modules[__name__],check_source)
+            return load("project_flow",root).main(a.command,a.args,r,sys.modules[__name__],check_source,plan=plan)
         module = load({"onboard":"onboard","start":"intake","sync-registers":"register_sync"}[a.command], root)
         if a.command=="onboard":
             return module.main(a.args,r,sys.modules[__name__],check_source)

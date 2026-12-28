@@ -73,7 +73,7 @@ After [environment checks](AGENT-SETUP.md), append these commands to `python3 -I
 1. Run `project open --json --brief` on each visit. Add `--into NEW` to migrate one case. Inspect the full preview without `--brief`, then append `append_argv` to the same command. Verify migration from the source with `project resume --json --receipt FILE SHA256 DESTINATION`. Preserve both folders after partial results. Retry only after review in a new destination.
 2. After upgrades run `project compat --json`. Kit checks each release from 1.80.0 through 1.84.0 against separate reviewed file sets. Unmodified releases report `version_relation=exact` and `update_required=false`. Set KRK_SKILL_ROOT for every command with a custom installation. Standalone means no skill detected. Stop exchange on review or disabled and report the reason to the owner. Preview agent instructions with `project link --json` or add `--remove` to detach. Apply only a reviewed plan with `--apply SHA256`.
 3. In the destination run `project relink --json`. Names are hints. Add `--snapshot FILE SHA256 CASE` to open a verified SQLite snapshot read-only. Review CSV reconciliation before applying changes.
-4. Use `research prepare --json --claim C1` with the selected ID. Read each `--page N`. Require human review of uncertain scans. Pipe the search-once event into `research record --json --claim C1 --author writer --review HASH`. For multiple pages repeat `--seen PAGE_HASH` for each. Reconcile exported events with the skill log.
+4. Use `research prepare --json --claim C1 --plan-stdin` with the selected ID. Follow `next_page_argv` with the same plan and selector. Require human review of uncertain scans. Pipe the search-once event into `research record --json --claim C1 --author writer --review HASH` with `--seen PAGE_HASH` for each page in order. Reconcile exported events with the skill log.
 5. Preview `project close --json`, then add `--revision N` for a backup and index refresh. Back up external materials separately. Add `--export NEW` for an export. Check closed and outstanding gaps. Check migration readiness separately.
 
 `project resume` reports `transfer_verified` for the selected copies only. Check `exclusion_summary` and the private receipt. Categories are filename hints. Keep both folders while `ready` is false. Excluded files and research coverage remain unverified. For migration, `local_work_ready=true` allows authorized work on the verified subset only. Review `optional_review` before using any affected material. `local_ready` alone does not clear transfer blockers. Verify pending receipts with the original build and skill before updating an index. A receipt does not certify later revisions.
@@ -109,6 +109,46 @@ Save the full apply JSON to a new private file outside both folders even on exit
 `research prepare --claim C1 --also C2 --brief --json` summarizes up to 32 distinct claims in input order. `byte_matches` counts references matching a file SHA-256. `hash_matches` excludes conflicting or incomplete matches. A summary cannot authorize a write.
 
 Run `research prepare --claim C1 --plan-stdin --json < plan.json` with the same search object as `store check-search`. Supply it again for each page. For `review_possible_repeat` inspect matches and document the reason in `repeat_reason`. Review again after any scope change. Restrictions and pending scan readings take precedence. Archive aliases constrain assignments without establishing page coverage.
+
+## Coordinated searches
+
+**Three different jobs.** Use `store search-session` for text retrieval, `project migrate --session` to check incoming materials, and `research prepare --session` to compare proposed searches with existing work. The last command shares one verified snapshot for up to 32 independent requests, including all their pages. It runs locally once. It has no background server.
+
+With one checked case open, create a private directory per reader and one for the coordinator using `store scratch NEW --json`. Use absolute paths outside all cases. Save the following fictional request as `requests.json` in the coordinator's directory. Replace the claim and subject with actual IDs of the same case.
+
+```json
+{
+  "schema": 1,
+  "requests": [
+    {"reader":"alpha","registered":false,"claim":"C1","plan":{
+      "people":["P1"],"query":"Question 1","variants":["Ivan"],"period":"1900",
+      "resource":"demo","fonds":"1","inventory":"2","locator":"Volume 2",
+      "filters":"birth","resource_version":"first","range":"1-20"}}
+  ]
+}
+```
+
+```sh
+python3 -IB -X utf8 toolkit.py --profile "$PROFILE" research prepare --session --progress --into "$NEW" --json < requests.json
+```
+
+Add one object per question using a unique ASCII reader label. For authorized registered files set `registered` to `true` in the relevant objects and add `--registered`. Keep `NEW` under the coordinator's private directory. Read the status on stderr while waiting. A pending check never establishes novelty. For one request without `--into` read `packet` and `packet_sha256` from stdout.
+
+1. Check `deliveries`, file bytes against `sha256` and each packet's reader, revision, claim and plan. Distribute only that reader's packet. A label does not authenticate anyone. Stop on restrictions, changed hashes or overlapping assignments. An exit 2 packet can explain a problem. It cannot grant access. Examine `repeat_check` and `local_evidence` including every page, prior event, gap and conflicting source. A source may be unavailable even when its historical entries survive.
+2. With separate page calls, preserve `--registered` when selected, the original plan on stdin and the workspace and skill selection. Check the same `revision` and `review_sha256` throughout. Follow the returned `next_page_argv` exactly. Retain each `page_sha256` once in order. Never merge pages on `inventory_changed`, `workspace_changed_during_scan`, `revision_changed`, `review_changed` or `incomplete_page_chain`. Stop and review the indicated change before starting over.
+3. Give actual results privately to one writer during an agreed window. For cards-v2, prepare a JSON object with `schema` 1 and `items` in the original order. Each item contains `reader`, `claim`, `registered`, `packet_sha256` (the delivery SHA), `review_sha256`, `seen` (the ordered array of all page digests) and `request`. Inside `request` supply `card`, `research_goal`, `language_locale`, `artifact_ids` and `blocker`. Use a new [search card](examples/search-card.json) with exactly one event, the same plan fields, `link=confirmed`, actual people, reviewed interval, outcome and zoned timestamp. A blocked request needs a blocker. An exact repeat needs `repeat_reason` and an `evidence` entry with the previous `key` and `version`. Never manufacture an event to complete a batch.
+4. Preview `research record --batch --author writer --revision REV --json < items.json`, preserving registered scope. Verify each `request_sha256` against compact sorted JSON of `request` with ASCII escapes and no newline. Check the card, receipt and export digests. With write authorization confirm the same input with `--apply PLAN_SHA256`. The writer rechecks the snapshot and commits every pair together. Inspect `store delta REV`, compare each card and receipt version, then run `store verify --live` and `store drift --json`. Verify `search-once --revision NEW_REV --export NEW_DIR --json` against `export_sha256`. The active skill CSV still requires reviewed reconciliation.
+5. Use `store summary --since REV --json`. `research_cards` counts active findings, hypotheses and checks. `cards_without_searches` counts those without the field. `all_event_cards` and `events` include actual searches on other active card kinds too. `verified_range_events` counts confirmed, complete, fully scoped intervals. `verified_ranges` merges adjacent or overlapping intervals under the same conditions. A note, a partial entry or a pending reading never certifies a whole volume.
+
+**One reader comparing many questions.** Use `research prepare --plans-stdin --json < plans.json` for a local summary without attachments or write receipts. Supply a list of up to 32 objects. Each contains a unique short ASCII `id`, a `claim` and a `plan` as above.
+
+```json
+[{"id":"Q1","claim":"C1","plan":{"people":["P1"],"query":"Question 1","variants":["Ivan"],"period":"1900","resource":"demo","fonds":"1","inventory":"2","locator":"Volume 2","filters":"birth","resource_version":"first","range":"1-20"}}]
+```
+
+Read `plans` even on exit 2. A `repeat` covers the proposed interval, `open` still has gaps, `hold` needs access or reading review, and `review` cannot safely calculate a range. `gaps` uses inclusive endpoints. `null` means unknown. `event_ids` identifies the events used for coverage or holds. Check `assignment_overlap` and `review_matches`. Inspect the full scope and every page before dispatch or recording. If `reuse_skill_root` is true on a continuation, supply the same private `--skill-root` again. Kit omits that path from the response.
+
+**No matching claim yet?** Preview `research questions --ask --revision REV --author writer --json` with `kind`, `subject` and the same `plan` on stdin. Use `person` and one known ID, `place` and a name, or `fonds` and its number. A place or fonds may use `people: []`. Check repeat candidates and any place cards. Confirm an authorized change with `--apply PLAN_SHA256`. List the queue with `research questions --json`. Preview `--link QUESTION --claim C1 --person P1 --revision REV --author writer` on that command. Check `proposed_link` and the supporting or opposing source, then confirm separately. `--show QUESTION` supplies a fresh plan for a valid link. Review stale links again. These steps never count as a search or replace preparation.
 
 ## Lost filenames and folders
 
@@ -430,6 +470,17 @@ For token counts, use a separate environment with `tiktoken==0.14.0` and a prelo
 Before every release, rerun this benchmark on the candidate. Replace the three rows and version marker in both READMEs with stderr output, refresh the conclusions and verify all links. Save stdout JSON as [examples/benchmark.json](examples/benchmark.json). Run `python3 -IB -X utf8 tools/benchmark.py --check-release` to verify the code digest and both tables. The release test checks the version and matching tables. `file_seconds` measures file search and `batch_seconds` measures Kit retrieval.
 
 `shared` is included in each of `whole`, `lines` and `kit`. `search_batch_bytes` covers the search response alone. Times in seconds include CLI startup and integrity checks and exclude import and token counting. Compare on the same machine. The test does not measure total investigation time.
+
+### Time several readers on the same case
+
+From the trusted source tree on a Mac with more than 5 GiB free, run the following offline comparison. It creates a new fictional case, 1,862 documents, 618 text cards and 11 events. It uses no existing profile or research files.
+
+```sh
+python3 -IB -X utf8 tools/benchmark_shift.py --mode both --rounds 5 --readers 1 3 --profile --no-profile-metrics
+python3 -IB -X utf8 tools/benchmark_shift.py --mode both --rounds 3 --readers 1 3
+```
+
+Use the first command for elapsed times, with the temporary profile. Use the second for call counts and phase times, with a direct workspace. The profiler adds overhead and nested phases overlap. Compare `first_s` and `all_s` after `open` and report `first_index_s` separately. Compare the same reader count and `dataset_sha256`. Require three pages per reader, identical `evidence_sha256`, no refusals and all readers complete. Check `status.index_verified` and `status.links` separately. Notes and events lacking a matching edition cannot close a range.
 
 ## Agent startup
 
@@ -880,6 +931,8 @@ Review `historical` against the nearest unambiguous case. Differences in `histor
 **Optional historical recovery.** Add `--recover-from DIRECTORY` on all three calls for one historical case alongside the current `registers`. Both must pass the case audit and have matching nonempty people, relationships and claims registers by SHA-256. A shared source ID and title narrow the search. Kit skips nested cases and stores distinct matching bytes as `recovery/SHA256.data` outside the cases. Review the path, match basis, conflicting hashes, skipped inputs and partial scans. Exit 2 keeps review open even if every register passed. The command never rewrites live links.
 
 For a whole-project migration check `register_inventory.total` against selected and excluded groups. On an authorized copy `--include-archives` selects every eligible archived CSV group under `skills` or `before`. Keep unrelated service folders excluded. `--brief` hides paths and raw records. Review `review.sets`, `review.actions` and `review.directions`. Finish the active edits first, then seal and verify the final source revision. `all_groups_preserved=true` means every detected group was preserved. It can coexist with `ready=false` and exit 2 when manual review remains.
+
+Keep source counts separate from actions. `review.unparsed_rows` and `review.direction_tasks` describe the original CSVs. Check `review.pending_fragments` and `review.pending_directions` for work left after matching the saved interpretations to this workspace, policy and the exact group. `review.session_fragments` counts recognized events. If `review.history_context=unavailable`, check the historical receipts. Preservation never rereads a response file. Use `project migrate --session --json` with the approved scope to check it before relying on its contents.
 
 For a bare role such as `father`, verify both subjects against the claim and its source. Use `case export NEW --json --parent-at 2 A` for the reviewed parent in column A at row 2. Repeat the flag for other reviewed rows. Check the preview and add `--approve SHA256` only after checking each direction. Inspect, import and audit that export separately. Never edit the original, receipts or tree. The skill can rebuild SQLite from the separately checked five CSVs.
 

@@ -289,6 +289,14 @@ If a file is missing, check `store locate search-`. Compare the source, date and
 
 `negative` applies to one specific search. With `coverage=unknown` the extent of the work is unclear. Compare years, leaves, name variants and gaps before repeating a search. An empty `searches` list alone cannot rule out past work.
 
+### Check a whole search plan
+
+Suppose your notes say “looked at the register”. Did anyone read all 20 pages? Run `store summary --json`. You can have many notes and still see `"events":0` and `"verified_ranges":0`. A blank count means that Kit cannot establish which pages were checked. It says nothing about whether the record exists.
+
+With an active claim, use the [worked example](GUIDE.en.md#coordinated-searches). One reader can omit `--into` and read `packet` on screen. Check `repeat_check.numeric_coverage`. For `{"reviewed":[[1,5]],"gaps":[[6,20]]}`, review pages 6–20 next if access is allowed. A different edition or spelling can change the answer. A blocked source needs separate review. For a person, place or fonds with no relevant claim, save a question first. Run `research questions --json` to see your queue.
+
+`store read` numbers lines of a saved text starting at 1. If your requested end line exceeds the file, omit `--end`. A search plan's `range` describes the original source and is independent of those line numbers.
+
 ## Cards
 
 Record a tentative residence and the next check. Run once in your practice case.
@@ -444,7 +452,7 @@ Stop between these two commands. Check the proposed files, skipped inputs, revis
 
 For materials alone omit `--batch`. For historical interpretation alone use `--history`. To confirm a suggested direction add `--confirm-parent GROUP RELATIONSHIP_ID A` or `B` and `--reviewer NAME` only after checking the original. Historical interpretations preserve the original CSV. A receipt records the interpretation of exact bytes. It does not certify that the active write succeeded. Technical failures, negative searches and verified page coverage are separate results.
 
-`sync-registers --all` describes the source CSVs. A log can still appear as several unparsed rows there after `project migrate --history` has linked them to one session. Match the file hashes and line numbers. Check `history.reviewed`, `history.ready` and `history.unverified_responses` in the session report before repeating any work.
+`sync-registers --all` keeps the original counts. For example, `review.unparsed_rows=7` and `review.pending_fragments=0` can mean that one earlier session accounts for all seven rows. Check `review.pending_directions` for relationships that still need a decision. Verify saved responses separately in the session report under `history.unverified_responses`.
 
 Check `project open --json`, `store verify --live`, `case audit --json` and a new session. Check index status and rebuild the skill's separate SQLite snapshot if used. Verify the approved transfer of attachments with [case export and import](#csv-registers). A repeated batch should not add another copy or ask for an unchanged decision.
 

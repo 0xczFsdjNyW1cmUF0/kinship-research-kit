@@ -273,6 +273,41 @@ class Review(unittest.TestCase):
             self.assertFalse(page["incomplete"])
             self.assertEqual(json.loads(page["content"]),self.get(*args))
 
+    def test_summary_separates_notes_events_and_reviewed_ranges(self):
+        note=json.loads((test_cards.CODE/"examples/card.json").read_bytes())
+        self.write(dict(note,summary="Checked the whole volume, pages 1-50."))
+        start=self.get("summary")
+        self.assertEqual((start["research_cards"],start["cards_without_searches"],start["events"],
+                          start["verified_ranges"]),(1,1,0,0))
+        scope=dict(fonds="1",inventory="2",filters="birth",resource_version="edition")
+        self.assertEqual(self.check(0,**scope)["ranges"],dict(reviewed=[],gaps=[[1,20]]))
+        base=dict(self.event,**scope)
+        searches=[dict(base,id="one",range="1-10",reviewed="1-10"),
+                  dict(base,id="two",range="11-15",reviewed="11-15"),
+                  dict(base,id="three",range="19-20",reviewed="19-20"),
+                  dict(base,id="other",range="1-3",reviewed="1-3",resource_version="new"),
+                  dict(base,id="partial",range="16-18",reviewed="16",coverage="partial",result="partial"),
+                  dict(base,id="unknown",range="21-25",reviewed="21-25",link="unconfirmed"),
+                  dict(self.event,id="missing-scope",range="27-30",reviewed="27-30")]
+        self.write(dict(self.card,searches=searches))
+        after=self.get("summary")
+        self.assertEqual((after["research_cards"],after["cards_without_searches"],after["events"],
+                          after["verified_ranges"]),(2,1,7,3))
+        self.assertEqual(after["cards_with_events"],1)
+        self.assertEqual(after["verified_range_events"],4)
+        self.assertFalse(after["coverage_complete"])
+        self.assertEqual(self.get("summary","--since",str(start["revision"]))["cards_without_searches"],0)
+
+    def test_summary_does_not_drop_searches_on_other_card_kinds(self):
+        for i,kind in enumerate(("handoff","blocker")):
+            event=dict(self.event,id=f"search-{i}",fonds="1",inventory="2",filters="birth",
+                       query=f"question {i}",resource_version="edition")
+            self.write(dict(self.card,id=f"card-{i}",kind=kind,searches=[event]))
+        result=self.get("summary")
+        self.assertEqual((result["events"],result["verified_ranges"]),(2,2))
+        self.assertEqual((result["research_cards"],result["cards_with_events"]),(0,0))
+        self.assertEqual(result["all_event_cards"],2)
+
     def test_batch_collision(self):
         rev = self.report()["revision"]
         self.batch([self.card,dict(self.card,id="other",searches=[dict(self.event,id="s2")])],1,rev)

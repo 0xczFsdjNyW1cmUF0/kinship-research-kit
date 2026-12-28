@@ -47,9 +47,8 @@ def proof(r,app,request,scope,verified,source,files,retired,*,protected=None):
     return result
 
 
-def previous(r,app,selected,policy,workspace):
-    """Only reuse an exact interpretation that can be derived again from the same inputs."""
-    data=defaultdict(set)
+def recorded_groups(r,app,selected,policy,workspace):
+    """Read immutable receipts for this installation, case and policy only."""
     repair=app.load("link_repair",r.ROOT)
     app.check_folder(r.ARCH)
     for name in sorted(os.listdir(r.ARCH)):
@@ -65,13 +64,86 @@ def previous(r,app,selected,policy,workspace):
             continue
         for entry in doc["groups"]:
             group=entry["group"]
-            if group not in selected:
-                continue
-            for rel in entry["relationships"]:
-                if rel.get("decision")=="reviewed_direction":
-                    data[(group,entry["input_sha256"],rel["relationship_id"])].add(
-                        (rel["parent"],rel["reviewer"],rel["interpretation_sha256"]))
+            if group in selected:
+                yield entry
+
+
+def previous(r,app,selected,policy,workspace):
+    """Only reuse an exact interpretation that can be derived again from the same inputs."""
+    data=defaultdict(set)
+    for entry in recorded_groups(r,app,selected,policy,workspace):
+        for rel in entry["relationships"]:
+            if rel.get("decision")=="reviewed_direction":
+                data[(entry["group"],entry["input_sha256"],rel["relationship_id"])].add(
+                    (rel["parent"],rel["reviewer"],rel["interpretation_sha256"]))
     return data
+
+
+def project_direction(r,files,rel):
+    parent=rel["parent"]
+    key=r.case_format["RELATIONS"]
+    fixed,_=r.case_format["relationships"](files[key],r.boundary,parents={rel["line"]:parent})
+    r.case_format["audit"]({**files,key:fixed},r.boundary)
+    rel.update(projected_sha256=r.sha(fixed),parent_at=[str(rel["line"]),parent])
+
+
+def register_notes(r,app,plan):
+    """Interpret only pinned CSV bytes. Never open response paths during preservation."""
+    if plan["source_revision"] is None:
+        return {}
+    model=app.load("migration_catalog",r.ROOT)
+    selected={}
+    for group in plan["groups"]:
+        if (group.get("relationships",{}).get("agent_tasks") or
+                group.get("search_conversion",{}).get("unparsed")):
+            token=model.origin_id(r,group["directory"])
+            require(token not in selected)
+            selected[token]=group
+    if not selected:
+        return {}
+    policy=app.load("reconcile",r.ROOT).context(r,app)
+    saved=defaultdict(list)
+    for entry in recorded_groups(r,app,selected,policy,r.workspace_id()):
+        token=entry["group"]
+        pins=selected[token]["files"]
+        if (entry["files"]==pins and entry["input_sha256"]==model.identity(r,[token,pins])
+                and entry["target_schema"]=="historical-review-v1"):
+            saved[token].append(entry)
+    parser=app.load("history_review",r.ROOT)
+    source=app.load("register_groups",r.ROOT)
+    result={}
+    for token,entries in saved.items():
+        group=selected[token]
+        files=source.checked_files(r,group)
+        # A nonstandard journal can exist next to an invalid register. Never
+        # let the latter participate in a relationship interpretation.
+        current=parser.analyze(files if group["references_valid"] else {source.LOG:files[source.LOG]})
+        events=set()
+        for session in current["sessions"]:
+            if any({k:v for k,v in prior.items() if k!="responses"}==session
+                   for e in entries for prior in e["sessions"]):
+                events.update(event["line"] for event in session["events"])
+        directions=set()
+        if group["references_valid"] and current["relationships"]:
+            allowed=set(r.case_format["parent_context"](files,r.boundary))
+            for rel in current["relationships"]:
+                side=rel.get("suggested_parent") or rel.get("claim_parent_wording")
+                if rel["line"] not in allowed or not rel["needs_explicit_confirmation"] or side not in ("A","B"):
+                    continue
+                previous=[p for e in entries for p in e["relationships"]
+                          if p["relationship_id"]==rel["relationship_id"] and p["decision"]=="reviewed_direction"]
+                if not previous or any(p!=previous[0] for p in previous):
+                    continue
+                reviewer=previous[0]["reviewer"]
+                r.check_author(reviewer)
+                expected=dict(rel,decision="reviewed_direction",reviewer=reviewer,parent=side,
+                              interpretation_sha256=model.identity(r,rel),needs_explicit_confirmation=False)
+                project_direction(r,files,expected)
+                if expected==previous[0]:
+                    directions.add(rel["line"])
+        if events or directions:
+            result[group["destination"]]=(events,directions)
+    return result
 
 
 def group_data(r,app,scan,groups,a,retired,*,material_change=None):
@@ -157,12 +229,7 @@ def group_data(r,app,scan,groups,a,retired,*,material_change=None):
                                 continue
                             rel.update(decision="reviewed_direction",reviewer=reviewer,parent=parent,
                                        interpretation_sha256=signature,needs_explicit_confirmation=False)
-                        parent=rel["parent"]
-                        fixed,_=r.case_format["relationships"](good[r.case_format["RELATIONS"]],r.boundary,
-                                                              parents={rel["line"]:parent})
-                        r.case_format["audit"]({**good,r.case_format["RELATIONS"]:fixed},r.boundary)
-                        rel["projected_sha256"]=r.sha(fixed)
-                        rel["parent_at"]=[str(rel["line"]),parent]
+                        project_direction(r,good,rel)
                 record["relationships"].append(rel)
             for block in private["sessions"]:
                 # Only a complete, explicitly requested archive comparison may inspect

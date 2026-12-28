@@ -2,6 +2,28 @@
 
 Command measurements count response tokens. Blind trials with session counters also report total agent tokens. Neither measures billed cost, downloads avoided or time to prove a relationship. Keep private files, paths, names, IDs, hashes of evidence and raw results out of reports.
 
+## Checking 24 search plans
+
+We gave two fresh agents the same 24 fictional plans and identical copies of five CSV registers. The 26-row search log included 25 structured events exported from Kit and one older entry without a subject. Both sides had the same SQLite projection built by the skill, version 1.84.0. The Kit side also had a current index and a checked store. This tests reuse of existing structured research. A directory of unreviewed notes will not give these results.
+
+Each plan asked about pages 1–20. We changed the person, filters, spelling variants, inventory or edition in some earlier searches. We also included missing pages, adjoining ranges, overlaps, partial work, unreadable pages and access blocks. Only complete verified intervals with matching scope earned credit. We scored each result against the expected decision, uncovered pages and IDs of the events contributing coverage or blocking work.
+
+| Workflow | Elapsed | Response tokens | Repeats / holds / open | Pages incorrectly closed |
+|---|---:|---:|---:|---:|
+| Skill coverage report plus local interval calculation | 0.30 s | 6,075 | 9 / 3 / 12 | 0 |
+| Kit `research prepare --plans-stdin --json` | 1.09 s | 826 | 9 / 3 / 12 | 0 |
+
+These are median times over six runs in rotating order on an Intel Mac. Timing included startup, reading the results and computing gaps. We ran `coverage_view.py` with a shared surname and used a separate Python calculation to compare the matching rows against the plans. The skill itself supplies the rows. Kit verified its store and returned the decisions directly. The token counts use `o200k_base` on the original JSON replies. They exclude the input plans, initial setup and agent reasoning. No network lookups took place. [Try a worked plan](../GUIDE.en.md#coordinated-searches).
+
+For the blind comparison we specified the output format and scoring rules and let each agent choose its commands. Both matched all 24 answers, including event IDs. Agents started with fresh contexts on the same model and reasoning setting. One pair on this build cannot predict results for other archives.
+
+| Agent workflow | Seconds | Tool calls | Total tokens | Cached input | Total less cached input |
+|---|---:|---:|---:|---:|---:|
+| Skill alone | 31.14 | 4 | 144,763 | 135,999 | 8,764 |
+| Skill with Kit | 54.92 | 8 | 288,781 | 274,736 | 14,045 |
+
+The second agent switched to a supported Python after the first self-test, found the list command and checked the raw log again. The compact response saved context at that step. This run saw higher total usage across the whole task. Before relying on the summary, check the revision, holds and missing scope. Open the relevant source rows when reviewing a decision.
+
 ## Private archive measurements for RC.2
 
 The public numbers are aggregates from an isolated copy on Intel macOS with CPython 3.13 and the reviewed [skill 1.81.0](https://github.com/DenisSergeevitch/ex-ussr-kinship-research/tree/986e8b2a90cc28f6620049997930680280cab94c). The corpus is private. Another archive will give different results. Both sides used the same inputs for each question. We used the original working layout for file search and a fresh migration of the same project for first-visit questions.

@@ -72,6 +72,7 @@ def receipt(r, card, meta):
 
 def project(db,r,files,*,new=None,prior=None):
     """Project only explicit receipts. Unrelated register rows remain historical."""
+    incoming=({new} if isinstance(new,str) else set(new or ()))
     r.case_format["audit"](files,r.boundary)
     data = files[LOG]
     old = {row["search_id"].strip():row for _,row in r.boundary["register_records"]("log",data)}
@@ -99,8 +100,10 @@ def project(db,r,files,*,new=None,prior=None):
             require(row["search_id"] not in recorded,"removed_search_receipt")
             pending.append(row)
         else:
-            require(key!=new and all(prior.get(k)==v for k,v in row.items()),"search_log_conflict")
+            require(key not in incoming and all(prior.get(k)==v for k,v in row.items()),"search_log_conflict")
             matched += 1
+        incoming.discard(key)
+    require(not incoming,"missing_new_search_receipt")
     if not pending:
         return data,0,matched
     headers = r.case_format["headers"](data)

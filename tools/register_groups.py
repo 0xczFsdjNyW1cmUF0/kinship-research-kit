@@ -639,24 +639,39 @@ def verify_groups(r, app, parent, plan, pin):
     require(expected==stored,"receipt or isolated register group changed")
 
 
-def review_summary(r,plan):
+def review_summary(r,plan,app=None):
     """Derive triage from pinned bytes without changing previously issued receipts."""
     groups = {g["directory"]:g for g in plan["groups"]}
+    reviewed={}
+    context="not_selected"
+    if app and plan["source_revision"] is not None:
+        try:
+            reviewed=app.load("migration_history",r.ROOT).register_notes(r,app,plan)
+            context="matched" if reviewed else "no_matching_decisions"
+        except (ValueError,OSError,TypeError,KeyError,AttributeError,RecursionError):
+            # A broken optional interpretation must never clear a source
+            # task, or prevent preservation of the unchanged primary CSVs.
+            context="unavailable"
     counts = dict.fromkeys(("converted_rows","unparsed_rows","dated_fragments","other_fragments",
                             "changed_ids","other_rows","matched_rows","uncompared_rows",
                             "direction_tasks","converted_cases","historical_copies"),0)
     steps,directions,ledger = [],[],[]
+    interpreted=0
     for group in groups.values():
-        tasks = len(group.get("relationships",{}).get("agent_tasks",()))
-        counts["direction_tasks"] += tasks
+        events,resolved=reviewed.get(group["destination"],(set(),set()))
+        original=group.get("relationships",{}).get("agent_tasks",())
+        tasks=[t for t in original if t["line"] not in resolved]
+        counts["direction_tasks"] += len(original)
         step = "check_relationship_sources" if tasks else None
         outcome = dict(group=group["destination"],mode=group["mode"],active=group["active"],
                        files=len(group["files"]),records=sum(group["rows"].values()),
                        references_valid=group["references_valid"])
         ledger.append(outcome)
+        if len(tasks)!=len(original):
+            outcome["previously_reviewed_directions"]=len(original)-len(tasks)
         if tasks:
             eligible = set(r.case_format["parent_context"](checked_files(r,group),r.boundary))
-            for task in group["relationships"]["agent_tasks"]:
+            for task in tasks:
                 directions.append(dict(group=group["destination"],line=task["line"],
                      check_endpoints_claim_and_source=True,reviewable_parent=task["line"] in eligible))
         conversion = group.get("search_conversion")
@@ -671,13 +686,20 @@ def review_summary(r,plan):
                 raw = checked_files(r,group)[LOG]
                 _,_,left = convert_search(r,raw)
                 require(r.sha(left)==group["derived"]["search-log.unparsed.jsonl"])
+                linked=0
                 for item in left.splitlines():
                     # Preserve unrecognised records verbatim. A timestamp alone cannot
                     # establish the question, target person or pages examined.
-                    text = json.loads(item)["raw"].lstrip(' "\t')
+                    row=json.loads(item)
+                    linked+=int(row["line"] in events)
+                    text = row["raw"].lstrip(' "\t')
                     counts["dated_fragments" if re.match(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T| |,)",text)
                            else "other_fragments"] += 1
-                step = "review_preserved_fragments"
+                if linked:
+                    outcome["session_fragments"]=linked
+                    interpreted+=linked
+                if linked!=conversion["unparsed"]:
+                    step = "review_preserved_fragments"
         history = group.get("historical")
         if history:
             outcome.update(comparison=history["classification"],matched=history["matched"],unique=history["unique"])
@@ -703,10 +725,14 @@ def review_summary(r,plan):
                     if name not in ids:
                         ids[name] = {key(row) for _,row in r.boundary["register_records"](kind,before[name])} if name in before else set()
                     counts["changed_ids" if key(change["row"]) in ids[name] else "other_rows"] += 1
+                if step:
+                    steps.append(dict(group=group["destination"],action=step))
                 step = "compare_historical_values"
         if step or not group["references_valid"]:
             steps.append(dict(group=group["destination"],action=step or "review_missing_or_invalid_registers"))
-    review = dict(counts,coverage_inferred=False,actions=steps,sets=ledger,directions=directions)
+    review = dict(counts,coverage_inferred=False,actions=steps,sets=ledger,directions=directions,
+                  history_context=context,responses_rechecked=False,session_fragments=interpreted,
+                  pending_fragments=counts["unparsed_rows"]-interpreted,pending_directions=len(directions))
     if any(entry["reviewable_parent"] for entry in directions):
         review["after_direction_review_argv"] = ["case","export","NEW_DIRECTORY","--json","--parent-at","LINE","A_OR_B"]
     return review
@@ -734,7 +760,7 @@ def main(a, r, app, recheck):
                   registers_verified=False, next_action="review_group_boundaries_and_apply")
     report["inventory"] = dict(groups=len(plan["groups"]),files=sum(len(g["files"]) for g in plan["groups"]),
                                included_archives=len(plan["explicitly_included"]),excluded=plan["excluded_groups"])
-    report["review"] = review_summary(r,plan)
+    report["review"] = review_summary(r,plan,app)
     recovery = plan.get("historical_recovery")
     if recovery:
         report["material_review_required"] = True

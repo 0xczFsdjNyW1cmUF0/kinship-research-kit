@@ -11,9 +11,72 @@ from types import SimpleNamespace
 from pathlib import Path
 
 
-def main(command,args,r,app,recheck):
-    parser = argparse.ArgumentParser(prog=command,allow_abbrev=False)
-    actions = ("open","close","link","relink","repair","reconcile","migrate","places","compat","resume","recover","helpers") if command=="project" else ("prepare","record","migrate-log")
+STOP_ACTIONS={
+    "revision_changed":"review_current_revision",
+    "inventory_changed":"review_inventory_and_restart",
+    "review_changed":"restart_review_from_first_page",
+    "incomplete_page_chain":"use_next_page_argv_or_restart",
+    "invalid_plan":"correct_search_plan",
+    "manual_claim_link_required":"select_or_link_claim_manually",
+    "registered_outside_case":"review_or_import_material_in_its_own_case",
+}
+
+
+def stopped(error,revision=None,**details):
+    """Only fixed diagnostics, never emit a partial page or a private path."""
+    data=dict(schema=1,state="incomplete",ready=False,local_ready=False,network_authorized=False,
+              coverage_complete=False,revision=revision,error=error,next_action=STOP_ACTIONS[error],**details)
+    print(json.dumps(data,sort_keys=True))
+    return 2
+
+
+def conflict(exc):
+    if getattr(exc,"code",None)=="workspace_changed_during_scan":
+        data=exc.report()
+        data.update(ready=False,local_ready=False,network_authorized=False,coverage_complete=False)
+        print(json.dumps(data,sort_keys=True))
+        return 2
+    reason=str(exc)
+    if reason=="registered outside case":
+        return stopped("registered_outside_case")
+    if reason in {"revision changed","changed plan revision","revision conflict","revision_conflict"}:
+        return stopped("revision_changed")
+    if (reason in {"reviewed inventory changed","registered inventory changed","inventory changed during batch",
+                   "material changed during inventory","inventory and verified store disagree"}
+            or reason.startswith("drift total=") or reason.startswith("drift in archived path ")):
+        return stopped("inventory_changed")
+    if reason in {"unknown claim","review search subjects"}:
+        return stopped("manual_claim_link_required")
+    raise exc
+
+
+def read_plan(r):
+    """Parse once before the filesystem walk. Do not echo arbitrary JSON keys or values."""
+    missing=[]
+    try:
+        raw=sys.stdin.read(2**20+1)
+        if len(raw)<=2**20:
+            plan=json.loads(raw,object_pairs_hook=r.unique_object)
+            if isinstance(plan,dict):
+                missing=sorted(r.review["PLAN"]-plan.keys())
+            r.review["validate_plan"](plan,r.events,r.UNSAFE_CARD)
+            return plan,[]
+    except (ValueError,TypeError,RecursionError):
+        pass
+    return None,missing
+
+
+RESEARCH_ACTIONS=("prepare","record","questions","migrate-log")
+
+
+def main(command,args,r,app,recheck,*,plan=None):
+    help_text=("Compare proposed searches for one reader with research prepare --plans-stdin --json < plans.json. "
+               "Each list item includes id, claim and plan. Returns merged gaps, status and event IDs. "
+               "For separate reader packets use research prepare --session --into NEW --json. "
+               "For a batch preview use research record --batch --help. "
+               "Use research questions --json to list unlinked tasks.")
+    parser = argparse.ArgumentParser(prog=command,allow_abbrev=False,epilog=help_text if command=="research" else None)
+    actions = ("open","close","link","relink","repair","reconcile","migrate","places","compat","resume","recover","helpers") if command=="project" else RESEARCH_ACTIONS
     parser.add_argument("action",choices=actions)
     parser.add_argument("args",nargs=argparse.REMAINDER)
     a = parser.parse_args(args)
@@ -26,7 +89,12 @@ def main(command,args,r,app,recheck):
     if a.action in ("link","relink","repair","compat"):
         module = {"link":"agent_link","relink":"relink","repair":"link_repair","compat":"skill_changes"}[a.action]
         return app.load(module,r.ROOT).main(a.args,r,app,recheck)
-    return lifecycle(a.action,a.args,r,app,recheck)
+    try:
+        return lifecycle(a.action,a.args,r,app,recheck,plan=plan)
+    except ValueError as exc:
+        if a.action not in ("prepare","questions","close") and not (a.action=="record" and "--batch" in a.args) or "--json" not in a.args:
+            raise
+        return conflict(exc)
 
 
 def capture(fn,*args):
@@ -36,11 +104,41 @@ def capture(fn,*args):
 
 
 def options(action,args,app):
-    p = argparse.ArgumentParser(prog=action,allow_abbrev=False)
+    modes={"prepare":"Compare a list of {id, claim, plan} questions with --plans-stdin --json. "
+                     "Use --session --into NEW --json for separate reader packets. "
+                     "Use --session --help or --plans-stdin --help for the respective options.",
+           "record":"Use --batch --help to preview or confirm an entire session."}
+    p = argparse.ArgumentParser(prog=action,allow_abbrev=False,epilog=modes.get(action))
     p.add_argument("--json",required=True,action="store_true")
     p.add_argument("--brief",action="store_true")
     p.add_argument("--skill-root")
-    if action=="open":
+    if action=="prepare" and "--plans-stdin" in args:
+        p.add_argument("--plans-stdin",required=True,action="store_true",
+                       help="local only, one reader, JSON list of up to 32 {id, claim, plan} objects. "
+                            "Returns merged gaps and event IDs without page or write receipts")
+        p.add_argument("--progress",action="store_true",help="emit a pending status to stderr before checks")
+    elif action=="prepare" and "--session" in args or action=="record" and "--batch" in args:
+        p.add_argument("--registered",action="store_true",help="allow registered files for explicitly selected requests only")
+        if action=="prepare":
+            p.add_argument("--session",required=True,action="store_true")
+            p.add_argument("--progress",action="store_true",help="emit a pending status to stderr before checks")
+            p.add_argument("--into",metavar="NEW")
+        else:
+            p.add_argument("--batch",required=True,action="store_true")
+            p.add_argument("--author",required=True)
+            p.add_argument("--revision",type=int,required=True)
+            p.add_argument("--apply",metavar="PLAN_SHA256")
+    elif action=="questions":
+        mode=p.add_mutually_exclusive_group()
+        mode.add_argument("--ask",action="store_true")
+        mode.add_argument("--show",metavar="QUESTION")
+        mode.add_argument("--link",metavar="QUESTION")
+        p.add_argument("--claim")
+        p.add_argument("--person",action="append",default=[])
+        p.add_argument("--author")
+        p.add_argument("--revision",type=int)
+        p.add_argument("--apply",metavar="PLAN_SHA256")
+    elif action=="open":
         p.add_argument("--apply")
         p.add_argument("--into",type=app.checked_path)
         p.add_argument("--group")
@@ -63,10 +161,14 @@ def options(action,args,app):
     elif action=="resume":
         p.add_argument("--receipt",nargs=3,required=True,metavar=("FILE","SHA256","DESTINATION"))
     else:
-        p.add_argument("--claim",required=True)
+        p.add_argument("--claim",required=action=="record")
         p.add_argument("--registered",action="store_true",help="also verify explicitly pinned claim materials")
         if action=="prepare":
             p.add_argument("--page",type=int,default=1)
+            p.add_argument("--revision",type=int,help="revision of page one")
+            p.add_argument("--review",help="review_sha256 of page one")
+            p.add_argument("--inventory-sha256",help="inventory digest of page one")
+            p.add_argument("--seen",action="append",default=[],help="one receipt per previous page, in order")
             p.add_argument("--plan-stdin",action="store_true")
             p.add_argument("--also",action="append",default=[])
         if action=="record":
@@ -126,22 +228,30 @@ def after_write(r,app,recheck,report):
     return verified
 
 
-def review_plan(r,claim,revision,brief):
-    raw = sys.stdin.read(2**20+1)
-    if len(raw)>2**20:
-        raise ValueError("plan too large")
-    plan = json.loads(raw,object_pairs_hook=r.unique_object)
+def reviewed_question(r,db,reg,claim,plan,*,compact=False):
+    rows=[v for _,_,_,v in reg.get("claims",[]) if v["claim_id"].strip()==claim]
+    if len(rows)!=1:
+        raise ValueError("unknown claim")
+    ids,result=r.review["check"](db,plan,r.events,r.UNSAFE_CARD,reg)
+    r.events["bind_log_candidates"](db,reg,result,r.review,plan["resource"])
+    if not ids or not ids<=set(r.review["split_ids"](rows[0],"subject_person_ids")):
+        raise ValueError("review search subjects")
+    if compact:
+        # Defer the exact scope calculation until all local holds are known.
+        return result
+    coverage=None if result["restrictions"] else r.review["numeric_coverage"](db,plan)
+    result.update(numeric_coverage=coverage,access_checked=False,network_authorized=False)
+    return result
+
+
+def review_plan(r,claim,revision,brief,plan):
     with closing(r.connect(r.DB)) as db:
         db.execute("begin")
         if r.revision(db)!=revision:
             raise ValueError("changed plan revision")
         reg = r.review["registers"](db,r.boundary,r.REGISTERS)
-        row, = [v for _,_,_,v in reg["claims"] if v["claim_id"].strip()==claim]
-        ids,result = r.review["check"](db,plan,r.events,r.UNSAFE_CARD,reg)
-        r.events["bind_log_candidates"](db,reg,result,r.review,plan["resource"])
-        if not ids or not ids<=set(r.review["split_ids"](row,"subject_person_ids")):
-            raise ValueError("review search subjects")
-        coverage = None if result["restrictions"] else r.review["numeric_coverage"](db,plan)
+        result=reviewed_question(r,db,reg,claim,plan)
+        coverage=result["numeric_coverage"]
     if brief:
         result = dict(decision=result["decision"],matches=len(result["matches"]),
             restrictions=len(result["restrictions"]),register_candidates=len(result["register_candidates"]),
@@ -167,22 +277,34 @@ def research(a,action,r,app,guard,report,finish,policy_sha256):
     local = app.load("local_first",r.ROOT)
     scoped = SimpleNamespace(load=app.load,recheck=check,check_folder=app.check_folder)
     page = getattr(a,"page",1)
-    if page<1:
-        raise ValueError("invalid review page")
+    if action=="prepare":
+        if (page<1 or page==1 and (a.seen or a.review is not None or a.inventory_sha256 is not None)
+                or page>1 and (a.brief or a.revision is None or not a.review or len(a.seen)!=page-1
+                               or len(set(a.seen))!=len(a.seen))):
+            return stopped("incomplete_page_chain")
     if getattr(a,"also",None):
         claims = [a.claim,*a.also]
         if len(claims)>32 or len(set(claims))!=len(claims) or page!=1 or a.plan_stdin or not a.brief:
             raise ValueError("use --brief and up to 32 distinct claims without a search plan")
         batch = local.run(SimpleNamespace(claims=claims,limit=5,offset=0,registered=a.registered),r,scoped)
+        if a.revision is not None and batch[0]["revision"]!=a.revision:
+            return stopped("revision_changed",batch[0]["revision"])
         report.update(batch=batch,revision=batch[0]["revision"],details_omitted=True)
         if any("human_scan_review" in row["gaps"] for row in batch):
             return finish("human_scan_review",2)
+        if any(row["next_step"]=="verify_artifact_hash" for row in batch):
+            return finish("verify_artifact_hash",2)
         return finish("review_individual_claims",0)
     pins = [] if a.registered else None
     probe = local.run(SimpleNamespace(claim=a.claim,limit=5,offset=5*(page-1),bind_inventory=True,
                                       registered=a.registered),r,scoped,pin_selection=pins)
     page_digests = probe.pop("page_digests")
     revision = probe["revision"]
+    if action=="prepare":
+        if a.revision is not None and a.revision!=revision:
+            return stopped("revision_changed",revision)
+        if a.inventory_sha256 is not None and probe["inventory_sha256"]!=a.inventory_sha256:
+            return stopped("inventory_changed",revision)
     report.update(revision=revision,local_evidence=local.brief(probe) if a.brief else probe)
     def revalidate():
         check()
@@ -194,34 +316,63 @@ def research(a,action,r,app,guard,report,finish,policy_sha256):
     binding = [workspace,revision,a.claim,probe["inventory_sha256"],probe["evidence_sha256"],report["compatibility"],policy_sha256]
     review = r.sha(json.dumps(binding,sort_keys=True).encode())
     pages = max(1,(max(probe["counts"].values())+4)//5)
-    if page>pages:
-        raise ValueError("invalid review page")
     def receipt(number):
         return r.sha(json.dumps([review,number,page_digests[number-1]]).encode())
     report.update(pages=pages,page=page)
     if action=="prepare":
         if a.plan_stdin:
-            proposed,plan = review_plan(r,a.claim,revision,a.brief)
-            revalidate()
-            review = r.sha(json.dumps(binding+[proposed],sort_keys=True).encode())
+            review = r.sha(json.dumps(binding+[a.plan],sort_keys=True).encode())
+        if page>1 and review!=a.review:
+            return stopped("review_changed",revision)
+        if page>pages or a.seen!=[receipt(n) for n in range(1,page)]:
+            return stopped("incomplete_page_chain",revision)
+        if a.plan_stdin:
+            _,plan = review_plan(r,a.claim,revision,a.brief,a.plan)
             report["repeat_check"] = plan
-            if plan["restrictions"] or plan["decision"]=="unavailable":
-                return finish("review_restrictions",2)
-            if "human_scan_review" in probe["gaps"]:
-                return finish("human_scan_review",2)
-            if plan["decision"]!="new" or (plan["numeric_coverage"] or {}).get("reviewed"):
-                if not a.brief:
-                    report.update(review_sha256=review,page_sha256=receipt(page),repeat_reason_required=True)
-                return finish("review_possible_repeat",2)
-        if not a.brief:
-            report.update(review_sha256=review,page_sha256=receipt(page))
+        # Reporting a page is a new trust boundary even without --plan-stdin.
+        # Registered reads without a plan were already rechecked by local_first.
+        if a.plan_stdin or not a.registered:
+            revalidate()
+        with closing(r.connect(r.DB)) as latest:
+            current=r.revision(latest)
+            if current!=revision:
+                return stopped("revision_changed",current)
+        def bind_page():
+            pin=receipt(page)
+            report.update(review_sha256=review,page_sha256=pin)
+            if page<pages:
+                cmd=["research","prepare","--claim",a.claim,"--json","--page",str(page+1),
+                     "--revision",str(revision),"--review",review,"--inventory-sha256",probe["inventory_sha256"]]
+                if a.registered:
+                    cmd.append("--registered")
+                if a.plan_stdin:
+                    cmd.append("--plan-stdin")
+                for seen in [*a.seen,pin]:
+                    cmd.extend(["--seen",seen])
+                report["next_page_argv"]=cmd
+                if a.skill_root is not None:
+                    report["reuse_skill_root"]=True
+        if a.plan_stdin and (plan["restrictions"] or plan["decision"]=="unavailable"):
+            return finish("review_restrictions",2)
         if "human_scan_review" in probe["gaps"]:
             return finish("human_scan_review",2)
+        if probe["next_step"]=="verify_artifact_hash":
+            return finish("verify_artifact_hash",2)
+        if a.plan_stdin:
+            if plan["decision"]!="new" or (plan["numeric_coverage"] or {}).get("reviewed"):
+                if not a.brief:
+                    bind_page()
+                    report["repeat_reason_required"]=True
+                return finish("review_possible_repeat",2)
+        if not a.brief:
+            bind_page()
         if a.brief:
             return finish("review_full_page",0)
         return finish("review_all_pages" if pages>1 else probe["next_step"],0)
     if "human_scan_review" in probe["gaps"]:
         return finish("human_scan_review",2)
+    if probe["next_step"]=="verify_artifact_hash":
+        return finish("verify_artifact_hash",2)
     raw = sys.stdin.read(2**20+1)
     check()
     if len(raw)>2**20:
@@ -233,8 +384,7 @@ def research(a,action,r,app,guard,report,finish,policy_sha256):
     plan = {key:event[key] for key in r.review["PLAN"].union(r.review["SCOPE"]) if key in event}
     if a.review!=review:
         review = r.sha(json.dumps(binding+[plan],sort_keys=True).encode())
-    if a.review!=review or (pages>1 or a.seen) and (
-            len(a.seen)!=pages or set(a.seen)!={receipt(n) for n in range(1,pages+1)}):
+    if a.review!=review or (pages>1 or a.seen) and a.seen!=[receipt(n) for n in range(1,pages+1)]:
         return finish("repeat_local_review",2)
     with closing(r.connect(r.DB)) as db:
         db.execute("begin")
@@ -270,7 +420,7 @@ def close_project(a,r,app,report,rev,pending,check,finish):
         report["append_argv"] = ["--revision",str(rev)]
         return finish("review_close",0)
     if a.revision!=rev:
-        return finish("revision_changed",2)
+        return stopped("revision_changed",rev)
     if a.export:
         app.load("onboard",r.ROOT).checked_output(str(a.export),r,app)
     stable()
@@ -301,8 +451,17 @@ def close_project(a,r,app,report,rev,pending,check,finish):
     return finish("reconcile_export" if pending else "closed",2 if pending else 0)
 
 
-def lifecycle(action,args,r,app,recheck):
+def lifecycle(action,args,r,app,recheck,*,plan=None):
     a = options(action,args,app)
+    shifted=getattr(a,"session",False) or getattr(a,"batch",False) or getattr(a,"plans_stdin",False)
+    if action=="prepare" and not shifted and not (a.claim or "").strip():
+        return stopped("manual_claim_link_required")
+    if action=="prepare" and not shifted and a.plan_stdin:
+        if plan is None:
+            plan,missing=read_plan(r)
+            if plan is None:
+                return stopped("invalid_plan",missing_fields=missing)
+        a.plan=plan
     def isolated_log():
         _,existing,groups = app.load("register_sync",r.ROOT).discover(r,app)
         if not existing or not r.case_format["REQUIRED"].issubset(groups.get("registers",())):
@@ -321,7 +480,7 @@ def lifecycle(action,args,r,app,recheck):
         print(r.search_json(report,sort_keys=True))
         return code
     def recheck_policy():
-        if action in ("record","prepare","migrate-log","close","open"):
+        if action in ("record","prepare","questions","migrate-log","close","open"):
             app.load("agent_link",r.ROOT).recheck_instructions(r,app,policy["review_sha256"])
     def check():
         recheck()
@@ -417,6 +576,9 @@ def lifecycle(action,args,r,app,recheck):
                                                   "--author","LOCAL","--json","--brief"]
         return finish(result["next_action"],code)
     check()
+    if shifted or action=="questions":
+        module=app.load("research_session" if shifted else "research_questions",r.ROOT)
+        return module.run(a,r,app,check,report,finish,policy["review_sha256"],plan)
     if action in ("prepare","record","migrate-log"):
         return research(a,action,r,app,check,report,finish,policy["review_sha256"])
     sync = app.load("register_sync",r.ROOT)
@@ -456,6 +618,10 @@ def lifecycle(action,args,r,app,recheck):
         if "index_verified" in state:
             report["index_verified"] = state["index_verified"]
     if code or not state["ready"]:
+        if action=="close" and state["next_action"] in {
+                "review_store_drift","review_then_apply","review_store_import_loss"}:
+            return stopped("inventory_changed",state.get("revision"),sync_next_action=state["next_action"],
+                           drift=state.get("drift",{}))
         report["sync"] = {k:state[k] for k in ("next_action","plan_sha256","revision","drift") if k in state}
         if state["plan_sha256"] and not code:
             report["append_argv"] = ["--apply",state["plan_sha256"]]
@@ -472,6 +638,8 @@ def lifecycle(action,args,r,app,recheck):
         with redirect_stdout(io.StringIO()):
             r.verify_snapshot(db,True)
         if r.revision(db)!=rev:
+            if action=="close":
+                return stopped("revision_changed",r.revision(db))
             return finish("revision_changed",2)
         if action=="open" and state["cards_v2"]:
             files = r.case_format["stored"](db)
@@ -549,6 +717,8 @@ def lifecycle(action,args,r,app,recheck):
     report["migration_receipt_present"] = os.path.lexists(r.ROOT/".krk-migration.json")
     report.update(snapshot_status="verified" if report.get("snapshot_verified") else "not_selected",
                   catalog_refreshed=bool(a.catalog),
+                  compare_plans_argv=["research","prepare","--plans-stdin","--json"],
+                  compare_plans_input=["id","claim","plan"],
                   before_search_argv=["research","prepare","--claim","CLAIM_ID","--plan-stdin","--json"],
                   close_argv=["project","close","--json"])
     if counts["registered_bytes_verified"] or counts["component_sets"]:

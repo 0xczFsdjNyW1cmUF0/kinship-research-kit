@@ -545,7 +545,9 @@ class PosixReconcile(ReconcileFixture, unittest.TestCase):
         # Reproduce an older journal. Its preview and original bytes still
         # have to match when the current CLI tries to undo the operation.
         original_plan = repair.plan
-        with patch.object(repair,"plan",side_effect=lambda *v:original_plan(*v,rollback=True)):
+        def historical(*args,generated=False):
+            return original_plan(*args,rollback=True,generated=generated)
+        with patch.object(repair,"plan",side_effect=historical):
             with closing(r.connect(r.DB)) as db:
                 args.apply = repair.run(args,r,app,lambda:None,db,prepared=body)["plan_sha256"]
             with closing(r.connect(r.DB,write=True)) as db:

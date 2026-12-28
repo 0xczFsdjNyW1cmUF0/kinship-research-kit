@@ -1,0 +1,574 @@
+"""Independent fictional readers and one checked writer. No network or personal data."""
+from contextlib import redirect_stdout,redirect_stderr
+from copy import deepcopy
+from hashlib import sha256
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import sys
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import test_project_flow
+import test_search_once
+import test_drift
+import research_session
+
+
+class Sessions(unittest.TestCase):
+    setUp=test_search_once.SearchOnce.setUp
+    cli=test_search_once.SearchOnce.cli
+    copy=test_search_once.SearchOnce.copy
+    report=test_search_once.SearchOnce.report
+    manifest=test_search_once.SearchOnce.manifest
+    page_fixture=test_project_flow.Recording.page_fixture
+
+    def request_for(self,i,**edits):
+        event=dict(self.event,id=f"event-new-{i}",fonds="1",inventory="2",filters="birth",
+                   resource_version="first",locator="Volume 2",query=f"Question {i}")
+        event.update(edits)
+        card=dict(self.card,id=f"sample-new-{i}",searches=[event])
+        keys="people resource locator query variants period range fonds inventory filters resource_version"
+        plan={k:event[k] for k in keys.split()}
+        return dict(reader=f"user-{i}",claim="C1",registered=True,plan=plan),dict(self.request,card=card)
+
+    def prepare(self,requests,*args,rc=0,profile=False):
+        return json.loads(self.cli("research","prepare","--session","--registered","--json",*args,
+                                   rc=rc,profile=profile,data=json.dumps(dict(schema=1,requests=requests))))
+
+    def packets(self,pairs,dest="readers",rc=0):
+        out=self.home/dest
+        result=self.prepare([v for v,_ in pairs],"--into",out,rc=rc,profile=True)
+        self.assertNotIn("packet",result)
+        self.assertEqual(len(result["deliveries"]),len(pairs),result)
+        values=[]
+        for i,rec in enumerate(result["deliveries"]):
+            self.assertEqual(rec["file"],f"reader-{i+1:04d}.json")
+            raw=(out/rec["file"]).read_bytes()
+            self.assertEqual(rec["sha256"],sha256(raw).hexdigest())
+            payload=json.loads(raw)
+            self.assertEqual(payload["reader"],pairs[i][0]["reader"])
+            self.assertFalse(payload["network_authorized"])
+            values.append(payload)
+        return values
+
+    def items(self,pairs,dest="readers",rc=0):
+        packets=self.packets(pairs,dest,rc)
+        records=[]
+        for (request,row),data in zip(pairs,packets,strict=True):
+            records.append(dict(reader=request["reader"],claim=request["claim"],registered=request["registered"],
+                review_sha256=data["review_sha256"],packet_sha256=sha256(research_session.encode(data)).hexdigest(),
+                seen=[p["page_sha256"] for p in data["pages"]],request=row))
+        return records
+
+    def record(self,items,*args,rc=0,rev=None,profile=False):
+        cmd=["research","record","--batch","--registered","--revision",str(self.rev if rev is None else rev),
+             "--author","writer","--json",*args]
+        return json.loads(self.cli(*cmd,rc=rc,profile=profile,data=json.dumps(dict(schema=1,items=items))))
+
+    def plans(self,plans,rc=0,profile=False):
+        body=[dict(id=f"Q{i}",claim="C1",plan=plan) for i,plan in enumerate(plans,1)]
+        return json.loads(self.cli("research","prepare","--plans-stdin","--json",
+                                   data=json.dumps(body),rc=rc,profile=profile))
+
+    def test_compact_plan_union_matches_documented_example_without_receipts(self):
+        first=self.request_for(1,range="1-9",reviewed="1-9")
+        last=self.request_for(2,query="Question 1",range="11-20",reviewed="11-20")
+        items=self.items([first,last],"first")
+        candidate=self.record(items)
+        done=self.record(items,"--apply",candidate["plan_sha256"])
+        plan=self.request_for(1)[0]["plan"]
+        response=self.plans([plan,dict(plan,resource_version="other"),dict(plan,range="8-11")],profile=True,rc=2)
+        self.assertEqual(response["revision"],done["revision"])
+        self.assertTrue(response["details_omitted"])
+        self.assertFalse(response["network_authorized"] or response["novelty_confirmed"] or response["written"])
+        for field in ("page_sha256","review_sha256","packet_sha256","Question 1"):
+            self.assertNotIn(field,json.dumps(response))
+        main,edition,part=response["plans"]
+        self.assertEqual((main["status"],main["gaps"],main["id"]),("open",[[10,10]],"Q1"))
+        self.assertEqual(main["event_ids"],["event-new-1","event-new-2"])
+        self.assertTrue(main["assignment_overlap"])
+        self.assertEqual((edition["gaps"],edition["event_ids"]),([[1,20]],[]))
+        self.assertEqual(part["gaps"],[[10,10]])
+        duplicate=self.plans([dict(plan,range="2-5")],rc=2)["plans"][0]
+        self.assertEqual((duplicate["status"],duplicate["gaps"],duplicate["event_ids"]),
+                         ("repeat",[],["event-new-1"]))
+        self.assertEqual(self.report()["revision"],done["revision"])
+
+    def test_compact_folio_units_holds_and_no_unknown_scope_credit(self):
+        pair=self.request_for(1,range="1r-2r",reviewed="1r-2r")
+        items=self.items([pair])
+        step=self.record(items)
+        self.rev=self.record(items,"--apply",step["plan_sha256"])["revision"]
+        original=pair[0]["plan"]
+        plan=dict(original,range="1r-3r")
+        query=self.plans([plan],rc=2)["plans"][0]
+        self.assertEqual((query["status"],query["gaps"]),("open",[["2v","3r"]]))
+        unknown=dict(plan)
+        del unknown["inventory"]
+        summary=self.plans([unknown],rc=2)["plans"][0]
+        self.assertIsNone(summary["gaps"])
+        self.assertEqual(summary["status"],"review")
+        hold=self.request_for(2,coverage="none",reviewed=None,result="blocked")
+        hold[1]["blocker"]="Access denied"
+        attempt=self.items([hold],"blocked")
+        self.record(attempt,"--apply",self.record(attempt)["plan_sha256"])
+        blocked=self.plans([plan],rc=2)["plans"][0]
+        self.assertEqual((blocked["status"],blocked["event_ids"]),("hold",["event-new-2"]))
+        self.assertEqual(blocked["gaps"],[["1r","3r"]])
+
+    def test_assignment_modes_are_discoverable_and_isolated(self):
+        help_text=self.cli("research","prepare","--help")
+        self.assertIn("--plans-stdin",help_text)
+        self.assertIn("--session",help_text)
+        self.assertIn("--batch",self.cli("research","record","--help"))
+        req=self.request_for(1)[0]
+        for obj in ([req],dict(schema=1,requests=[req]),[dict(id="Q1",claim="C1",plan=req["plan"],registered=True)]):
+            problem=json.loads(self.cli("research","prepare","--plans-stdin","--json",data=json.dumps(obj),rc=2))
+            self.assertNotIn("plans",problem)
+            self.assertNotIn("packet",problem)
+
+    def test_find_the_list_command_from_top_level_help_without_scanning(self):
+        import subprocess
+        for suffix in (["--help"],["research","--help"],["research","prepare","--help"],
+                       ["research","prepare","--plans-stdin","--help"]):
+            reply=subprocess.run([sys.executable,"-IB","-X","utf8",test_drift.CODE/"toolkit.py",*suffix],
+                                 cwd=self.home,capture_output=True)
+            self.assertEqual(reply.returncode,0,reply.stderr)
+            self.assertIn(b"--plans-stdin",reply.stdout)
+        api=runpy.run_path(str(test_drift.CODE/"toolkit.py"))
+        with patch.object(sys,"argv",["toolkit.py","--profile",str(self.profile),"research","--help"]), \
+                patch.dict(api["boundary"],workspace=lambda *args:self.fail("help scanned workspace")), \
+                redirect_stdout(io.StringIO()) as out,self.assertRaises(SystemExit) as done:
+            api["main"]()
+        self.assertEqual(done.exception.code,0)
+        self.assertIn("plans.json",out.getvalue())
+
+    def test_receipts_are_ordered_complete_and_scoped(self):
+        self.page_fixture()
+        self.rev=self.report()["revision"]
+        pairs=[self.request_for(i) for i in [1,2]]
+        items=self.items(pairs)
+        self.assertEqual([len(x["seen"]) for x in items],[3,3])
+        self.assertNotEqual(items[0]["seen"][0],items[1]["seen"][0])
+        for pins in (items[0]["seen"][1:],items[0]["seen"][::-1],items[1]["seen"],
+                     [*items[0]["seen"][:2],items[0]["seen"][0]]):
+            bad=[dict(items[0],seen=pins),items[1]]
+            self.assertEqual(self.record(bad,rc=2)["error"],"packet_changed")
+        for bad in (items[:1],items[::-1],[dict(items[0],registered=False),items[1]]):
+            self.assertEqual(self.record(bad,rc=2)["error"],"packet_changed")
+        self.assertEqual(self.report()["revision"],self.rev)
+
+    def test_batch_is_single_commit_with_verifiable_search_rows(self):
+        pairs=[self.request_for(1,range="1-5",reviewed="1-5"),self.request_for(2)]
+        items=self.items(pairs)
+        before=self.path.read_bytes()
+        plan=self.record(items)
+        self.assertEqual(len(plan["receipts"]),2)
+        self.assertFalse(plan["written"])
+        self.assertEqual(self.report()["revision"],self.rev)
+        self.record(items,"--apply","f"*64,rc=2)
+        self.assertEqual(self.report()["revision"],self.rev)
+        final=self.record(items,"--apply",plan["plan_sha256"],profile=True)
+        self.assertEqual((final["revision"],final["recorded"]),(self.rev+4,2))
+        self.assertTrue(final["written"])
+        self.assertFalse(final["live_verified"])
+        for i,(before_row,row) in enumerate(zip(plan["receipts"],final["receipts"],strict=True)):
+            self.assertEqual({k:row[k] for k in before_row},before_row)
+            self.assertEqual((row["card_version"],row["receipt_version"]),(self.rev+i*2+1,self.rev+i*2+2))
+            self.assertEqual(row["request_sha256"],sha256(research_session.encode(items[i]["request"])).hexdigest())
+        self.cli("store","verify","--live")
+        self.assertEqual(self.path.read_bytes(),before)
+        self.assertEqual(self.record(items,"--apply",plan["plan_sha256"],rc=2)["error"],"revision_changed")
+        export=self.home/"export"
+        shown=json.loads(self.cli("search-once","--json","--revision",str(final["revision"]),"--export",export))
+        self.assertEqual(shown["sha256"],final["export_sha256"])
+        self.assertEqual(shown["added"],2)
+        old=self.prepare([pairs[0][0]],rc=2)["packet"]
+        self.assertTrue(old["repeat_reason_required"])
+        self.assertEqual(old["repeat_check"]["decision"],"repeat_not_found")
+        larger=self.request_for(1,range="1-20")[0]
+        gaps=self.prepare([larger],rc=2)["packet"]["repeat_check"]["numeric_coverage"]
+        self.assertEqual(gaps,{"reviewed":[[1,5]],"gaps":[[6,20]]})
+        self.assertEqual(json.loads(self.cli("store","summary","--json"))["verified_ranges"],2)
+
+    def test_single_page_still_needs_receipt_and_fresh_input(self):
+        items=self.items([self.request_for(1)])
+        self.assertEqual(len(items[0]["seen"]),1)
+        plan=self.record(items)
+        for key,value in (("seen",[]),("review_sha256","f"*64),("packet_sha256","e"*64)):
+            altered=[dict(items[0],**{key:value})]
+            self.record(altered,rc=2)
+        changed=deepcopy(items)
+        changed[0]["request"]["card"]["searches"][0]["locator"]="not reviewed"
+        self.assertEqual(self.record(changed,rc=2)["error"],"packet_changed")
+        changed=deepcopy(items)
+        changed[0]["request"]["card"]["summary"]="edited outcome"
+        self.assertEqual(self.record(changed,"--apply",plan["plan_sha256"],rc=2)["error"],"stale_batch")
+        (self.work/"new.jpg").write_bytes(b"synthetic new document")
+        self.assertEqual(self.record(items,"--apply",plan["plan_sha256"],rc=2)["error"],"packet_changed")
+        self.assertEqual(self.report()["revision"],self.rev)
+
+    def test_blocker_is_never_negative_and_stops_other_attempts(self):
+        pair=self.request_for(1,coverage="none",reviewed=None,result="blocked")
+        pair[1]["blocker"]="Access denied"
+        other=self.request_for(2)
+        for i,pairs in enumerate(([pair,other],[other,pair])):
+            items=self.items(pairs,f"attempt{i}")
+            self.assertEqual(self.record(items,rc=2)["error"],"conflicting_access_results")
+        items=self.items([pair])
+        plan=self.record(items)
+        self.record(items,"--apply",plan["plan_sha256"])
+        result=self.prepare([pair[0]],rc=2)["packet"]
+        self.assertEqual(result["next_action"],"review_restrictions")
+        self.assertNotIn("review_sha256",result)
+        self.assertTrue(result["repeat_check"]["restrictions"])
+        self.assertIsNone(result["repeat_check"]["numeric_coverage"])
+        self.assertEqual(json.loads(self.cli("store","summary","--json"))["verified_ranges"],0)
+
+    def test_batch_rejects_repeated_and_conflicting_events(self):
+        pairs=[self.request_for(1),self.request_for(2,query="Question 1")]
+        items=self.items(pairs,rc=2)
+        self.assertEqual(self.record(items,rc=2)["error"],"overlapping_batch")
+        valid=self.items([self.request_for(1),self.request_for(2)],"valid")
+        valid[1]["request"]["card"]["searches"][0]["id"]="event-new-1"
+        self.record(valid,rc=2)
+        self.assertEqual(self.report()["revision"],self.rev)
+        self.cli("store","verify","--live")
+
+    def test_batch_hold_precedes_repeat_in_either_order(self):
+        held=self.request_for(1,coverage="none",reviewed=None,result="blocked")
+        held[1]["blocker"]="Access denied"
+        other=self.request_for(2,query="Question 1")
+        for i,pairs in enumerate(([held,other],[other,held])):
+            items=self.items(pairs,f"hold-{i}",rc=2)
+            self.assertEqual(self.record(items,rc=2)["error"],"conflicting_access_results")
+
+    def test_overlap_between_new_assignments_precedes_handoff(self):
+        requests=[self.request_for(1),self.request_for(2,query="Question 1",range="11-25"),
+                  self.request_for(3,query="Question 1",range="26-30")]
+        first,second,third=self.packets(requests,rc=2)
+        for data in (first,second):
+            self.assertFalse(data["ready"] or data["novelty_confirmed"])
+            self.assertEqual(data["next_action"],"coordinate_overlapping_requests")
+            self.assertEqual(data["repeat_check"]["numeric_coverage"]["reviewed"],[])
+        self.assertTrue(third["ready"])
+        self.assertNotIn("user-2",str(first))
+        self.assertNotIn("11-25",str(first))
+
+    def test_verified_repeat_needs_reason_and_reference(self):
+        items=self.items([self.request_for(1)],"first")
+        before=self.record(items)
+        result=self.record(items,"--apply",before["plan_sha256"])
+        self.rev=result["revision"]
+        repeat=self.request_for(2,query="Question 1")
+        records=self.items([repeat],"next",rc=2)
+        self.assertEqual(self.record(records,rc=2)["error"],"repeat_reason_required")
+        event=records[0]["request"]["card"]["searches"][0]
+        event["repeat_reason"]="Recheck a difficult margin"
+        self.assertEqual(self.record(records,rc=2)["error"],"repeat_reference_required")
+        event["evidence"]=[dict(key="@sample-new-1",version=result["receipts"][0]["card_version"])]
+        review=self.record(records)
+        self.assertEqual(self.record(records,"--apply",review["plan_sha256"])["recorded"],1)
+        self.assertEqual(json.loads(self.cli("store","summary","--json"))["verified_ranges"],1)
+
+    def test_partial_scope_conflicts_stop_dispatch_and_batch_in_both_orders(self):
+        first=self.request_for(1)
+        other=self.request_for(3,query="Question 1")
+        del other[0]["plan"]["inventory"]
+        del other[1]["card"]["searches"][0]["inventory"]
+        choices=[self.request_for(2,query="Question 1",variants=["alias"]),other,
+                 self.request_for(4,query="Question 1",people=["P1","P2"])]
+        for i,second in enumerate(choices):
+            for j,pairs in enumerate(([first,second],[second,first])):
+                items=self.items(pairs,f"overlap-{i}-{j}",rc=2)
+                self.assertEqual(self.record(items,rc=2)["error"],"overlapping_batch")
+        self.assertEqual(self.report()["revision"],self.rev)
+
+    def test_batch_alias_and_contradictory_blocker(self):
+        first=self.request_for(1)
+        second=self.request_for(2,query="Question 1",resource="Demo2")
+        second[1]["card"]["resources"]=[dict(self.card["resources"][0],key="Demo2",name="Other",aliases=["demo"])]
+        for i,pairs in enumerate(([first,second],[second,first])):
+            items=self.items(pairs,f"alias-{i}")
+            self.assertEqual(self.record(items,rc=2)["error"],"overlapping_batch")
+        first[1]["blocker"]="Access denied"
+        self.assertEqual(self.record(self.items([first]),rc=2)["error"],"inconsistent_blocker")
+        self.assertEqual(self.report()["revision"],self.rev)
+
+    def pin_document(self,key):
+        data=b"synthetic reviewed image"
+        document=self.work/key
+        document.parent.mkdir(exist_ok=True)
+        document.write_bytes(data)
+        table=self.work/"registers/artifact-register.csv"
+        fields,row=table.read_text().splitlines()
+        table.write_text(fields+",local_path,sha256\n"+row+","+key+","+sha256(data).hexdigest()+"\n")
+        self.cli(*self.manifest(self.report()))
+        self.rev=self.report()["revision"]
+        return document
+
+    def test_already_changed_document_gives_no_authorizing_receipt(self):
+        doc=self.pin_document("page.jpg")
+        req=self.request_for(1)[0]
+        self.assertTrue(self.prepare([req])["packet"]["ready"])
+        doc.write_bytes(b"synthetic replacement")
+        result=self.prepare([req],rc=2)["packet"]
+        self.assertFalse(result["ready"])
+        self.assertIn("registered_changed",result["local_evidence"]["gaps"])
+        self.assertEqual(result["next_action"],"verify_artifact_hash")
+        self.assertNotIn("review_sha256",result)
+        self.assertFalse(any("page_sha256" in page for page in result["pages"]))
+        preview=json.loads(self.cli("research","prepare","--registered","--claim","C1",
+                                    "--plan-stdin","--json",data=json.dumps(req["plan"]),rc=2))
+        self.assertNotIn("review_sha256",preview)
+        self.assertEqual(preview["next_action"],"verify_artifact_hash")
+
+    def test_registered_source_never_expands_a_nested_case(self):
+        doc=self.pin_document("other/page.jpg")
+        root=doc.parent/"registers"
+        root.mkdir()
+        (root/"person-register.csv").write_bytes(b"synthetic other case\n")
+        req=self.request_for(1)[0]
+        result=self.prepare([req],rc=2)
+        self.assertEqual(result["error"],"registered_outside_case")
+        self.assertNotIn("other",str(result))
+        self.assertNotIn("packet",result)
+        single=json.loads(self.cli("research","prepare","--registered","--claim","C1",
+                                   "--plan-stdin","--json",data=json.dumps(req["plan"]),rc=2))
+        self.assertEqual(single["error"],"registered_outside_case")
+        self.assertNotIn("other",str(single))
+        self.assertNotIn("review_sha256",single)
+
+    def test_no_publication_in_foreign_or_partial_case(self):
+        req=self.request_for(1)[0]
+        for i,marker in enumerate((".krk-collection.json","Claims-Register.csv","person-register.csv")):
+            dest=self.home/f"other-{i}"
+            dest.mkdir(mode=0o700)
+            (dest/marker).write_bytes(b"synthetic")
+            packet_dir=dest/"private"
+            result=self.prepare([req],"--into",packet_dir,rc=2)
+            self.assertEqual(result["error"],"protected_destination")
+            self.assertEqual(list(dest.iterdir()),[dest/marker])
+
+    def test_scope_and_output_boundary(self):
+        one,two=(self.request_for(i)[0] for i in (1,2))
+        self.assertEqual(self.prepare([one,two],rc=2)["error"],"separate_reader_outputs_required")
+        for other in (one,dict(two,reader="../private"),dict(two,reader="USER-1")):
+            err=self.prepare([one,other],"--into",self.home/"reserved",rc=2)
+            self.assertNotIn("private",str(err))
+            self.assertFalse((self.home/"reserved").exists())
+        self.prepare([one],"--into",self.work/"packets",rc=2)
+        self.assertFalse((self.work/"packets").exists())
+        bad=deepcopy(one)
+        del bad["plan"]["range"]
+        err=self.prepare([bad],rc=2)
+        self.assertEqual(err["missing_fields"],["range"])
+        self.assertNotIn("Question 1",str(err))
+        output=self.prepare([one],"--progress")
+        self.assertFalse(json.loads(self.stderr)["novelty_confirmed"])
+        self.assertFalse(output["packet"]["network_authorized"])
+
+    def test_bad_item_stops_before_walk_without_echoing_input(self):
+        api=runpy.run_path(str(test_drift.CODE/"toolkit.py"))
+        row,request=self.request_for(1)
+        item=dict(reader=row["reader"],claim=row["claim"],registered=True,seen=["d"*64],
+                  packet_sha256="b"*64,review_sha256="a"*64,request=request)
+        record=["record","--batch","--author","writer","--revision",str(self.rev)]
+        invalid=deepcopy(item)
+        del invalid["request"]["card"]["searches"][0]["result"]
+        missing=deepcopy(item)
+        del missing["request"]["artifact_ids"]
+        def unexpected(*args):
+            self.fail("inventory reached before checking the request")
+        for cmd,body in ((record,dict(items=[missing])),(record,dict(items=[invalid])),
+                         (["prepare","--session"],dict(requests=[dict(row,plan=dict(row["plan"],people=[]))])),
+                         (["prepare","--claim","C1","--plan-stdin"],dict(row["plan"],people=[]))):
+            argv=["toolkit.py","--profile",str(self.profile),"research",*cmd,"--registered","--json"]
+            payload=dict(schema=1,**body) if "--plan-stdin" not in cmd else body
+            with patch.object(sys,"argv",argv),patch.object(sys,"stdin",io.StringIO(json.dumps(payload))), \
+                    patch.dict(api["boundary"],workspace=unexpected),redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(api["main"](),2)
+            self.assertNotIn("Question 1",out.getvalue())
+            self.assertFalse(json.loads(out.getvalue())["network_authorized"])
+
+    def test_published_instructions_prepare_a_private_packet(self):
+        requests=[]
+        short=[]
+        for name,heading in (("GUIDE.en.md","Coordinated searches"),("GUIDE.md","Совместная проверка поисков")):
+            doc=(test_drift.CODE/name).read_text(encoding="utf-8").split("## "+heading+"\n",1)[1]
+            body=json.loads(doc.split("```json\n",1)[1].split("\n```",1)[0])
+            self.assertEqual(body["schema"],1)
+            requests.append(body["requests"])
+            short.append(json.loads(doc.split("```json\n",2)[2].split("\n```",1)[0]))
+        self.assertEqual(requests[0],requests[1])
+        self.assertEqual(short[0],short[1])
+        self.assertEqual(short[0][0]["plan"],requests[0][0]["plan"])
+        summary=json.loads(self.cli("research","prepare","--plans-stdin","--json",data=json.dumps(short[0])))
+        self.assertEqual(summary["plans"][0]["gaps"],[[1,20]])
+        scratch=self.home/"coordinator"
+        self.cli("store","scratch",scratch,"--json")
+        dest=scratch/"packets"
+        info=json.loads(self.cli("research","prepare","--session","--progress","--into",dest,
+                        "--json",profile=True,data=json.dumps(body)))
+        self.assertTrue(info["ready"])
+        only,=info["deliveries"]
+        packet=(dest/only["file"]).read_bytes()
+        self.assertEqual(only["sha256"],sha256(packet).hexdigest())
+        self.assertEqual(json.loads(packet)["plan"],requests[0][0]["plan"])
+
+    def test_independent_claim_visibility(self):
+        path=self.work/"registers"
+        for name,extra in (("claims-register.csv","C2,P3,Independent claim,hypothesis,low,A2,\n"),
+                           ("person-register.csv","P3,Three,A2\n"),
+                           ("artifact-register.csv",'A2,Only second,Secret-locator,1900,P3,ok,C2,x\n')):
+            with (path/name).open("ab") as out:
+                out.write(extra.encode())
+        self.cli(*self.manifest(self.report()))
+        first=self.request_for(1)
+        second=self.request_for(2,people=["P3"])
+        second[0].update(claim="C2",registered=False)
+        alpha,beta=self.packets([first,second])
+        self.assertEqual(alpha["plan"],first[0]["plan"])
+        self.assertEqual(beta["plan"],second[0]["plan"])
+        self.assertNotIn("Question 2",str(alpha))
+        self.assertNotIn("Question 1",str(beta))
+        self.assertNotIn("Secret-locator",json.dumps(alpha))
+        self.assertIn("Secret-locator",json.dumps(beta))
+        self.assertNotIn("P3",str(alpha["pages"]))
+        self.assertNotIn("P1",str(beta["pages"]))
+        self.assertNotIn("registered",beta["local_evidence"])
+        self.assertIn("registered",alpha["local_evidence"])
+        for req,packet in ((first[0],alpha),(second[0],beta)):
+            cmd=["research","prepare","--claim",req["claim"],"--json","--plan-stdin"]
+            single=json.loads(self.cli(*cmd,*(["--registered"] if req["registered"] else []),
+                                       data=json.dumps(req["plan"])))
+            self.assertEqual(single["local_evidence"]["inventory_sha256"],
+                             packet["local_evidence"]["inventory_sha256"])
+            self.assertEqual(single["local_evidence"]["support"],packet["pages"][0]["local_evidence"]["support"])
+
+
+    def waiting_reader(self,change,expect_success=False,*,before_publication=False):
+        api=runpy.run_path(str(test_drift.CODE/"toolkit.py"))
+        app=SimpleNamespace(**api)
+        package=app.load("research_session",self.work)
+        complete=threading.Event()
+        resume=threading.Event()
+        original=package.gather
+        def wait_for_change():
+            complete.set()
+            resume.wait()
+        def delayed(*args):
+            packets,revalidate=original(*args)
+            if not before_publication:
+                wait_for_change()
+                return packets,revalidate
+            def at_release():
+                if list(self.home.glob(".krk-reader-stage-*/reader-*.json")):
+                    wait_for_change()
+                revalidate()
+            return packets,at_release
+        package.gather=delayed
+        readers=[self.request_for(i)[0] for i in [3,4]]
+        data=json.dumps(dict(schema=1,requests=readers))
+        dest=self.home/"waiting"
+        argv=["toolkit.py","--profile",str(self.profile),"research","prepare","--registered","--json",
+              "--session","--into",str(dest),"--progress"]
+        done=[]
+        problems=[]
+        def execute():
+            try:
+                done.append(api["main"]())
+            except BaseException as exc:
+                problems.append(exc)
+            finally:
+                complete.set()
+        loader=app.load
+        app.load=lambda name,root: package if name=="research_session" else loader(name,root)
+        with patch.object(sys,"argv",argv),patch.object(sys,"stdin",io.StringIO(data)), \
+                patch.dict(sys.modules,{api["__name__"]:app}),redirect_stdout(io.StringIO()) as out, \
+                redirect_stderr(io.StringIO()) as err:
+            task=threading.Thread(target=execute)
+            task.start()
+            try:
+                complete.wait()
+                self.assertFalse(problems)
+                self.assertFalse(done)
+                self.assertFalse(dest.exists())
+                self.assertEqual(out.getvalue(),"")
+                pending=json.loads(err.getvalue())
+                self.assertEqual(pending["state"],"checking")
+                self.assertFalse(pending["ready"] or pending["novelty_confirmed"] or pending["network_authorized"])
+                change()
+            finally:
+                resume.set()
+                task.join()
+            self.assertFalse(problems,problems)
+        result=json.loads(out.getvalue())
+        self.assertEqual(done,[0 if expect_success else 2],result)
+        self.assertFalse(result["network_authorized"])
+        self.assertEqual(dest.exists(),expect_success)
+        self.assertFalse(list(self.home.glob(".krk-reader-stage-*")))
+        if not expect_success:
+            self.assertNotIn("deliveries",result)
+            self.assertNotIn("packet",result)
+            self.assertNotIn("private-name",out.getvalue())
+        return result
+
+    def test_waiting_readers_never_receive_stale_evidence(self):
+        stop=self.waiting_reader(lambda:(self.work/"private-name.jpg").write_bytes(b"synthetic new document"))
+        self.assertEqual(stop["error"],"inventory_changed")
+
+    def test_waiting_policy_change(self):
+        stop=self.waiting_reader(lambda:(self.work/".cursorrules").write_text("Private local policy changed."))
+        self.assertFalse(stop["ready"])
+
+    def test_change_during_output_never_leaves_a_reader_packet(self):
+        stop=self.waiting_reader(lambda:(self.work/"new.jpg").write_bytes(b"synthetic new document"),
+                                 before_publication=True)
+        self.assertEqual(stop["error"],"inventory_changed")
+
+    def test_external_draft_does_not_change_reader_packet(self):
+        scratch=self.home/"worker"
+        self.cli("store","scratch",scratch,"--json")
+        ok=self.waiting_reader(lambda:(scratch/"draft.md").write_bytes(b"synthetic note"),True)
+        self.assertEqual(len(ok["deliveries"]),2)
+        self.assertTrue(all(v["ready"] for v in ok["deliveries"]))
+
+    def test_aborted_last_pair_does_not_leave_first_or_receipts(self):
+        pairs=[self.request_for(i) for i in (1,2)]
+        items=self.items(pairs)
+        preview=self.record(items)
+        api=runpy.run_path(str(test_drift.CODE/"toolkit.py"))
+        app=SimpleNamespace(**api)
+        load=app.load
+        injected=[]
+        def mutate(name,root):
+            module=load(name,root)
+            if name=="research":
+                base=module.add
+                def add(db,key,*args,**kwargs):
+                    vid=base(db,key,*args,**kwargs)
+                    if hasattr(db,"check_paths") and key.startswith("@krk-search-receipt-"):
+                        injected.append(vid)
+                        if len(injected)==2:
+                            (self.work/"late-private.jpg").write_bytes(b"changed")
+                    return vid
+                module.add=add
+            return module
+        app.load=mutate
+        argv=["toolkit.py","--workspace",str(self.work),"research","record","--registered","--json",
+              "--batch","--revision",str(self.rev),"--author","writer","--apply",preview["plan_sha256"]]
+        with patch.object(sys,"argv",argv),patch.object(sys,"stdin",io.StringIO(json.dumps(dict(schema=1,items=items)))), \
+                patch.dict(sys.modules,{api["__name__"]:app}),patch.dict(api["main"].__globals__,load=mutate), \
+                redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(api["main"](),2)
+        self.assertEqual(len(injected),2)
+        self.assertEqual(json.loads(out.getvalue())["error"],"inventory_changed")
+        self.assertEqual(self.report()["revision"],self.rev)
+        self.assertEqual(json.loads(self.cli("store","summary","--json"))["events"],0)
+        self.cli("store","verify","--live")

@@ -149,13 +149,14 @@ def catalog(r,app):
     return catalog_and_pins(r,app,[])[0]
 
 
-def catalog_and_pins(r,app,rows,tree=None,compare=None):
+def catalog_and_pins(r,app,rows,tree=None,compare=None,*,scan=None,case_only=False):
     """Share one scan and one byte check inside a single inventory pass.
 
     Explicit and registered files do not expand the active case's catalog.
     No names or digests are retained for the closing pass.
     """
-    scan = _scan(r)
+    if scan is None:
+        scan = _scan(r)
     recovered = set()
     register = "registers/artifact-register.csv"
     if register in scan["files"] and any(k.startswith("recovered-") for k in scan["files"]):
@@ -166,6 +167,12 @@ def catalog_and_pins(r,app,rows,tree=None,compare=None):
                     recovered.add(key)
     selection = scope(r,app,scan=scan,reviewed_copies=recovered)
     wanted = _pinned(r,app,scan,rows,tree,compare) if rows or tree or compare else set()
+    # Research packets may never grant access to another case. Only the
+    # separate material recovery flow can review an explicitly pinned copy.
+    if case_only and wanted and selection["foreign_cases"]:
+        foreign=r.case_format["other_roots"](scan["files"],trees=False)
+        if any(path in foreign or not foreign.isdisjoint(path.parents) for path in map(Path,wanted)):
+            raise ValueError("registered outside case")
     documents,trees = selection["documents"],selection["trees"]
     empty = r.sha(b"")
     hashes = r.verified_digests(documents | trees | wanted)

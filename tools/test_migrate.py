@@ -247,6 +247,94 @@ class Migration(unittest.TestCase):
         self.assertEqual(current["direction_reviews"],1)
 
 
+    def sync_notes(self):
+        return json.loads(self.cli("sync-registers","--all","--brief","--json","--into",self.home/"groups"))
+
+    def test_sync_keeps_legacy_fragment_and_value_checks(self):
+        self.make()
+        folder=self.w/"backup-1"
+        folder.mkdir()
+        name="person-register.csv"
+        (folder/name).write_bytes((self.w/"registers"/name).read_bytes().replace(b"Two",b"Old label"))
+        (folder/"search-log.csv").write_bytes(
+            b"2020-03-01T10:12:34Z,abc,read,user,ru,https://example.invalid/,abc,GET\nunknown,record\n")
+        notes=self.sync_notes()["review"]
+        self.assertEqual((notes["pending_fragments"],notes["changed_ids"]),(1,1))
+        self.assertEqual({e["action"] for e in notes["actions"]},
+                         {"review_preserved_fragments","compare_historical_values"})
+
+    @unittest.skipUnless(sys.platform in ("darwin","linux"),"atomic exchange")
+    def test_sync_uses_unchanged_reviewed_direction(self):
+        import test_history_review
+        self.make()
+        folder=self.w/"other"
+        folder.mkdir()
+        old=test_history_review.partial("Пётр Иванов указан отцом Фёдора в записи № 23")
+        old["search-log.csv"]=test_case.TABLES["search-log.csv"].replace("P1","P-0001").encode()
+        for key,data in old.items():
+            (folder/key).write_bytes(data)
+        before=self.sync_notes()
+        self.assertIn("after_direction_review_argv",before["review"])
+        args=("--all-groups","--history")
+        prior=next(g for g in self.migration(*args)["groups"] if not g["active"])
+        args+=("--confirm-parent",prior["group"],"R1","A","--reviewer","reader")
+        approved=self.migration(*args)["plan_sha256"]
+        self.migration(*args,"--apply",approved)
+        after=self.sync_notes()
+        self.assertEqual(before["plan_sha256"],after["plan_sha256"])
+        self.assertEqual(after["review"]["direction_tasks"],1)
+        self.assertEqual(after["review"]["pending_directions"],0)
+        self.assertNotIn("after_direction_review_argv",after["review"])
+        self.assertEqual(after["review"]["actions"],[])
+        self.assertNotIn("Иванов",json.dumps(after,ensure_ascii=False))
+        (folder/"claims-register.csv").write_bytes(old["claims-register.csv"].replace(b"23",b"24"))
+        changed=self.sync_notes()["review"]
+        self.assertEqual(changed["pending_directions"],1)
+        self.assertIn("after_direction_review_argv",changed)
+
+    @unittest.skipUnless(sys.platform in ("darwin","linux"),"atomic exchange")
+    def test_sync_keeps_fragment_counts_separate_from_pending_tasks(self):
+        import test_history_review
+        self.make()
+        folder=self.w/"older"
+        folder.mkdir()
+        key=folder/"search-log.csv"
+        key.write_bytes(test_history_review.mixed())
+        before=self.sync_notes()
+        self.assertEqual(before["review"]["unparsed_rows"],7)
+        self.assertEqual(before["review"]["actions"][0]["action"],"review_preserved_fragments")
+        sync=("sync-registers","--all","--brief","--json","--into",self.home/"groups")
+        issued=json.loads(self.cli(*sync,"--apply",before["plan_sha256"],ok=False))
+        self.assertTrue(issued["preservation_verified"])
+        args=("--all-groups","--history")
+        approved=self.migration(*args)["plan_sha256"]
+        self.migration(*args,"--apply",approved)
+        after=json.loads(self.cli(*sync,"--verify",issued["receipt_sha256"],ok=False))
+        self.assertEqual(issued["receipt_sha256"],after["receipt_sha256"])
+        self.assertTrue(after["preservation_verified"])
+        self.assertFalse(after["ready"])
+        self.assertEqual(before["plan_sha256"],after["plan_sha256"])
+        notes=after["review"]
+        self.assertEqual((notes["unparsed_rows"],notes["session_fragments"],notes["pending_fragments"]),(7,7,0))
+        self.assertFalse(notes["responses_rechecked"] or notes["coverage_inferred"])
+        self.assertNotIn("review_preserved_fragments",{v["action"] for v in notes["actions"]})
+        self.assertNotIn("PRIVATE",json.dumps(after))
+        other=self.w/"another"
+        other.mkdir()
+        (other/key.name).write_bytes(key.read_bytes())
+        def recheck():
+            return json.loads(self.cli("sync-registers","--all","--brief","--json","--into",self.home/"again"))["review"]
+        fork=recheck()
+        self.assertEqual((fork["unparsed_rows"],fork["session_fragments"],fork["pending_fragments"]),(14,7,7))
+        (folder/"person-register.csv").write_text(test_case.TABLES["person-register.csv"])
+        changed=recheck()
+        self.assertEqual(changed["pending_fragments"],14)
+        (folder/"person-register.csv").unlink()
+        (self.w/".research-archive"/("group-review-"+approved)/"groups.json").write_bytes(b"{}")
+        invalid=recheck()
+        self.assertEqual(invalid["pending_fragments"],14)
+        self.assertEqual(invalid["history_context"],"unavailable")
+
     @unittest.skipUnless(sys.platform in ("darwin","linux"),"atomic exchange")
     def test_batch_review_is_bound_to_result_and_group(self):
         self.make()

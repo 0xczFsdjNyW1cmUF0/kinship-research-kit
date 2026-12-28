@@ -200,6 +200,12 @@ class Platforms(unittest.TestCase):
         self.assertEqual(result["before_external_search"],
                          ["research","prepare","--claim","CLAIM_ID","--plan-stdin","--json"])
         self.assertIs(result["search_session_batch"], True)
+        cooperative=result["research_session"]
+        self.assertEqual(cooperative["max_readers"],32)
+        self.assertIn("--session",cooperative["prepare"])
+        self.assertIn("--batch",cooperative["preview"])
+        self.assertEqual(cooperative["questions"],["research","questions","--json"])
+        self.assertFalse(cooperative["network_authorized"])
         self.assertFalse(result["network_authorized"])
         self.assertIn("case",result["commands"])
         self.assertNotIn(str(Path.home()),p.stdout)
