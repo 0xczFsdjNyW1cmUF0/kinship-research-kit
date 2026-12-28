@@ -11,7 +11,7 @@ Each plan asked about pages 1–20. We changed the person, filters, spelling var
 | Workflow | Elapsed | Response tokens | Repeats / holds / open | Pages incorrectly closed |
 |---|---:|---:|---:|---:|
 | Skill coverage report plus local interval calculation | 0.30 s | 6,075 | 9 / 3 / 12 | 0 |
-| Kit `research prepare --plans-stdin --json` | 1.09 s | 826 | 9 / 3 / 12 | 0 |
+| Kit `research prepare --plans-stdin --json` | 1.14 s | 826 | 9 / 3 / 12 | 0 |
 
 These are median times over six runs in rotating order on an Intel Mac. Timing included startup, reading the results and computing gaps. We ran `coverage_view.py` with a shared surname and used a separate Python calculation to compare the matching rows against the plans. The skill itself supplies the rows. Kit verified its store and returned the decisions directly. The token counts use `o200k_base` on the original JSON replies. They exclude the input plans, initial setup and agent reasoning. No network lookups took place. [Try a worked plan](../GUIDE.en.md#coordinated-searches).
 
@@ -19,10 +19,10 @@ For the blind comparison we specified the output format and scoring rules and le
 
 | Agent workflow | Seconds | Tool calls | Total tokens | Cached input | Total less cached input |
 |---|---:|---:|---:|---:|---:|
-| Skill alone | 31.14 | 4 | 144,763 | 135,999 | 8,764 |
-| Skill with Kit | 54.92 | 8 | 288,781 | 274,736 | 14,045 |
+| Skill alone | 30.07 | 3 | 115,196 | 106,104 | 9,092 |
+| Skill with Kit | 55.20 | 8 | 267,399 | 256,980 | 10,419 |
 
-The second agent switched to a supported Python after the first self-test, found the list command and checked the raw log again. The compact response saved context at that step. This run saw higher total usage across the whole task. Before relying on the summary, check the revision, holds and missing scope. Open the relevant source rows when reviewing a decision.
+The second agent switched to a supported Python after the first self-test, found the list command and checked the raw log for the reasons earlier events had been excluded. The summary gives the IDs that contributed coverage or a hold. It omits the reasons for excluding other events. The compact response saved context at that step. This run saw higher total usage across the whole task. Before relying on the summary, check the revision, holds and missing scope. Open the relevant source rows when reviewing a decision.
 
 ## Private archive measurements for RC.2
 

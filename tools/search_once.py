@@ -26,7 +26,7 @@ def event_scope(event):
             "range","reviewed","coverage","resource_version","repeat_reason") if k in event}
 
 
-def row_for(r, card, meta):
+def row_for(r, card, meta, *, historical=False):
     fields = {"research_goal","language_locale","artifact_ids","blocker"}
     require(isinstance(meta,dict) and set(meta) in (fields,fields|{"followups"}))
     require(card.get("schema")==2 and card["base"]==0 and len(card["searches"])==1
@@ -37,6 +37,8 @@ def row_for(r, card, meta):
         if field!="blocker" or meta[field]!="":
             r.events["text"](meta[field],r.UNSAFE_CARD)
     require(event["result"]!="blocked" or meta["blocker"], "blocker_required")
+    # Keep old receipts exportable verbatim. Never accept a new contradictory pair.
+    require(historical or not r.review["inconsistent_blocker"](event,meta),"inconsistent_blocker")
     artifacts = meta["artifact_ids"]
     r.events["strings"](artifacts,r.UNSAFE_CARD)
     for item in artifacts:
@@ -90,7 +92,7 @@ def project(db,r,files,*,new=None,prior=None):
         require(head and head[0]==vid-1,"stale_search_receipt")
         card = json.loads(db.execute("select body from versions where id=?",(vid-1,)).fetchone()[0])
         require(doc==receipt(r,card,payload["meta"]))
-        row = row_for(r,card,payload["meta"])
+        row = row_for(r,card,payload["meta"],historical=key not in incoming)
         event, = card["searches"]
         if event["coverage"]=="complete":
             for hold in r.review["scan_holds"](db,event,scans):

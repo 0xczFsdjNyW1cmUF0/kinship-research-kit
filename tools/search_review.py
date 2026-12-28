@@ -48,8 +48,35 @@ def cards(db, history=False):
         yield key,vid,json.loads(body),vid == head
 
 
-def events(db):
+def inconsistent_blocker(event,meta):
+    return bool(event.get("coverage")=="complete" and meta.get("blocker"))
+
+
+def reviewed_cards(db):
+    """Project historical receipt conflicts without changing a card, its CSV or its digest."""
+    # cards() visits current versions newest first. A search-once receipt is
+    # immutable and immediately follows its card, including before CSV export.
+    receipt=None
     for key,vid,card,_ in cards(db):
+        if receipt and receipt[0]==vid+1 and card.get("searches"):
+            proof=receipt[1]
+            if proof["source"]!=key:
+                raise ValueError("invalid_search_receipt")
+            payload=json.loads(proof["summary"])
+            if (not isinstance(payload,dict) or not isinstance(payload.get("meta"),dict)
+                    or payload.get("key")!=key or len(card["searches"])!=1
+                    or payload.get("digest")!=hashlib.sha256(json.dumps(card,sort_keys=True).encode()).hexdigest()):
+                raise ValueError("invalid_search_receipt")
+            event,=card["searches"]
+            if inconsistent_blocker(event,payload["meta"]):
+                event.update(coverage_conflict="inconsistent_blocker",recorded_coverage=event["coverage"],
+                             recorded_reviewed=event["reviewed"],coverage="unknown",reviewed=None)
+        receipt=(vid,card) if key.startswith("@krk-search-receipt-") else None
+        yield key,vid,card
+
+
+def events(db):
+    for key,vid,card in reviewed_cards(db):
         if active(card):
             for event in card.get("searches",[]):
                 yield key,vid,event
@@ -204,6 +231,8 @@ def compare(plan, old, aliases=(), *, planned=False):
         if people and people==previous and ((desired and previous_span) or plan["range"]==old["range"]):
             return "overlap","overlapping_requests",[]
         return "candidate","review_scope",[]
+    if old.get("coverage_conflict"):
+        return "candidate",old["coverage_conflict"],[]
     if not people or people != previous or old["link"] != "confirmed" or plan.get("link","confirmed") != "confirmed":
         return "candidate","uncertain_participants",[]
     covered = parse(old["range"] if old["coverage"] == "complete" else old["reviewed"] or "")
@@ -545,7 +574,7 @@ def person(db,reg,term,brief):
             report["logs"].append(dict(origin=origin(path,v,n),id=row["search_id"],result=row["result_status"],
                                        coverage="unknown",next=row.get("next_step","")))
     scans = list(scan_rows(db))
-    for key,v,card,_ in cards(db):
+    for key,v,card in reviewed_cards(db):
         if not active(card):
             continue
         linked = False
@@ -557,10 +586,14 @@ def person(db,reg,term,brief):
             target = report["searches"] if confirmed else report["unconfirmed"]
             fields = ("id","date","timestamp","resource","locator","period","range","reviewed","result","coverage","link",*SCOPE)
             item = {k:event[k] for k in fields if k in event} if brief else event
+            if event.get("coverage_conflict"):
+                item=dict(item,coverage_conflict=event["coverage_conflict"],
+                          recorded_coverage=event["recorded_coverage"],recorded_reviewed=event["recorded_reviewed"])
+                report["gaps"].append("review conflicting coverage "+event["id"])
             resource = next(r for r in card["resources"] if r["key"]==event["resource"])
             holds = list(scan_holds(db,event,scans))
             if holds:
-                item = dict(item,scan_reviews=holds,recorded_coverage=item["coverage"],coverage="unknown")
+                item = dict(item,scan_reviews=holds,recorded_coverage=item.get("recorded_coverage",item["coverage"]),coverage="unknown")
                 report["gaps"].append("human scan review "+event["id"])
             target.append(dict(key=key,version=v,collection=resource["collection"],**item))
             if event["coverage"] != "complete":
@@ -622,7 +655,7 @@ def range_counts(db, searches, scans, known):
 
 
 def summary(db, since, known):
-    current = [card for _,vid,card,_ in cards(db) if vid>since and active(card)]
+    current = [card for _,vid,card in reviewed_cards(db) if vid>since and active(card)]
     rows = [card for card in current if card["kind"] in ("finding","hypothesis","check")]
     searches = [s for c in current for s in c.get("searches",[])]
     scans = [x for x in scan_rows(db) if x["status"]!="excluded"]
@@ -633,6 +666,7 @@ def summary(db, since, known):
                 all_event_cards=sum(bool(c.get("searches")) for c in current),
                 cards_with_empty_searches=sum(c.get("searches")==[] for c in rows),
                 events=len(searches),unknown_coverage=sum(s["coverage"]=="unknown" for s in searches),
+                conflicting_coverage_events=sum("coverage_conflict" in s for s in searches),
                 justified_repeats=sum(justified(db,s) for s in searches),
                 resources=sorted({s["resource"] for s in searches}),
                 **range_counts(db,searches,scans,known))

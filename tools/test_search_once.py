@@ -118,6 +118,31 @@ class SearchOnce(unittest.TestCase):
         self.path.write_bytes(result)
         self.run_once(self.home/"recovered")
 
+    def test_complete_blocker_cannot_be_submitted_even_with_a_review(self):
+        self.request["blocker"]="Access denied"
+        self.run_once(rc=1)
+        self.assertIn("inconsistent_blocker",self.stderr)
+        self.assertNotIn(self.request["blocker"],self.stderr)
+        prepared=json.loads(self.cli("research","prepare","--claim","C1","--json"))
+        refused=json.loads(self.cli("research","record","--claim","C1","--author","writer",
+                     "--review",prepared["review_sha256"],"--json",profile=True,
+                     data=json.dumps(self.request),rc=2))
+        self.assertEqual(refused["error"],"inconsistent_blocker")
+        self.assertFalse(refused["network_authorized"])
+        self.assertEqual(self.report()["revision"],self.rev)
+        self.assertEqual(json.loads(self.cli("store","summary","--json"))["events"],0)
+
+    def test_bad_event_shape_does_not_count_as_an_access_decision(self):
+        prepared=json.loads(self.cli("research","prepare","--claim","C1","--json"))
+        for bad in ([{}],[None],["private text"],[],None,[dict(self.event,people=[{}])]):
+            payload=dict(self.request,card=dict(self.card,searches=bad))
+            refusal=json.loads(self.cli("research","record","--claim","C1","--author","writer",
+                     "--review",prepared["review_sha256"],"--json",profile=True,
+                     data=json.dumps(payload),rc=2))
+            self.assertEqual(refusal["error"],"invalid_search_packet")
+            self.assertNotIn("private text",str(refusal))
+        self.assertEqual(self.report()["revision"],self.rev)
+
     def test_refusals(self):
         for changes in (dict(id="S1"),dict(result="found"),dict(timestamp="invalid"),dict(people=["P9"])):
             self.request["card"] = dict(self.card,searches=[dict(self.event,**changes)])

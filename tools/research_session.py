@@ -96,11 +96,11 @@ def read_input(a,r,load):
                         and len(card["searches"])==1 and type(card["searches"][0]) is dict,item=index)
                 event=card["searches"][0]
                 history.validate(None,card,2**63,r.UNSAFE_CARD,r.boundary,structure_only=True)
+                require(not r.review["inconsistent_blocker"](event,meta),
+                        "inconsistent_blocker","review_access_and_actual_intervals",item=index)
                 once.row_for(r,card,{k:v for k,v in meta.items() if k!="card"})
                 require(event.get("link")=="confirmed" and event.get("people"),"missing_subject_link",
                         "review_search_subjects",item=index)
-                require(not (event["coverage"]=="complete" and meta["blocker"]),
-                        "inconsistent_blocker","review_access_and_actual_intervals",item=index)
                 plan={k:event[k] for k in r.review["PLAN"].union(r.review["SCOPE"]) if k in event}
             else:
                 plan=row["plan"]
@@ -231,6 +231,8 @@ def range_summary(r,db,request,check,probe,overlap):
         out["assignment_overlap"]=True
     if status=="hold":
         out["holds"]=sorted({entry["result"] for entry in restrictions} or {"human_reading"})
+    elif status!="review" and any(m["reason"]=="inconsistent_blocker" for m in check["matches"]):
+        out.update(status="review",next_action="review_access_and_actual_intervals")
     elif status=="review":
         out["next_action"]=("verify_artifact_hash" if probe["next_step"]=="verify_artifact_hash"
                             else "review_access_history" if check["historical_warnings"] else "check_exact_scope")

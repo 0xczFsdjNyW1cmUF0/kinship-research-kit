@@ -17,6 +17,8 @@ STOP_ACTIONS={
     "review_changed":"restart_review_from_first_page",
     "incomplete_page_chain":"use_next_page_argv_or_restart",
     "invalid_plan":"correct_search_plan",
+    "invalid_search_packet":"check_search_packet",
+    "inconsistent_blocker":"review_access_and_actual_intervals",
     "manual_claim_link_required":"select_or_link_claim_manually",
     "registered_outside_case":"review_or_import_material_in_its_own_case",
 }
@@ -377,10 +379,16 @@ def research(a,action,r,app,guard,report,finish,policy_sha256):
     check()
     if len(raw)>2**20:
         raise ValueError("event too large")
-    request = json.loads(raw,object_pairs_hook=r.unique_object)
-    card = request["card"]
-    r.validate_payload(card,True)
-    event, = card["searches"]
+    try:
+        request = json.loads(raw,object_pairs_hook=r.unique_object)
+        card = request["card"]
+        r.validate_payload(card,True)
+        r.events["History"]().validate(None,card,2**63,r.UNSAFE_CARD,r.boundary,structure_only=True)
+        event, = card["searches"]
+    except (ValueError,TypeError,KeyError,RecursionError,OverflowError):
+        return stopped("invalid_search_packet",revision)
+    if r.review["inconsistent_blocker"](event,request):
+        return stopped("inconsistent_blocker",revision)
     plan = {key:event[key] for key in r.review["PLAN"].union(r.review["SCOPE"]) if key in event}
     if a.review!=review:
         review = r.sha(json.dumps(binding+[plan],sort_keys=True).encode())

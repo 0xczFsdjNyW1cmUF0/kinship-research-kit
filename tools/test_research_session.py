@@ -230,6 +230,78 @@ class Sessions(unittest.TestCase):
         self.assertIsNone(result["repeat_check"]["numeric_coverage"])
         self.assertEqual(json.loads(self.cli("store","summary","--json"))["verified_ranges"],0)
 
+    def test_old_complete_blocker_keeps_receipt_but_never_closes_a_page(self):
+        from contextlib import closing
+        import csv
+        request,meta=self.request_for(1)
+        card=meta.pop("card")
+        meta["blocker"]="Access denied"
+        # Reproduce an earlier valid pair through the versioned card writer.
+        load=runpy.run_path(str(test_drift.CODE/"toolkit.py"))["load"]
+        r=load("research",self.work)
+        receipt=load("search_once",self.work).receipt(r,card,meta)
+        with closing(r.connect(r.DB,True)) as db,redirect_stdout(io.StringIO()):
+            r.write_cards(db,"writer",[card,receipt],self.rev,search_once=True)
+        revision=self.report()["revision"]
+        self.assertEqual(revision,self.rev+2)
+        plan=request["plan"]
+        def verify():
+            summary=json.loads(self.cli("store","summary","--json"))
+            self.assertEqual((summary["events"],summary["verified_range_events"],summary["verified_ranges"]),(1,0,0))
+            self.assertEqual(summary["conflicting_coverage_events"],1)
+            one=json.loads(self.cli("store","check-search","--json",data=json.dumps(plan),rc=11))
+            self.assertEqual(one["matches"][0]["reason"],"inconsistent_blocker")
+            self.assertEqual(one["ranges"],dict(reviewed=[],gaps=[[1,20]]))
+            brief=self.plans([plan],rc=2,profile=True)["plans"][0]
+            self.assertEqual((brief["status"],brief["gaps"],brief["event_ids"]),("review",[[1,20]],[]))
+            self.assertEqual(brief["next_action"],"review_access_and_actual_intervals")
+            self.assertNotIn(meta["blocker"],str(brief))
+            packet=self.prepare([request],rc=2)["packet"]
+            hit=packet["pages"][0]["local_evidence"]["confirmed_searches"][0]
+            self.assertEqual(hit["coverage"],"unknown")
+            self.assertEqual(packet["repeat_check"]["numeric_coverage"]["gaps"],[[1,20]])
+            details=json.loads(self.cli("store","person","P1","--brief","--json"))
+            self.assertEqual(details["searches"][0]["coverage"],"unknown")
+            self.assertEqual(details["searches"][0]["recorded_coverage"],"complete")
+        verify()
+        def export(name,revision):
+            target=self.home/name
+            result=json.loads(self.cli("search-once","--json","--export",target,
+                                       "--revision",str(revision),profile=True))
+            raw=(target/"search-log.csv").read_bytes()
+            self.assertEqual(sha256(raw).hexdigest(),result["sha256"])
+            return raw
+        raw=export("first.csv",revision)
+        row=list(csv.DictReader(io.StringIO(raw.decode("utf-8-sig"))))[-1]
+        self.assertEqual((row["result_status"],row["blocker"]),("not_found",meta["blocker"]))
+        self.path.write_bytes(raw)
+        self.cli(*self.manifest(self.report()))
+        verify()
+        self.assertEqual(export("again.csv",self.report()["revision"]),raw)
+        # A conflicting receipt cannot suppress unrelated coverage on the same book.
+        self.rev=self.report()["revision"]
+        second=self.request_for(2,query="Question 1",range="21-30",reviewed="21-30",
+                                repeat_reason="Following the earlier log on a different range")
+        items=self.items([second],rc=2)
+        preview=self.record(items)
+        self.record(items,"--apply",preview["plan_sha256"])
+        coverage=self.plans([dict(plan,range="1-30")],rc=2)["plans"][0]
+        self.assertEqual((coverage["status"],coverage["gaps"],coverage["event_ids"]),
+                         ("review",[[1,20]],["event-new-2"]))
+        right=self.plans([second[0]["plan"]],rc=2)["plans"][0]
+        self.assertEqual((right["status"],right["gaps"]),("repeat",[]))
+        counts=json.loads(self.cli("store","summary","--json"))
+        self.assertEqual((counts["events"],counts["conflicting_coverage_events"],counts["verified_ranges"]),(2,1,1))
+        # A later clean search can close the gap without erasing the explanation.
+        self.rev=counts["revision"]
+        later=self.request_for(3,query="Question 1",repeat_reason="Verified new access")
+        items=self.items([later],"rechecked",rc=2)
+        preview=self.record(items)
+        self.record(items,"--apply",preview["plan_sha256"])
+        last=self.plans([plan],rc=2)["plans"][0]
+        self.assertEqual((last["status"],last["gaps"],last["event_ids"]),("review",[],["event-new-3"]))
+        self.assertEqual(last["next_action"],"review_access_and_actual_intervals")
+
     def test_batch_rejects_repeated_and_conflicting_events(self):
         pairs=[self.request_for(1),self.request_for(2,query="Question 1")]
         items=self.items(pairs,rc=2)

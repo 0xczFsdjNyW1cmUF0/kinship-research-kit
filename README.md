@@ -50,9 +50,9 @@ Use Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-u
 
 ## What goes into the agent’s context
 
-**24 fictional search plans, one short reply.** Kit returned the remaining intervals and event IDs in **826 tokens**. The skill’s coverage report used **6,075 tokens** and required a separate calculation. Both workflows found 9 repeats, 3 holds and 12 open searches. For this small log the skill plus that calculation was faster, 0.30 s versus 1.09 s.
+**24 fictional search plans, one short reply.** Kit returned the remaining intervals and event IDs in **826 tokens**. The skill’s coverage report used **6,075 tokens** and required a separate calculation. Both workflows found 9 repeats, 3 holds and 12 open searches. For this small log the skill plus that calculation was faster, 0.30 s versus 1.14 s.
 
-**What the whole task cost.** In one blind trial both agents got all 24 answers right. The skill alone took 31 s and 144,763 total tokens. With Kit it took 55 s and 288,781 tokens, including setup checks and a second pass over the log. A shorter reply only helps if the agent can use it without rereading everything. [Method and limits](examples/research-benchmark.md#checking-24-search-plans)
+**What the whole task cost.** In one blind trial both agents got all 24 answers right. The skill alone took 30 s and 115,196 total tokens. With Kit it took 55 s and 267,399 tokens, including setup checks and a second pass over the log. A shorter reply only helps if the agent can use it without rereading everything. [Method and limits](examples/research-benchmark.md#checking-24-search-plans)
 
 <details>
 <summary>Reproduce the file search comparison on 1,000 to 50,000 documents</summary>
@@ -61,13 +61,13 @@ On an Intel Mac, we measured two known terms in one pass and five successive que
 
 | Files | Full files | Lines | Kit | Scan | Kit batch | 5 scans | Kit session |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 240 | 474 | 1191 | 533 |
-| 10000 | 5071 | 717 | 889 | 766 | 1255 | 3866 | 1378 |
-| 50000 | 5071 | 717 | 889 | 4478 | 4732 | 16784 | 5009 |
+| 1000 | 4951 | 711 | 877 | 260 | 525 | 1194 | 535 |
+| 10000 | 5071 | 717 | 889 | 778 | 1222 | 3935 | 1411 |
+| 50000 | 5071 | 717 | 889 | 3394 | 4449 | 16767 | 5267 |
 
 <!-- KRK benchmark 0.1.0-rc.4 -->
 
-One verified session answered five questions **2.2–3.4× faster** than five scans. A direct scan won for two known terms at all three sizes. At 50,000 files, it took 4.48 s and Kit took 4.73 s. Kit used about **82% fewer response tokens** than sending whole matching files. A line filter returned fewer tokens still. Kit also reports the revision and checks whether each matching file has changed. Results are specific to this machine and workload. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
+One verified session answered five questions **2.2–3.2× faster** than five scans. A direct scan won for two known terms at all three sizes. At 50,000 files, it took 3.39 s and Kit took 4.45 s. Kit used about **82% fewer response tokens** than sending whole matching files. A line filter returned fewer tokens still. Kit also reports the revision and checks whether each matching file has changed. Results are specific to this machine and workload. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
 
 </details>
 
