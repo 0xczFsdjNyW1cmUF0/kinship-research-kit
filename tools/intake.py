@@ -390,7 +390,9 @@ def brief(report,local):
                       unresolved_links=len(state["target_unresolved_links"]) if "target_unresolved_links" in state else None)
     if "local_evidence" in report:
         result["local_evidence"] = local.brief(report["local_evidence"])
-        result["destination_argv"] = ["local-first","--with-document","--brief","--json"]
+        result["destination_argv"] = (["project","open","--brief","--json"]
+                                      if report["next_action"]=="review_document_links" else
+                                      ["local-first","--with-document","--brief","--json"])
     return result
 
 

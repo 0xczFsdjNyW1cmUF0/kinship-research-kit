@@ -235,6 +235,8 @@ class Sessions(unittest.TestCase):
                                  resource_version="catalogue",result="found",range="1-1",reviewed="1-1")
         place=self.request_for(2,locator="Current map",filters="Village label",
                                resource_version="modern",result="found",range="1-1",reviewed="1-1")
+        for pair in (catalog,place):
+            pair[1]["artifact_ids"]=["A1"]
         batch=self.items([catalog,place])
         receipt=self.record(batch,"--apply",self.record(batch)["plan_sha256"])
         plans=[dict(catalog[0]["plan"],locator="Volume pages",filters="Births",

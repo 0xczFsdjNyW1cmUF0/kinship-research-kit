@@ -1,6 +1,7 @@
 """Small opt-in MCP stdio server. One local workspace, two read-only projections."""
 import argparse
 from contextlib import AbstractContextManager, redirect_stdout
+from dataclasses import dataclass
 import io
 import json
 import re
@@ -27,6 +28,19 @@ def require(value):
         raise ValueError("invalid request")
 
 
+@dataclass
+class Projection:
+    scope: tuple
+    cursor: str | None
+    stamp: list
+    revision: int
+    text: str
+    files: dict
+    retired: set
+    archived: set
+    scans: list
+
+
 class Pages(AbstractContextManager):
     """One sequential projection, local to this process and selected workspace."""
     def __init__(self,r,app,workspace):
@@ -45,54 +59,63 @@ class Pages(AbstractContextManager):
         self.app.recheck()
         require(self.r.workspace_id()==self.workspace)
 
+    def project(self,scope,cursor,stamp):
+        """Read a fresh snapshot. Only the response and checked dependencies may survive."""
+        _,name,term,budget = scope
+        r,app,db = self.r,self.app,self.source
+        scans = []
+        db.execute("begin")
+        try:
+            with redirect_stdout(io.StringIO()):
+                _,retired = r.verify_snapshot(db,True)
+            revision = r.revision(db)
+            if name=="claim":
+                snapshot = app.load("evidence",r.ROOT).Snapshot(db,revision,r.case_format,r.boundary)
+                result = snapshot.claim(term,brief=True)
+            else:
+                reg = r.review["registers"](db,r.boundary,r.REGISTERS)
+                require(term in r.review["persons"](reg))
+                result = r.review["person"](db,reg,term,True,scan_observations=scans)
+            text = json.dumps(result,sort_keys=True,ensure_ascii=True,separators=(",",":"))
+            page = r.context_page(text,revision,budget,cursor,False,scope=scope)
+            following = json.loads(page)["next_cursor"]
+            if following and len(text)<=MAX_PROJECTION:
+                files = r.verify_documents(db,retired,False)
+                archived = r.archived_paths(db)
+                if len(files)+len(retired)+len(archived)+len(scans)<=MAX_PATHS:
+                    self.pending = Projection(scope,following,stamp,revision,text,files,retired,archived,scans)
+            return page
+        finally:
+            db.rollback()
+
     def read(self,name,term,budget,cursor):
-        r,app = self.r,self.app
+        r = self.r
         scope = (self.workspace,name,term,budget)
         keep = False
         try:
             self.guard()
-            if self.pending and self.pending[:2]==(scope,cursor):
-                _,_,stamp,revision,text,files,retired,archived = self.pending
+            item = self.pending
+            if item and (item.scope,item.cursor)==(scope,cursor):
                 # The idle connection is only a change detector. Never fetch
                 # data from an unverified database on the continuation path.
+                stamp = item.stamp
                 require(r.session_stamp(self.source)==stamp)
-                r.verify_live_documents(files.copy(),retired,archived)
-                page = r.context_page(text,revision,budget,cursor,False,scope=scope)
-                following = json.loads(page)["next_cursor"]
+                r.verify_live_documents(item.files.copy(),item.retired,item.archived)
+                for path,digest,matched in item.scans:
+                    require(r.review["scan_matches"](path,digest)==matched)
+                page = r.context_page(item.text,item.revision,budget,cursor,False,scope=scope)
+                item.cursor = json.loads(page)["next_cursor"]
+                if not item.cursor:
+                    self.pending = None
             else:
                 # Interleaved requests can still resume after full verification.
                 self.close()
-                self.source = db = r.connect(r.DB)
-                stamp = r.session_stamp(db)
-                db.execute("begin")
-                try:
-                    with redirect_stdout(io.StringIO()):
-                        _,retired = r.verify_snapshot(db,True)
-                    revision = r.revision(db)
-                    if name=="claim":
-                        snapshot = app.load("evidence",r.ROOT).Snapshot(db,revision,r.case_format,r.boundary)
-                        result = snapshot.claim(term,brief=True)
-                    else:
-                        reg = r.review["registers"](db,r.boundary,r.REGISTERS)
-                        require(term in r.review["persons"](reg))
-                        result = r.review["person"](db,reg,term,True)
-                    text = json.dumps(result,sort_keys=True,ensure_ascii=True,separators=(",",":"))
-                    page = r.context_page(text,revision,budget,cursor,False,scope=scope)
-                    following = json.loads(page)["next_cursor"]
-                    if following and len(text)<=MAX_PROJECTION:
-                        files = r.verify_documents(db,retired,False)
-                        archived = r.archived_paths(db)
-                        if len(files)+len(retired)+len(archived)>MAX_PATHS:
-                            following = None
-                    else:
-                        following = None
-                finally:
-                    db.rollback()
+                self.source = r.connect(r.DB)
+                stamp = r.session_stamp(self.source)
+                page = self.project(scope,cursor,stamp)
             self.guard()
             require(r.session_stamp(self.source)==stamp)
-            if following:
-                self.pending = (scope,following,stamp,revision,text,files,retired,archived)
-                keep = True
+            keep = self.pending is not None
             return page.decode().rstrip("\n")
         finally:
             if not keep:

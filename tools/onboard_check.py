@@ -361,11 +361,6 @@ def check(r,app,receipt_path,digest,destination):
         manual.add("review_source_changes")
     if destination_changes:
         manual.add("preserve_destination_changes")
-    require(initial == (migration_stamp(r),migration_stamp(target)),
-            "migration files changed during verification")
-    require(target.workspace_id()==receipt["destination_id"] and onboard.source_id(r)==receipt["source_id"]
-            and r.reviewed_input(path,digest,"migration receipt",limit=onboard.MAX_CATALOG)==raw,
-            "migration inputs changed during verification")
     # A verified transfer is narrower than a completed migration. Allow only
     # documented coverage gaps, never integrity errors or unknown warnings.
     gaps = {"review_exclusions","review_invalid_trees","review_extracted_candidates",
@@ -381,6 +376,11 @@ def check(r,app,receipt_path,digest,destination):
     links,moved = None,[]
     if copies_verified and fresh["sha256"]==receipt["sha256"]:
         _,links,moved = move.predict_links(app,r,dict(copy=expected,complete_registers=complete),resume=True)
+    require(initial == (migration_stamp(r),migration_stamp(target)),
+            "migration files changed during verification")
+    require(target.workspace_id()==receipt["destination_id"] and onboard.source_id(r)==receipt["source_id"]
+            and r.reviewed_input(path,digest,"migration receipt",limit=onboard.MAX_CATALOG)==raw,
+            "migration inputs changed during verification")
     # A verified notes-only workspace can support place research independently.
     # Never turn that narrower result into a complete register migration.
     place_work_ready = (copies_verified and manual <= gaps | {"no_complete_case"}

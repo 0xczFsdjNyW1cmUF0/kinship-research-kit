@@ -293,7 +293,14 @@ def folios(value):
             return lo,hi
 
 
-def scan_rows(db,legacy=None):
+def scan_matches(path,digest):
+    try:
+        return hashlib.sha256(read_scan(path,exact=True)).hexdigest()==digest
+    except (OSError,ValueError):
+        return False
+
+
+def scan_rows(db,legacy=None,*,observations=None):
     for key,vid,card,_ in cards(db):
         if not key.startswith("@krk-scan-"):
             continue
@@ -323,10 +330,10 @@ def scan_rows(db,legacy=None):
                 legacy.append(dict(key=key,version=vid))
             continue
         if status in ("excluded","possible"):
-            try:
-                current = hashlib.sha256(read_scan(item["file"],exact=True)).hexdigest()==item["sha256"]
-            except (OSError,ValueError):
-                current = False
+            current = scan_matches(item["file"],item["sha256"])
+            if observations is not None:
+                # Bind both directions: loss of an original and restoration of a stale one.
+                observations.append((item["file"],item["sha256"],current))
             if not current:
                 item["previous_verdict"] = status
                 status = "stale"
@@ -570,7 +577,7 @@ def persons(reg):
     return {r["person_id"].strip():r["preferred_label"] for _,_,_,r in reg.get("people",[])}
 
 
-def person(db,reg,term,brief):
+def person(db,reg,term,brief,*,scan_observations=None):
     names = persons(reg)
     selected = [term] if term in names else [pid for pid,name in names.items() if norm(name)==norm(term)]
     report = dict(candidates=[dict(id=p,name=names[p]) for p in selected],claims=[],searches=[],
@@ -596,7 +603,7 @@ def person(db,reg,term,brief):
         if pid in split_ids(row,"target_person_ids"):
             report["logs"].append(dict(origin=origin(path,v,n),id=row["search_id"],result=row["result_status"],
                                        coverage="unknown",next=row.get("next_step","")))
-    scans = list(scan_rows(db))
+    scans = list(scan_rows(db,observations=scan_observations))
     for key,v,card in reviewed_cards(db):
         if not active(card):
             continue

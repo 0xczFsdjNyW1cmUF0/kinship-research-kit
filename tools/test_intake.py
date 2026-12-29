@@ -29,8 +29,11 @@ class Intake(unittest.TestCase):
         from hashlib import sha256
         table=self.src/"artifact-register.csv"
         head,row=table.read_text().splitlines()
-        name="private-scan.jpg"
-        (self.src/name).write_bytes(b"synthetic scan")
+        # A supported text source isolates link review from optional OCR and
+        # the separate human-reading queue for an image with no transcription.
+        name="sources/private-note.md"
+        (self.src/"sources").mkdir()
+        (self.src/name).write_bytes(b"Fictional archival transcription.\n")
         digest=sha256((self.src/name).read_bytes()).hexdigest()
         for pinned in (False,True):
             self.w=self.home/("pinned" if pinned else "reference")
