@@ -57,17 +57,17 @@ Use Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-u
 <details>
 <summary>Reproduce the file search comparison on 1,000 to 50,000 documents</summary>
 
-On an Intel Mac, we measured two known terms in one pass and five successive questions. The first three numbers after file count are response tokens including the same skill output. Times are median milliseconds over two runs, including startup and Kit verification. Each method returned the same matches. Index creation is excluded.
+On a shared Debian x86-64 VM, we ran two known terms in a single pass and five questions in sequence. The first three columns after the file count show response tokens including the same skill output. Times are median milliseconds over two runs, including startup and Kit verification. Each method returned the same matches. Index creation is excluded.
 
 | Files | Full files | Lines | Kit | Scan | Kit batch | 5 scans | Kit session |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 260 | 525 | 1194 | 535 |
-| 10000 | 5071 | 717 | 889 | 778 | 1222 | 3935 | 1411 |
-| 50000 | 5071 | 717 | 889 | 3394 | 4449 | 16767 | 5267 |
+| 1000 | 4951 | 711 | 877 | 76 | 345 | 364 | 436 |
+| 10000 | 5071 | 717 | 889 | 513 | 1715 | 2595 | 2079 |
+| 50000 | 5071 | 717 | 889 | 3243 | 7437 | 13477 | 10516 |
 
 <!-- KRK benchmark 0.1.0-rc.4 -->
 
-One verified session answered five questions **2.2–3.2× faster** than five scans. A direct scan won for two known terms at all three sizes. At 50,000 files, it took 3.39 s and Kit took 4.45 s. Kit used about **82% fewer response tokens** than sending whole matching files. A line filter returned fewer tokens still. Kit also reports the revision and checks whether each matching file has changed. Results are specific to this machine and workload. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
+For five questions, one verified session took **20% less time at 10,000 files and 22% less at 50,000** than five direct scans. At 1,000 files, direct scans were faster (364 vs. 436 ms). A single scan for two known terms won at all three sizes. Kit returned **about 82% fewer response tokens** than sending whole matching files. A line filter returned fewer tokens still. Kit also reports the revision and checks whether each matching file has changed. Results depend on the machine, load and archive. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
 
 </details>
 
