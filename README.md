@@ -62,13 +62,13 @@ We tested Kit RC.5 with skill 1.91.0 on a shared Debian x86-64 VM. We ran two kn
 
 | Files | Full files | Lines | Kit | Scan | Kit batch | 5 scans | Kit session |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 82 | 410 | 366 | 456 |
-| 10000 | 5071 | 717 | 889 | 527 | 1417 | 2509 | 2208 |
-| 50000 | 5071 | 717 | 889 | 1783 | 6484 | 9252 | 6520 |
+| 1000 | 4951 | 711 | 877 | 123 | 841 | 486 | 879 |
+| 10000 | 5071 | 717 | 889 | 596 | 2388 | 2576 | 2825 |
+| 50000 | 5071 | 717 | 889 | 2714 | 7737 | 12755 | 9587 |
 
 <!-- KRK benchmark 0.1.0-rc.5 -->
 
-For five questions, a verified Kit session took **12% less time at 10,000 files and 29.5% less at 50,000** than five direct scans. At 1,000 files, direct scans were faster (366 vs. 456 ms). For two known terms, a single direct scan won at every size. Kit used **about 82% fewer response tokens** than sending whole matching files. Returning only matching lines cost even fewer tokens. Kit also reports the revision and checks whether each matching file has changed. Results depend on the machine, load and archive. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
+At 50,000 files, a verified Kit session answered five questions in **9.59 s versus 12.76 s for five direct scans**, saving 24.8% of the time. Direct scans were faster at 1,000 and 10,000 files. For two known terms, a single direct scan won at every size. Kit used **about 82% fewer response tokens** than sending whole matching files. Returning only matching lines cost even fewer tokens. Kit also reports the revision and checks whether each matching file has changed. Results depend on the machine, load and archive. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
 
 </details>
 
