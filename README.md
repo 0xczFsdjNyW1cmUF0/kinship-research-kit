@@ -31,9 +31,10 @@ Use Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-u
 | Find the right parish | Reuse research about a settlement across families. Check its name, district, parish and registry for the event year. See which pages still need a personal search. |
 | Repair a broken link | Compare the cited document with the file behind the old checksum, recover a historical extract or reuse the same verified page. Review changes together and keep a rollback point. |
 | Avoid repeating a search | Keep the old log. Use confirmed events to identify reviewed pages and gaps. Save questions about a person, place or fonds even before you know which claim they concern. |
+| Avoid asking the archive twice | If you use the [request journal](MANUAL.md#archive-requests), see how many questions still await a reply. Take the journal with your case and keep correspondence out of search results. |
 | Work with several readers | [Check up to 32 plans together](GUIDE.en.md#coordinated-searches), catch overlapping assignments and give each reader a separate packet. One writer checks the receipts and records a batch for export to the skill. |
 | Keep working after a skill update | Kit checks the installed files offline. A version bump or an update to recognized regional guides can leave local work and data exchange available. It also fixes explicit relationship direction on import and keeps the original. |
-| Read a difficult scan | See one image at a time. Save the exact wording and uncertainty. A rejected image stays out of the queue until there is new evidence. Cached print OCR remains a lead. |
+| Read a difficult scan | See one image at a time. Save the exact wording and uncertainty. A rejected image stays out of the queue until there is new evidence. Cached print OCR remains a lead. On a Mac, Kit prepares PDFKit automatically for PDFs with searchable text. |
 | Correct a mistake | Trace affected claims and review decisions. Compare versions, keep the history and restore a verified snapshot into a separate directory. |
 
 **With a GEDCOM**, Kit catalogs supporting documents and can combine multiple trees in a separate draft. Ambiguous people stay separate. **With loose files**, it extracts leads and can build a draft GEDCOM when the records contain enough structure. Check every proposed family link. With several cases, review the selected scope. With an empty folder, point the agent to local materials or a downloaded export.
@@ -79,6 +80,7 @@ Ask your agent to follow [setup](AGENT-SETUP.md), run `project open --json` and 
 
 | Task | Command | Response excerpt |
 |---|---|---|
+| Check the skill 1.91.0 request journal | `case audit --json` | `"events":4,"questions":2` in the worked example |
 | Check two spellings together | `lookup Ivanov Ivakov --locators` | `"locators_only":true` |
 | Let one answer guide the next | `lookup --follow` and send `{"term":"Ivanov"}` | `"scope":"verified memory snapshot"` |
 | Ask about a person and their log in one session | `lookup --session`, then `{"person":"P1"}` and `{"person":"P1","logs":true}` on separate lines | `"scope":"verified memory snapshot"` |
@@ -116,4 +118,4 @@ Run `store status --live`. Review differences privately with the writer using th
 
 </details>
 
-**RC.4 in local testing** · Register formats for skill versions 1.80.0 through 1.84.0 · Standalone local search · Windows experimental · [Security](SECURITY.md) · [MIT](LICENSE)
+**RC.5 in local testing** · Register formats for skill versions 1.80.0 through 1.91.0 · Standalone local search · Windows experimental · [Security](SECURITY.md) · [MIT](LICENSE)

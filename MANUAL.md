@@ -499,6 +499,8 @@ A matching digest verifies the bytes. A register entry marked `lead-only` remain
 
 **How much of a PDF was readable?** In `stats`, `pdf_pages` counts pages with extracted text across distinct files. `pdf_pages_total` counts pages in books of known length. Check `pdf_pages_empty`, `pdf_pages_unsafe` and `pdf_pages_unread` for blank, filtered and unread pages. `pdf_unknown_length` counts files whose length in pages could not be established. A scan without a text layer may still have a readable page image.
 
+On a Mac, Kit prepares PDFKit through system Swift before reading the first eligible PDF text layer. With an empty cache, allow up to four minutes for preparation, separate from the reading budget. No document is passed during preparation. If you see `pdfkit_prepare_failed` or `pdfkit_prepare_timeout`, keep the PDF on your unread list. Check system Swift and local sandbox availability before another attempt. Kit installs nothing and sends nothing online.
+
 ### Review a large collection in one pass
 
 If you want several pages or several spellings, keep the full discovery result in a new private folder outside the workspace. The following example uses a POSIX shell and a local home directory outside cloud sync. When using a profile, use the same `--profile` for every step.
@@ -598,6 +600,18 @@ python3 -IB -X utf8 toolkit.py --workspace "$w" case export "$HOME/Case-Checked"
 **Which person is the parent?** If the source says `Anna child_of Maria`, the new working copy will say `Maria parent-of Anna`. Kit keeps the original CSV and preserves the relationship’s status, including a rejected hypothesis. An empty role has no safe direction to reverse. Follow the claim and document listed on that row.
 
 For an exact copy of the imported relationship register, add `--original-relations` to `case export` and choose a new folder. If later changes prevent a lossless reversal, use `store history registers/relationship-register.csv` to locate the original revision. The source folder and GEDCOM stay untouched.
+
+### Archive requests
+
+Suppose you asked about a birth and an employment record. You finished checking the first reply and still need to review the second. Four events concern just two questions. If your case has `requests/request-register.csv`, look for `requests` in the output of `case inspect` and `case audit`.
+
+```json
+{"events":4,"questions":2,"current_statuses":{"closed":1,"review_pending":1},"network_authorized":false,"payment_authorized":false}
+```
+
+Kit selects the last event per question by the number at the end of `event_id`. Look for `ambiguous` when the order is unclear and `other` for unfamiliar statuses. Check the original row. To read the journal locally, use `store read requests/request-register.csv --raw`. Keep that output private.
+
+The journal is optional. Kit preserves it with the case, including extra columns. Protect exports and snapshots as private data. Back up the letters and attachments in `requests/` separately. The standard export omits them. General searches and place discovery skip correspondence. To search an authorized scan you received, save a separate copy as research material.
 
 ### Move a case with its documents
 
