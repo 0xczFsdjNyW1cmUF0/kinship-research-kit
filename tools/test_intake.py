@@ -16,6 +16,36 @@ class Intake(unittest.TestCase):
         return json.loads(self.cli("start","--json","--into",self.w,*args,
                                    root=self.src,profile=True,ok=ok))
 
+    def test_brief_dispatch_matches_followup(self):
+        import intake
+        from types import SimpleNamespace
+        report=dict(candidates=[],selected_group=None,local_evidence={})
+        local=SimpleNamespace(brief=lambda data:{})
+        for action,wanted in (("review_document_links",["project","open","--brief","--json"]),
+                              ("review_local_evidence",["local-first","--with-document","--brief","--json"])):
+            self.assertEqual(intake.brief(dict(report,next_action=action),local)["destination_argv"],wanted)
+
+    def test_transfer_reports_primary_and_reference_separately(self):
+        from hashlib import sha256
+        table=self.src/"artifact-register.csv"
+        head,row=table.read_text().splitlines()
+        name="private-scan.jpg"
+        (self.src/name).write_bytes(b"synthetic scan")
+        digest=sha256((self.src/name).read_bytes()).hexdigest()
+        for pinned in (False,True):
+            self.w=self.home/("pinned" if pinned else "reference")
+            table.write_text(head+",source_url_or_path,local_path,sha256\n"+
+                             row+","+name+","+(name if pinned else "")+","+digest+"\n")
+            args=("project","open","--into",self.w,"--brief","--json")
+            plan=json.loads(self.cli(*args,root=self.src))
+            result=json.loads(self.cli(*args,*plan["append_argv"],root=self.src))
+            self.assertTrue(result["transfer_verified"])
+            self.assertEqual(result["ready_scope"],"transfer_only")
+            self.assertEqual(result["document_links"]["requires_review"],int(not pinned))
+            self.assertEqual(result["next_action"],"review_local_evidence" if pinned else "review_document_links")
+            self.assertEqual(result["destination_argv"][0],"local-first" if pinned else "project")
+            self.assertNotIn(name,json.dumps(result))
+
     def test_destination_link_preview(self):
         path = self.src/"artifact-register.csv"
         path.write_text("artifact_id,source_title,archival_reference,record_date,person_ids,status,local_path\n"

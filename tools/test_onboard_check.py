@@ -21,6 +21,26 @@ class MigrationCheck(unittest.TestCase):
     def verify(self,ok=True,profile=False):
         return json.loads(self.cli(*self.args,root=self.src,ok=ok,profile=profile))
 
+    def test_link_reporting_is_inside_final_verification(self):
+        import onboard_check,runpy
+        from types import SimpleNamespace
+        self.migrate()
+        app=SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
+        load=app.load
+        source=load("research",self.src)
+        move=load("onboard_move",self.src)
+        original=move.predict_links
+        def late_change(*args,**kwargs):
+            result=original(*args,**kwargs)
+            if kwargs.get("resume"):
+                (self.w/"late.txt").write_text("new file")
+            return result
+        move.predict_links=late_change
+        app.load=lambda name,root:move if name=="onboard_move" else load(name,root)
+        with self.assertRaisesRegex(ValueError,"migration files changed"):
+            onboard_check.check(source,app,*map(str,self.args[2:5]))
+        self.assertTrue((self.w/"late.txt").exists())
+
     def test_migration_stamp(self):
         import onboard_check
         from types import SimpleNamespace

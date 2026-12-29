@@ -230,6 +230,23 @@ class Sessions(unittest.TestCase):
         self.assertIsNone(result["repeat_check"]["numeric_coverage"])
         self.assertEqual(json.loads(self.cli("store","summary","--json"))["verified_ranges"],0)
 
+    def test_external_catalog_and_modern_map_do_not_cover_originals(self):
+        catalog=self.request_for(1,locator="Catalogue entry",filters="Title year volume",
+                                 resource_version="catalogue",result="found",range="1-1",reviewed="1-1")
+        place=self.request_for(2,locator="Current map",filters="Village label",
+                               resource_version="modern",result="found",range="1-1",reviewed="1-1")
+        batch=self.items([catalog,place])
+        receipt=self.record(batch,"--apply",self.record(batch)["plan_sha256"])
+        plans=[dict(catalog[0]["plan"],locator="Volume pages",filters="Births",
+                    resource_version="scan",range="1-20"),
+               dict(place[0]["plan"],locator="Parish list",filters="Historical jurisdiction",
+                    resource_version="dated-source",range="1-20")]
+        report=self.plans(plans)
+        self.assertEqual(report["revision"],receipt["revision"])
+        self.assertFalse(report["network_authorized"] or report["written"])
+        for item in report["plans"]:
+            self.assertEqual((item["status"],item["event_ids"],item["gaps"]),("open",[],[[1,20]]))
+
     def test_old_complete_blocker_keeps_receipt_but_never_closes_a_page(self):
         from contextlib import closing
         import csv

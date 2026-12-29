@@ -207,6 +207,31 @@ class ScanReview(unittest.TestCase):
         self.copy(False)
         self.assertEqual(self.queue()[0]["status"],"stale")
 
+    def test_mcp_continuation_rechecks_excluded_scan_without_revision_change(self):
+        from test_local_mcp import mcp_client
+        self.resolve(self.flag())
+        self.write(self.card)
+        with mcp_client(self,self.profile) as ask:
+            def person(**kw):
+                return ask("tools/call",dict(name="person",arguments=dict(id="P1",budget=320,**kw)))
+            def page(reply):
+                return json.loads(reply["result"]["content"][0]["text"])
+            start=page(person())
+            self.assertTrue(start["next_cursor"])
+            (self.work/self.image).write_bytes(self.raw+b"replacement")
+            self.assertIn("error",person(cursor=start["next_cursor"]))
+            current=page(person())
+            self.assertEqual(start["revision"],current["revision"])
+            text=current["content"]
+            while current["next_cursor"]:
+                current=page(person(cursor=current["next_cursor"]))
+                text+=current["content"]
+            row=json.loads(text)["searches"][0]
+            self.assertEqual((row["coverage"],row["scan_reviews"][0]["status"]),("unknown","stale"))
+            start=page(person())
+            (self.work/self.image).write_bytes(self.raw)
+            self.assertIn("error",person(cursor=start["next_cursor"]))
+
     def test_legacy_prefix(self):
         import runpy
         from pathlib import Path
