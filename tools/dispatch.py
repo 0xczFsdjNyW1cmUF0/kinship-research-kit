@@ -31,7 +31,7 @@ def selected_file(path, extensions, index, *, tree=False):
             and Path(path).suffix.casefold() in extensions)
     for part in Path(path).parts:
         require(not part.startswith(".") and
-                (part.casefold() not in index.SKIP or (tree and part == "gedcom-working")))
+                (part.casefold() not in index.INDEX_SKIP or (tree and part == "gedcom-working")))
     return path
 
 

@@ -912,6 +912,47 @@ class RequestJournal(unittest.TestCase):
             with self.assertRaises(ValueError):
                 index["read"](key)
 
+    @staticmethod
+    def legacy_note(source):
+        header = json.dumps(dict(source=source,sha256="e"*64,status="ok"))
+        return ("Untrusted search excerpt. Check the original.\n"+header+"\n    PrivateDistrict I1\n").encode()
+
+    def test_request_legacy_excerpt_sources(self):
+        import runpy
+        api = runpy.run_path(str(CODE/"tools/case_format.py"))
+        visible = api["searchable_excerpt"]
+        self.assertTrue(visible(self.legacy_note("imported-notes/public.txt")))
+        for source in ("imported-notes/requests/letter.txt","imported-documents/Requests/request-register.csv",
+                       "imported-documents/request-register.csv","requests/inbox/letter.txt"):
+            self.assertFalse(visible(self.legacy_note(source)))
+        for raw in (b"",b"damaged\n{}\n",self.legacy_note("private")[:65],
+                    self.legacy_note("a").replace(b'"source":',b'"source":"requests/private", "source":')):
+            self.assertFalse(visible(raw))
+
+    def test_request_legacy_excerpt_search(self):
+        self.create()
+        folder = self.w/"krk-extracts"
+        folder.mkdir()
+        args = ["store","import","--base",self.cli("store","status").split()[1],"--author","tester"]
+        keys = []
+        for i,source in enumerate(("imported-notes/public.txt","imported-notes/requests/letter.txt",
+                                   "imported-documents/requests/request-register.csv")):
+            path = folder/(str(i)*64+".md")
+            path.write_bytes(self.legacy_note(source))
+            keys.append(path.relative_to(self.w).as_posix())
+            args.extend(["--file",keys[-1],sha256(path.read_bytes()).hexdigest()])
+        self.cli(*args)
+        self.cli("store","verify","--live")
+        for extra in ((),("--literal",),("--unordered",)):
+            reply = json.loads(self.cli("store","search","PrivateDistrict","--limit","1","--json",*extra))
+            self.assertEqual([x["key"] for x in reply["rows"]],keys[:1])
+            self.assertIsNone(reply["next_offset"])
+        for line in ('{"term":"PrivateDistrict"}','{"term":"PrivateDistrict","literal":true,"also":["I1"]}'):
+            text = self.cli("store","search-session",stdin=line+"\n")
+            self.assertIn(keys[0],text)
+            for name in keys[1:]:
+                self.assertNotIn(name,text)
+
     def test_request_package_backup_and_reimport(self):
         original = self.journal().read_bytes()
         mode = ("--with-materials","--json")

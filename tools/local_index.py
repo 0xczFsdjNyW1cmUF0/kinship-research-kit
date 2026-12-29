@@ -32,7 +32,13 @@ EXT = set(".md .txt .tsv .csv .jsonl .json .xml .docx .doc .xlsx .xls .html .htm
 SKIP = {"originals","work-tmp","venv","node_modules","__pycache__","skills","conversation","gedcom-working","before","discard"}
 # The exchange layer handles the optional register separately. Do not make
 # correspondence a general catalog, OCR, or file comparison input.
-INDEX_SKIP = SKIP | {"requests","request-register.csv"}
+CORRESPONDENCE = {"requests","request-register.csv"}
+INDEX_SKIP = SKIP | CORRESPONDENCE
+
+def visible_history(path):
+    # Older, still sealed revisions may name letters removed from inventory.
+    return not any(part.casefold() in CORRESPONDENCE for part in path.split("/"))
+
 def sha(b):
     return hashlib.sha256(b).hexdigest()
 
@@ -329,9 +335,11 @@ def display(db,a):
     if a.cmd=="delta":
         if not floor<=a.since<=rev:
             raise ValueError(f"unknown revision, recheck full scope from revision {floor}")
-        hits=[f"{v} {op} {p}" for v,op,p in db.execute("select * from changes where rev>? order by rev,path",(a.since,)) if fold(a.query) in fold(p)]
+        hits=[f"{v} {op} {p}" for v,op,p in db.execute("select * from changes where rev>? order by rev,path",(a.since,))
+              if fold(a.query) in fold(p) and visible_history(p)]
     elif a.cmd=="find":
-        hits=[p for p, in db.execute("select path from files order by path") if fold(a.query) in fold(p)]
+        hits=[p for p, in db.execute("select path from files order by path")
+              if fold(a.query) in fold(p) and visible_history(p)]
     else:
         q=fold(a.query)
         hits=[]

@@ -151,6 +151,33 @@ class RenamedArtifacts(unittest.TestCase):
         if not rc:
             return json.loads(raw)
 
+    def test_request_catalog_upgrade(self):
+        from test_case import RequestJournal
+        paths = ["krk-extracts/"+str(i)*64+".md" for i in range(2)]
+        for key,source in zip(paths,("imported-notes/note.txt","imported-notes/requests/letter.txt")):
+            path = self.work/key
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(RequestJournal.legacy_note(source))
+        letter = "requests/PrivateDistrict.txt"
+        (self.work/"requests").mkdir()
+        (self.work/letter).write_bytes(b"PrivateDistrict I1")
+        self.cli(*test_drift.Drift.manifest(self,test_drift.Drift.report(self)))
+        self.build()
+        snapshot = json.loads(self.catalog.read_bytes())
+        self.assertIn(paths[0],snapshot["documents"])
+        self.assertIn(paths[0],str(self.find()))
+        for key in (letter,paths[1]):
+            self.assertNotIn(key,str(snapshot))
+            old = json.loads(self.catalog.read_bytes())
+            old["documents"][key] = hashlib.sha256((self.work/key).read_bytes()).hexdigest()
+            old["mentions"]["I1"].append([key,1])
+            previous = self.home/"prior.json"
+            previous.write_text(json.dumps(old))
+            self.cli("catalog","find",previous,hashlib.sha256(previous.read_bytes()).hexdigest(),
+                     "I1","BIRT","--json",rc=1)
+            self.assertIn("refresh catalog",self.stderr)
+            self.assertNotIn("PrivateDistrict",self.stderr)
+
     def test_hash_recovery(self):
         self.prepare(source="https://invalid.example/path.png")
         result = self.find("--brief",profile=True)

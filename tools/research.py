@@ -42,9 +42,16 @@ REGISTERS = {"registers/"+name: kind for name, kind in case_format["TABLES"].ite
 REGISTERS["registers/search-register.csv"] = "search"
 # Keep correspondence out of skill SQL projections, evidence and search coverage.
 TRACKED_REGISTERS = {**REGISTERS, case_format["REQUESTS"]:"requests"}
-# Keep every line in integrity checks and explicit reads, including archived
-# correspondence. General search must exclude it before LIMIT and OFFSET.
-SEARCHABLE = "instr('/'||lower(v.path),'/requests/')=0"
+
+
+def search_scope(db):
+    # Keep every line in integrity checks and explicit reads. Filter before
+    # LIMIT, guarding generated notes by their original source, not their hash name.
+    db.create_function("krk_excerpt",1,case_format["searchable_excerpt"])
+    size = case_format["EXCERPT_PREFIX"]
+    return ("instr('/'||lower(v.path),'/requests/')=0 and "
+            "case when v.path glob 'krk-extracts/*' then "
+            f"krk_excerpt(substr(v.body,1,{size})) else 1 end")
 
 
 def check_journal_scope(scan=None):
@@ -1215,7 +1222,7 @@ def structured_search(db,a,rev,retired,*,batch=False,checked=None):
     else:
         condition = "lines match ?"
         params.append('"'+a.term.replace('"','""')+'"')
-    condition += " and "+SEARCHABLE
+    condition += " and "+search_scope(db)
     if a.path:
         condition += " and v.path=?"
         params.append(a.path)
@@ -1432,7 +1439,7 @@ def literal_pages(db,args,retired):
     pages = [dict(rows=[],offset=args.offset,limit=args.limit,next_offset=None) for _ in terms]
     remaining = [args.offset]*len(terms)
     active = set(range(len(terms)))
-    sql = "select v.path,v.id,v.body,v.digest from versions v join current c on c.id=v.id where "+SEARCHABLE
+    sql = "select v.path,v.id,v.body,v.digest from versions v join current c on c.id=v.id where "+search_scope(db)
     params = ()
     if args.path:
         sql += " and v.path=?"
@@ -1826,7 +1833,7 @@ def _page(db,a,rev,stream,retired):
             cond='lines match ?'
             params.append('"'+a.term.replace('"','""')+'"')
         sql="""select v.path,v.id,lines.num,lines.body from lines
-               join current c on c.id=lines.vid join versions v on v.id=c.id where """+cond+" and "+SEARCHABLE
+               join current c on c.id=lines.vid join versions v on v.id=c.id where """+cond+" and "+search_scope(db)
         if a.path:
             sql+=' and v.path=?'
             params.append(a.path)

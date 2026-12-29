@@ -376,6 +376,28 @@ def private_request(key):
                             any(part.casefold()=="requests" for part in parts[:-1]))
 
 
+EXCERPT_PREFIX = 65536
+
+
+def searchable_excerpt(raw):
+    """Earlier migrations could make a search note from a letter. Never open its locator."""
+    header = raw[:EXCERPT_PREFIX].split(b"\n",2)
+    if len(header)!=3 or header[0]!=b"Untrusted search excerpt. Check the original.":
+        return False
+    try:
+        meta = json.loads(header[1].decode("utf-8"))
+        # The generator emits exactly these fields and canonical JSON. A
+        # truncated or ambiguous header cannot authorize a general excerpt.
+        return (isinstance(meta,dict) and set(meta)=={"source","sha256","status"}
+                and isinstance(meta["source"],str) and bool(meta["source"])
+                and isinstance(meta["status"],str) and isinstance(meta["sha256"],str)
+                and bool(re.fullmatch("[0-9a-f]{64}",meta["sha256"]))
+                and json.dumps(meta,ensure_ascii=False).encode()==header[1]
+                and not private_request(meta["source"]))
+    except (ValueError,RecursionError):
+        return False
+
+
 def request_path(names,directory):
     """Resolve the one journal belonging to a flat or nested register group."""
     root = group_root(directory)

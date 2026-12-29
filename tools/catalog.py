@@ -66,14 +66,32 @@ def foreign_roots(keys,r):
     return roots
 
 
+def private_notes(r,names,expected=None):
+    """Only inspect generated notes present in the reviewed local inventory."""
+    excluded = set()
+    def check(key,raw,digest):
+        if expected is not None:
+            require(expected[key]==digest,"changed document, rebuild catalog")
+        if not r.case_format["searchable_excerpt"](raw):
+            excluded.add(key)
+    if names:
+        r.verified_digests(names,consume=check)
+    return excluded
+
+
 def check_scope(cat,r,index):
+    require(not any(r.case_format["private_request"](key) for key in cat["documents"]),
+            "private correspondence, refresh catalog")
     markers = set()
-    for _ in index.inventory(markers=(set(r.case_format["TABLES"]),markers)):
-        pass
+    extracts = {key for key in cat["documents"] if key.startswith("krk-extracts/")}
+    current = {key for key,_ in index.inventory(markers=(set(r.case_format["TABLES"]),markers))
+               if key in extracts}
     roots = foreign_roots(markers,r)
     if roots:
         require(not any(roots.intersection(Path(key).parents) for key in cat["documents"]),
                 "foreign case documents, refresh catalog")
+    require(current==extracts and not private_notes(r,current,cat["documents"]),
+            "private correspondence, refresh catalog")
 
 
 def inventory(index,gate,r,tables=False,*,excluded_roots=None):
@@ -161,6 +179,7 @@ def build(a,r,index,gate,validate,*,checks=None):
                         break
         except ValueError:
             excluded.add(key)
+    excluded.update(private_notes(r,{key for key in files.keys()-excluded if key.startswith("krk-extracts/")}))
     controls = {key for key in files if Path(key).name.casefold() in r.boundary["POLICY_NAMES"]}
     by_name = defaultdict(list)
     for key in files.keys()-excluded-controls:
@@ -175,6 +194,8 @@ def build(a,r,index,gate,validate,*,checks=None):
     skipped = 0
     for key in sorted(files.keys()-excluded):
         data = r.read(key)
+        if key.startswith("krk-extracts/"):
+            require(r.case_format["searchable_excerpt"](data),"changed inputs")
         hashes[key] = r.sha(data)
         if key in controls:
             continue
@@ -489,6 +510,7 @@ def main(args,r,app):
             return 1
         if type(exc) is ValueError and str(exc) in {"changed tree","changed GEDCOM","unknown XREF",
                 "wrong workspace","changed document, rebuild catalog","changed inputs","instruction references, refresh catalog",
-                "foreign case documents, refresh catalog","ambiguous register layout"}:
+                "foreign case documents, refresh catalog","private correspondence, refresh catalog",
+                "ambiguous register layout"}:
             raise
         raise ValueError("invalid or inaccessible private catalog input") from None

@@ -29,6 +29,23 @@ class Local(unittest.TestCase):
             m.display(self.db,SimpleNamespace(cmd=cmd,query=query,full=True,limit=10,offset=0,**kw))
         self.db.rollback()
         return out.getvalue()
+    def test_legacy_request_names_remain_sealed_but_private(self):
+        from unittest.mock import patch
+        before = m.revision(self.db)
+        path = m.ROOT/"requests"/"PrivateDistrict.txt"
+        path.parent.mkdir()
+        path.write_text("test")
+        with patch.object(m,"INDEX_SKIP",m.SKIP):
+            self.refresh()
+        prior = m.revision(self.db)
+        self.refresh()
+        self.assertTrue(m.sealed(self.db))
+        self.assertEqual(self.db.execute("select count(*) from changes where path=?",
+                                        ("requests/PrivateDistrict.txt",)).fetchone()[0],2)
+        for rev in (before,prior):
+            self.assertIn("matches 0",self.show("delta","PrivateDistrict",since=rev))
+        self.assertIn("matches 0",self.show("find","PrivateDistrict"))
+
     def test_parent_replaced_at_open(self):
         import os
         from unittest.mock import patch
