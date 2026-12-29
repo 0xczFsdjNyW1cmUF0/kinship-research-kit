@@ -37,7 +37,8 @@ def select_contract(known, version):
     for key in alternate["absent"]:
         del files[key]
     files.update(alternate["overrides"])
-    return dict(known,version=version,revision=alternate["revision"],files=files)
+    columns = {key:fields for key,fields in known["columns"].items() if key in files}
+    return dict(known,version=version,revision=alternate["revision"],files=files,columns=columns)
 
 
 def allows_local(report):
@@ -61,6 +62,17 @@ def version_only(raw, declared, known):
     replacement = b'  version: "'+known["version"].encode()+b'"'
     normalized,count = re.subn(pattern,replacement,raw,count=1)
     return count==1 and hashlib.sha256(normalized).hexdigest()==known["files"]["SKILL.md"]
+
+
+def reference(known, raw, declared):
+    """Keep earlier patch lines usable only against their own reviewed descriptor."""
+    if declared and declared!=known["version"] and declared not in known["alternatives"]:
+        base = declared.rsplit(".",1)[0]+".0"
+        if base in known["alternatives"]:
+            previous = select_contract(known,base)
+            if version_only(raw,declared,previous):
+                return previous
+    return select_contract(known,declared)
 
 
 def read(path):
@@ -95,15 +107,21 @@ def read_optional(path):
 
 
 def area(name):
+    if name in ("assets/request-register.csv","references/correspondence.md"):
+        return "correspondence"
+    if name in ("assets/report.template.html","references/reporting.md",
+                "scripts/build_pdf.py","scripts/report_maps.py"):
+        return "reporting"
     if name.startswith("assets/") and name.endswith(".csv"):
         return "registers"
     if name.endswith(("build_register_db.py","register-sqlite.md")):
         return "sqlite"
-    if name.endswith(("coverage_view.py","coverage_checklist.py")):
+    if name.endswith(("coverage_view.py","coverage_checklist.py","coverage_checkpoint.py",
+                      "coverage-checkpoint.md")):
         return "coverage"
     if "gedcom" in name:
         return "tree"
-    if name.endswith("audit_evidence.py"):
+    if name.endswith(("audit_evidence.py","chronology.py")):
         return "audit"
     if name.endswith(("browser-and-captcha.md","privacy-and-safety.md","research-coordination.md")):
         return "policy"
@@ -143,7 +161,7 @@ def inspect(root,r,app):
             descriptor = read_optional(root/"SKILL.md")
             if descriptor is not None:
                 declared = app.load("preflight",r.ROOT).declared_version(descriptor)
-                known = select_contract(known,declared)
+                known = reference(known,descriptor,declared)
             compatible_data = version_only(descriptor,declared,known)
             observed = {}
             for name,expected in known["files"].items():
@@ -151,7 +169,7 @@ def inspect(root,r,app):
                 if raw is None:
                     missing.append(name)
                     affected.add(area(name))
-                    if name in known["columns"] or name=="SKILL.md":
+                    if name=="SKILL.md" or (name in known["columns"] and name!="assets/request-register.csv"):
                         mode = "disabled"
                     continue
                 observed[name] = hashlib.sha256(raw).hexdigest()
@@ -164,7 +182,8 @@ def inspect(root,r,app):
                                        and bool(raw.decode("utf-8-sig").strip()))
                 if name in known["columns"]:
                     header = next(csv.reader(io.StringIO(raw.decode("utf-8-sig")),strict=True),[])
-                    kind = r.case_format["TABLES"][Path(name).name]
+                    kind = ("requests" if name=="assets/request-register.csv"
+                            else r.case_format["TABLES"][Path(name).name])
                     required = set(r.boundary["FIELDS"][kind].split())
                     previous = set(known["columns"][name])
                     current = set(header)

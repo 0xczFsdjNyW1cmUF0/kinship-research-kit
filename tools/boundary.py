@@ -25,6 +25,7 @@ POLICY_NAMES = frozenset(key.rsplit("/",1)[-1].casefold() for key in POLICIES) |
 FIELDS = {"people":"person_id preferred_label",
           "relations":"relationship_id person_a_id person_b_id relationship_type",
           "history":"claim_id seq text",
+          "requests":"event_id request_id institution question event_type status",
           "log":"search_id timestamp target_person_ids research_goal result_status artifact_ids",
           "search":"search_id performed_at topic relevant_ids result_summary",
           "claims":"claim_id subject_person_ids claim_text status confidence artifact_ids contradicting_artifact_ids",

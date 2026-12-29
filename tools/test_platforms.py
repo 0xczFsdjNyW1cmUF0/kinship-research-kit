@@ -327,7 +327,7 @@ class Versions(unittest.TestCase):
 
     def test_kit_only(self):
         info = self.versions()
-        self.assertEqual(info["kit_version"],"0.1.0-rc.4")
+        self.assertEqual(info["kit_version"],"0.1.0-rc.5")
         self.assertEqual(info["remote_freshness"],"unknown")
         self.assertEqual(info["trust"],"unchecked")
         self.assertEqual(info["skills"],{})
@@ -335,6 +335,7 @@ class Versions(unittest.TestCase):
         self.assertRegex(info["payload_sha256"],"^[a-f0-9]{64}$")
         self.assertIn("1.80.0",info["tested_case_formats"])
         self.assertIn("1.84.0",info["tested_case_formats"])
+        self.assertEqual(info["tested_case_formats"],[f"1.{n}.0" for n in range(79,92)])
         isolated = subprocess.run([sys.executable,"-IBS","-X","utf8",CODE/"toolkit.py",
                                    "versions","--offline"],capture_output=True,check=True)
         self.assertEqual(json.loads(isolated.stdout),info)
@@ -361,9 +362,10 @@ class Versions(unittest.TestCase):
                 text = original.replace('version: "1.80.0"',f'version: "{version}"')
                 self.assertNotEqual(text,original)
                 doc.write_text(text)
-            declare("1.84.0")
-            self.assertEqual(self.versions(root)["case_compatibility"]["status"],"tested")
-            declare("1.85.0")
+            for version in ("1.84.0","1.85.0","1.91.0"):
+                declare(version)
+                self.assertEqual(self.versions(root)["case_compatibility"]["status"],"tested")
+            declare("1.92.0")
             untested = self.versions(root)["case_compatibility"]
             self.assertEqual(untested["status"],"unverified")
             self.assertTrue(untested["inspect_required"])

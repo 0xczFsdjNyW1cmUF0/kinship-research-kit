@@ -71,8 +71,11 @@ class Changes(unittest.TestCase):
 
     def test_release_file_sets(self):
         manifest = skill_changes.contract()
-        self.assertEqual(manifest["version"],"1.84.0")
-        versions = {"1.80.0":74,"1.81.0":74,"1.82.0":74,"1.83.0":80,"1.84.0":85}
+        self.assertEqual(manifest["version"],"1.91.0")
+        self.assertEqual(manifest["revision"],"f146bc76363cf47bcfc1661cddf82090864eb250")
+        versions = {"1.80.0":74,"1.81.0":74,"1.82.0":74,"1.83.0":80,"1.84.0":85,
+                    "1.85.0":85,"1.86.0":85,"1.87.0":85,"1.88.0":93,"1.89.0":97,
+                    "1.90.0":98,"1.91.0":98}
         self.assertEqual(set(manifest["alternatives"])|{manifest["version"]},set(versions))
         for version,count in versions.items():
             with self.subTest(version=version):
@@ -81,12 +84,36 @@ class Changes(unittest.TestCase):
                 self.assertRegex(selected["revision"],r"^[a-f0-9]{40}$")
                 self.assertEqual(len(selected["files"]),count)
                 self.assertEqual("scripts/source_followups.py" in selected["files"],count>=80)
-                self.assertEqual("references/vgd-places.tsv" in selected["files"],count==85)
+                self.assertEqual("references/vgd-places.tsv" in selected["files"],count>=85)
+                self.assertEqual("assets/request-register.csv" in selected["columns"],count>=97)
+                self.assertEqual("scripts/coverage_checkpoint.py" in selected["files"],count>=93)
+                self.assertEqual("scripts/report_maps.py" in selected["files"],count>=98)
+                self.assertTrue(selected["columns"].keys()<=selected["files"].keys())
+                self.assertEqual(len(selected["columns"]),5+(count>=97))
                 for name,digest in selected["files"].items():
                     self.assertRegex(digest,r"^[a-f0-9]{64}$")
                     if name in manifest["columns"] or name=="scripts/build_register_db.py":
                         self.assertEqual(digest,manifest["files"][name])
         self.assertEqual(manifest,skill_changes.contract())
+
+    def test_components_and_correspondence_schema(self):
+        for name,scope in (("assets/request-register.csv","correspondence"),
+                           ("references/correspondence.md","correspondence"),
+                           ("assets/report.template.html","reporting"),
+                           ("scripts/report_maps.py","reporting"),
+                           ("scripts/coverage_checkpoint.py","coverage"),
+                           ("scripts/chronology.py","audit"),
+                           ("references/browser-and-captcha.md","policy"),
+                           ("scripts/build_register_db.py","sqlite")):
+            self.assertEqual(skill_changes.area(name),scope)
+        root = self.fake()
+        table = "assets/request-register.csv"
+        (root/table).write_bytes(b"request_id,event_id,question,institution,event_type,private_field\n")
+        report = json.loads(self.cli("project","compat","--skill-root",root,"--json",root=self.src,ok=False))
+        self.assertEqual(report["mode"],"disabled")
+        self.assertEqual(report["columns"][table]["missing_required"],["status"])
+        self.assertIn("correspondence",report["affected"])
+        self.assertNotIn("private_field",str(report))
 
     def test_future_reference_updates_only(self):
         root = self.home/"example"
@@ -148,6 +175,37 @@ class Changes(unittest.TestCase):
             self.assertFalse(skill_changes.allows_local(inspect()))
         descriptor_file.write_bytes(descriptor("1.85.0").replace(b"metadata:",b"metadata: {}"))
         self.assertEqual(inspect()["mode"],"disabled")
+
+    def test_preserve_earlier_patch_compatibility_without_mixing_releases(self):
+        import hashlib
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import preflight
+        def descriptor(version):
+            return f'---\nmetadata:\n  version: "{version}"\n---\n'.encode()
+        def sha(data):
+            return hashlib.sha256(data).hexdigest()
+        root = self.home/"prior"
+        (root/"scripts").mkdir(parents=True)
+        code = root/"scripts/build_register_db.py"
+        code.write_bytes(b"old")
+        (root/"SKILL.md").write_bytes(descriptor("1.84.1"))
+        manifest = dict(version="1.91.0",revision="a"*40,columns={},
+            files={"SKILL.md":sha(descriptor("1.91.0")),"scripts/build_register_db.py":sha(b"new")},
+            alternatives={"1.84.0":dict(revision="b"*40,absent=[],overrides={
+                "SKILL.md":sha(descriptor("1.84.0")),"scripts/build_register_db.py":sha(b"old")})})
+        def inspect():
+            return skill_changes.inspect(root,SimpleNamespace(ROOT=self.src),
+                SimpleNamespace(load=lambda *args:preflight,KIT_VERSION="test"))
+        with patch.object(skill_changes,"contract",return_value=manifest):
+            report = inspect()
+            self.assertEqual((report["mode"],report["baseline"]),("data_compatible","1.84.0"))
+            self.assertFalse(report["full_integration"])
+            code.write_bytes(b"new")
+            self.assertEqual(inspect()["mode"],"review")
+            code.write_bytes(b"old")
+            (root/"SKILL.md").write_bytes(descriptor("1.84.1")+b"new instruction")
+            self.assertFalse(skill_changes.allows_local(inspect()))
 
     def test_changed(self):
         root = self.fake()
