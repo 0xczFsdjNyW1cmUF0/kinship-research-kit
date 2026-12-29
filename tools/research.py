@@ -40,10 +40,12 @@ def private(p):
 case_format = runpy.run_path(str(Path(__file__).with_name("case_format.py")))
 REGISTERS = {"registers/"+name: kind for name, kind in case_format["TABLES"].items()}
 REGISTERS["registers/search-register.csv"] = "search"
+# Keep correspondence out of skill SQL projections, evidence and search coverage.
+TRACKED_REGISTERS = {**REGISTERS, case_format["REQUESTS"]:"requests"}
 
 
 def validate_register(key, data, prior=None):
-    kind = REGISTERS[key]
+    kind = TRACKED_REGISTERS[key]
     rows = boundary["register_rows"]
     count = sum(1 for _ in rows(kind, data))
     if not count and prior is not None and any(rows(kind, prior)):
@@ -53,15 +55,15 @@ def validate_register(key, data, prior=None):
 def validate_case(db, proposed=None):
     files = {path.removeprefix("registers/"): body for path,body in db.execute(
         "select v.path,v.body from current c join versions v using(id) "
-        "where v.path glob 'registers/*.csv'")}
+        "where v.path glob 'registers/*.csv' or v.path=?",(case_format["REQUESTS"],))}
     files.update(proposed or {})
     case_present = bool(files.keys() & {"person-register.csv", "relationship-register.csv", "claims-history.csv"})
     if case_present:
         case_format["audit"](files, boundary)
-        files = {k:v for k,v in files.items() if k not in case_format["TABLES"]}
+        files = {k:v for k,v in files.items() if k not in case_format["EXCHANGE"]}
     for name, data in files.items():
-        key = "registers/" + name
-        if key in REGISTERS:
+        key = name if name==case_format["REQUESTS"] else "registers/" + name
+        if key in TRACKED_REGISTERS:
             validate_register(key, data)
     return case_present
 
@@ -659,7 +661,7 @@ def ingest(db, author, expected, approved=None, *, preview=False, confirm_loss=N
         for key, checksum in approved:
             if not eligible(key) or key in retired:
                 raise ValueError('ineligible or archived path '+key)
-            if key not in REGISTERS:
+            if key not in TRACKED_REGISTERS:
                 continue
             data = read(key, exact=True)
             if sha(data) != checksum:
@@ -668,7 +670,7 @@ def ingest(db, author, expected, approved=None, *, preview=False, confirm_loss=N
             prior = db.execute('select body from versions where id=?',(h[0],)).fetchone()[0] if h else None
             validate_register(key, data, prior)
             proposed[key.removeprefix("registers/")] = data
-            registers[key] = case_format["register_delta"](REGISTERS[key], prior, data, boundary)
+            registers[key] = case_format["register_delta"](TRACKED_REGISTERS[key], prior, data, boundary)
         if (proposed and extended_format(db) and
                 db.execute("select 1 from current where path glob '@krk-search-receipt-*' limit 1").fetchone()):
             from types import SimpleNamespace
@@ -677,13 +679,15 @@ def ingest(db, author, expected, approved=None, *, preview=False, confirm_loss=N
             projection(db,SimpleNamespace(**globals()),dict(files,**proposed),
                        prior=files["search-log.csv"])
         loss = None
-        if any(item["removed_ids"] or item["removed_columns"] for item in registers.values()):
+        if any(item["removed_ids"] or item["removed_columns"] or
+               (key==case_format["REQUESTS"] and item["changed_rows"])
+               for key,item in registers.items()):
             payload = [workspace_id(), expected, approved, registers]
             loss = sha(json.dumps(payload, sort_keys=True).encode())
         if not preview and loss != confirm_loss:
             raise ValueError("register loss decision mismatch; review store import --preview")
         for key, checksum in approved:
-            data = proposed[key.removeprefix("registers/")] if key in REGISTERS else read(key,exact=True)
+            data = proposed[key.removeprefix("registers/")] if key in TRACKED_REGISTERS else read(key,exact=True)
             if sha(data) != checksum:
                 raise ValueError('unreviewed content '+key)
             h = head(db, key)
@@ -862,7 +866,7 @@ def backup(db):
             db.backup(copy)
             verify(copy,live=True)
             included = {k for k, in copy.execute("select path from current")}
-            print("Snapshot registers:", ", ".join(sorted(included.intersection(REGISTERS))))
+            print("Snapshot registers:", ", ".join(sorted(included.intersection(TRACKED_REGISTERS))))
             missing = sorted(name for name in case_format["REQUIRED"] if "registers/"+name not in included)
             if missing:
                 print("Incomplete upstream case. Missing:", ", ".join(missing))

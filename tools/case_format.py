@@ -21,7 +21,13 @@ TABLES = {
     "claims-history.csv": "history",
 }
 REQUIRED = set(TABLES) - {"claims-history.csv"}
-EXTRA = {"case-intake.yaml", "sources/index.csv"}
+REQUESTS = "requests/request-register.csv"
+# A separate optional journal. It does not belong in registers/ or the skill's SQLite schema.
+EXCHANGE = {**TABLES, REQUESTS:"requests"}
+EXTRA = {"case-intake.yaml", "sources/index.csv", REQUESTS}
+REQUEST_STATUSES = frozenset(("planned drafted awaiting_approval sending_unconfirmed sent "
+    "delivery_failed registered awaiting_reply review_pending clarification_needed documents_needed "
+    "awaiting_cost_approval partial_reply full_reply not_found refused referred paused closed").split())
 LINKS = {
     "people": {"source_artifact_ids": "artifacts"},
     "artifacts": {"person_ids": "people", "related_claim_ids": "claims"},
@@ -32,6 +38,7 @@ LINKS = {
                   "contradicting_artifact_ids": "artifacts"},
     "log": {"target_person_ids": "people", "artifact_ids": "artifacts"},
     "history": {"claim_id": "claims"},
+    "requests": {"person_ids":"people", "artifact_ids":"artifacts", "related_request_id":"questions"},
 }
 
 
@@ -98,7 +105,7 @@ def headers(data):
 
 def column_report(files, boundary):
     result = {}
-    for name, kind in TABLES.items():
+    for name, kind in EXCHANGE.items():
         required = set(boundary["FIELDS"][kind].split())
         if name in files or name in REQUIRED:
             found = set(headers(files[name])) if name in files else set()
@@ -234,9 +241,10 @@ def audit(files, boundary):
     missing = REQUIRED.difference(files)
     if missing:
         raise ValueError("missing case registers: " + ", ".join(sorted(missing)))
-    ids = {kind: set() for kind in TABLES.values()}
+    ids = {kind: set() for kind in EXCHANGE.values()}
+    ids["questions"] = set()
     refs = []
-    for name, kind in TABLES.items():
+    for name, kind in EXCHANGE.items():
         if name not in files:
             continue
         data = files[name]
@@ -248,6 +256,12 @@ def audit(files, boundary):
                 raise ValueError(f"{loc} invalid {primary}")
             if kind == "history":
                 key = history_key(key, row)
+            if kind == "requests":
+                question = row["request_id"].strip()
+                if (any(not row[f].strip() for f in boundary["FIELDS"][kind].split())
+                        or re.search(r"[;,\x00-\x1f]",question)):
+                    raise ValueError(f"{loc} invalid request event")
+                ids["questions"].add(question)
             if key in ids[kind]:
                 raise ValueError(f"{loc} duplicate identifier")
             ids[kind].add(key)
@@ -259,7 +273,37 @@ def audit(files, boundary):
     for loc, column, target, value in refs:
         if value not in ids[target]:
             raise ValueError(f"{loc} unknown reference in {column}")
-    return {name: len(ids[kind]) for name, kind in TABLES.items() if name in files}
+    return {name: len(ids[kind]) for name, kind in EXCHANGE.items() if name in files}
+
+
+def request_summary(files,boundary):
+    """Count current questions, never correspondence, costs, or implied search coverage."""
+    if REQUESTS not in files:
+        return {}
+    from collections import Counter
+    latest,unclear = {},set()
+    events = 0
+    for _,row in boundary["register_records"]("requests",files[REQUESTS]):
+        events += 1
+        key = row["request_id"].strip()
+        suffix = re.search(r"[0-9]+$",row["event_id"].strip())
+        if not suffix:
+            unclear.add(key)
+            continue
+        # Numeric order without converting arbitrarily large user values to int.
+        digits = suffix[0].lstrip("0") or "0"
+        rank = len(digits),digits
+        previous = latest.get(key)
+        if previous is None or rank>previous[0]:
+            status = row["status"].strip()
+            latest[key] = rank,status if status in REQUEST_STATUSES else "other"
+        elif rank==previous[0]:
+            latest[key] = rank,"ambiguous"
+    counts = Counter(status for key,(_,status) in latest.items() if key not in unclear)
+    if unclear:
+        counts["ambiguous"] += len(unclear)
+    return dict(requests=dict(events=events,questions=sum(counts.values()),current_statuses=dict(counts),
+                              network_authorized=False,payment_authorized=False))
 
 
 def claim_status(files,boundary):
@@ -323,6 +367,17 @@ def other_roots(names, selected="registers", *, trees=True):
             if folder!=own:
                 roots.add(folder)
     return roots
+
+
+def request_path(names,directory):
+    """Resolve the one journal belonging to a flat or nested register group."""
+    root = group_root(directory)
+    key = root/REQUESTS
+    if key.as_posix() not in names:
+        return None
+    if {root,key.parent} & other_roots(names,directory):
+        raise ValueError("ambiguous request journal, separate the case folders")
+    return key.as_posix()
 
 
 def inventory(source, *, package=False):
@@ -879,7 +934,7 @@ def run(args, r, app, *, cards_v2=True, recheck=None):
                 _,projection = relationships(files[RELATIONS],boundary)
                 projection.update(projected=projection["corrected"],corrected=0,live_csv_changed=False)
                 print(json.dumps(dict(schema=1, revision=r.revision(db), rows=counts,
-                                      relationships=projection,
+                                      relationships=projection, **request_summary(files,boundary),
                                       references_valid=True, kinship_verified=False)))
             elif not opt.json:
                 print("revision", r.revision(db), "references checked", counts)
@@ -906,6 +961,7 @@ def run(args, r, app, *, cards_v2=True, recheck=None):
         if opt.action == "inspect":
             if opt.json:
                 print(json.dumps(dict(schema=1, sha256=digest, rows=counts, excluded=excluded,
+                                      **request_summary(files,boundary),
                                       columns=column_report(files,boundary),importable=True,
                                       scope=plan["scope"] if opt.with_materials else "recognized_files_only",
                                       first_run_argv=(["case","import",str(other),digest,"--with-materials","--json",

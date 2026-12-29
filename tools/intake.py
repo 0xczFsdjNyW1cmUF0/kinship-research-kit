@@ -19,6 +19,7 @@ def document_filter(r,app,index,move):
     def allowed(key,tree=False,*,registered_tree=False):
         path = Path(key)
         if (key in r.REGISTERS or path.name.casefold() in r.case_format["TABLES"] or
+                "/".join(path.parts[-2:]).casefold()==r.case_format["REQUESTS"] or
                 path.stem.casefold() in controls or
                 path.name.casefold() in r.boundary["POLICY_NAMES"] or
                 any(p.startswith(".") or (p.casefold() in skip and not (registered_tree and tree and p=="originals")) for p in path.parts)):
@@ -241,12 +242,15 @@ def restrict(r,app,scan,group,existing,*,ranking=False,tree=None,registered_only
     validator = app.load("validate_gedcom",r.ROOT)
     reserved = (app.load("local_index",r.ROOT).SKIP-{"gedcom-working","originals"}
                 | app.load("onboard_move",r.ROOT).RESERVED)
+    journal = r.case_format["request_path"](scan["files"],group)
     def include(key):
         path = Path(key)
         ancestry = path.parts[:-1] if path.name==".krk-collection.json" else path.parts
         if any(part.startswith(".") or part.casefold() in reserved for part in ancestry):
             return False
         if path.parent.as_posix()==group and path.name in groups[group]:
+            return True
+        if key==journal:
             return True
         if key in additional:
             return True

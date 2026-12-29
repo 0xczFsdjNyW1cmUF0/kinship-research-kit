@@ -158,6 +158,17 @@ def checked_files(r, group):
     return files
 
 
+def read_journal(r,group):
+    journal = group.get("request_journal")
+    if journal is None:
+        return None
+    fmt = r.case_format
+    key = (fmt["group_root"](group["directory"])/fmt["REQUESTS"]).as_posix()
+    raw = r.read(key,exact=True,limit=journal["bytes"])
+    require(len(raw)==journal["bytes"] and r.sha(raw)==journal["sha256"])
+    return raw
+
+
 def historical_rows(r, files, group, baseline):
     previous = checked_files(r,baseline) if baseline else {}
     unique = {}
@@ -438,11 +449,17 @@ def inspect(r, app, target, recheck, include, recover_from=None, *, include_arch
     total = 0
     for ordinal, (directory, names) in enumerate(sorted(groups.items()), 1):
         files = read_group(r, directory, names)
+        key = fmt["request_path"](scan["files"],directory)
+        journal = None
+        if key:
+            data = r.read(key,exact=True,limit=MAX_GROUP-sum(map(len,files.values())))
+            files[fmt["REQUESTS"]] = data
+            journal = dict(sha256=r.sha(data),bytes=len(data))
         invalid, counts = [], {}
         for name,raw in files.items():
             total += len(raw)
             try:
-                counts[name] = sum(1 for _ in r.boundary["register_records"](fmt["TABLES"][name], raw))
+                counts[name] = sum(1 for _ in r.boundary["register_records"](fmt["EXCHANGE"][name], raw))
             except ValueError:
                 invalid.append(name)
         missing = sorted(fmt["REQUIRED"].difference(files))
@@ -457,13 +474,17 @@ def inspect(r, app, target, recheck, include, recover_from=None, *, include_arch
                 "invalid_references" if valid is False else "case" if any(counts.values()) else "template")
         current = existing and directory == "registers"
         if current:
-            require(files == {k:v for k,v in active.items() if k in fmt["TABLES"]},
+            require(files == {k:v for k,v in active.items() if k in fmt["EXCHANGE"]},
                     "active registers differ from the store")
+        # Keep the optional journal out of legacy search conversions and historical row matches.
+        files.pop(fmt["REQUESTS"],None)
         # No user-controlled output directory names. Even identical sets stay separate.
         folder = "group-%04d" % ordinal
         entries.append(dict(directory=directory, destination=folder, active=current, mode=mode,
                             missing=missing, invalid=invalid, rows=counts, references_valid=valid,
                             files={name:r.sha(raw) for name,raw in files.items()}))
+        if journal:
+            entries[-1]["request_journal"] = journal
         if valid:
             _,summary = fmt["relationships"](files[fmt["RELATIONS"]],r.boundary)
             if summary["corrected"] or summary["agent_tasks"]:
@@ -507,8 +528,12 @@ def write_groups(r, app, parent, plan):
     for group in plan["groups"]:
         folder = parent / group["destination"]
         files = checked_files(r,group)
-        require(shutil.disk_usage(parent).free >= RESERVE + sum(map(len, files.values())), "disk reserve")
+        journal = read_journal(r,group)
+        size = sum(map(len,files.values())) + len(journal or b"")
+        require(shutil.disk_usage(parent).free >= RESERVE + size, "disk reserve")
         if group["references_valid"]:
+            if journal is not None:
+                files[r.case_format["REQUESTS"]] = journal
             target = app.load("research", folder)
             with redirect_stdout(io.StringIO()):
                 app.initialize(target, files)
@@ -518,6 +543,8 @@ def write_groups(r, app, parent, plan):
             # Preserve every unknown value as inert data. No fabricated rows or status.
             folder.mkdir(mode=0o700)
             app.check_folder(folder)
+            if journal is not None:
+                app.write_new(folder/"request-register.csv.data",journal)
             for name, raw in files.items():
                 app.write_new(folder / (name + ".data"), raw)
             if group.get("derived"):
@@ -540,7 +567,12 @@ def identity(path):
 def workspace_seal(target, app, group):
     root = target.ROOT
     metadata = {app.MARK, "AGENTS.md", "WORKLOG.md", "CHECKPOINT-DETAILS.md", "RESEARCH-PLAN.md"}
-    require(set(os.listdir(root)) == metadata | {"registers", target.HOME.name, target.ARCH.name})
+    extra = set()
+    if "request_journal" in group:
+        extra.add("requests")
+        app.check_folder(root/"requests")
+        require(set(os.listdir(root/"requests"))=={"request-register.csv"})
+    require(set(os.listdir(root)) == metadata | extra | {"registers", target.HOME.name, target.ARCH.name})
     for folder in (root/"registers", target.HOME, target.ARCH):
         app.check_folder(folder)
     require(set(os.listdir(root/"registers")) == set(group["files"]) | {"search-register.csv"})
@@ -561,10 +593,15 @@ def workspace_seal(target, app, group):
         require(target.extended_format(db) and target.case_format["audit"](stored, target.boundary)==group["rows"])
         originals = dict(stored)
         fmt = target.case_format
+        if "request_journal" in group:
+            journal = originals.pop(fmt["REQUESTS"],None)
+            require(journal is not None and target.sha(journal)==group["request_journal"]["sha256"])
+            require(target.read(fmt["REQUESTS"],exact=True,limit=len(journal))==journal)
         name = fmt["RELATIONS"]
         originals[name] = fmt["original_relations"](db,stored[name],target.boundary)
         require({k:target.sha(v) for k,v in originals.items()} == group["files"])
-        require(all(target.read("registers/"+k, exact=True, limit=len(v))==v for k,v in stored.items()))
+        require(all(target.read("registers/"+k, exact=True, limit=len(v))==v
+                    for k,v in stored.items() if k in fmt["TABLES"]))
         revision = target.revision(db)
     return dict(revision=revision, markers=markers, database=identity(target.DB), archive=identity(target.ZIP))
 
@@ -597,6 +634,10 @@ def seal(r, app, parent, plan, *, published):
         else:
             derived = group.get("derived",{})
             names_in_group = {k+".data" for k in group["files"]} | {k.split("/")[0] for k in derived}
+            if "request_journal" in group:
+                names_in_group.add("request-register.csv.data")
+                require(r.sha(target.read("request-register.csv.data",exact=True,limit=MAX_GROUP))==
+                        group["request_journal"]["sha256"])
             require(set(os.listdir(folder))==names_in_group)
             if "converted" in names_in_group:
                 app.check_folder(folder/"converted")
@@ -664,7 +705,7 @@ def review_summary(r,plan,app=None):
         counts["direction_tasks"] += len(original)
         step = "check_relationship_sources" if tasks else None
         outcome = dict(group=group["destination"],mode=group["mode"],active=group["active"],
-                       files=len(group["files"]),records=sum(group["rows"].values()),
+                       files=len(group["files"])+int("request_journal" in group),records=sum(group["rows"].values()),
                        references_valid=group["references_valid"])
         ledger.append(outcome)
         if len(tasks)!=len(original):
@@ -758,7 +799,8 @@ def main(a, r, app, recheck):
     manual = sum(not x["references_valid"] for x in plan["groups"])
     report = dict(plan, plan_sha256=pin, review_groups=manual, ready=False, written=False,
                   registers_verified=False, next_action="review_group_boundaries_and_apply")
-    report["inventory"] = dict(groups=len(plan["groups"]),files=sum(len(g["files"]) for g in plan["groups"]),
+    report["inventory"] = dict(groups=len(plan["groups"]),
+                               files=sum(len(g["files"])+int("request_journal" in g) for g in plan["groups"]),
                                included_archives=len(plan["explicitly_included"]),excluded=plan["excluded_groups"])
     report["review"] = review_summary(r,plan,app)
     recovery = plan.get("historical_recovery")

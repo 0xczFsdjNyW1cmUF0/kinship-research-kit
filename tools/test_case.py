@@ -846,6 +846,125 @@ class Exchange(unittest.TestCase):
         self.cli("store","verify","--live")
 
 
+class RequestJournal(unittest.TestCase):
+    setUp = Exchange.setUp
+    cli = Exchange.cli
+    inspect = Exchange.inspect
+    create = Exchange.create
+    name = "requests/request-register.csv"
+    header = ("request_id,event_id,institution,question,event_type,status,person_ids,"
+              "artifact_ids,related_request_id,message_ref,custom\r\n")
+    events = ('Q1,E-2,PrivateDistrict,"Village, 1900",sent,awaiting_reply,P1;P2,,,M1,alpha\r\n'
+              'Q2,E-3,PrivateDistrict,"Other\r\nquestion",sent,awaiting_reply,P1,,Q1,M1,beta\r\n'
+              'Q1,E-10,PrivateDistrict,Check,reviewed,closed,P2,A1,,M2,γ\r\n')
+
+    @classmethod
+    def write_journal(cls, root, *, events=None):
+        path = root/cls.name
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_bytes((cls.header+(cls.events if events is None else events)).encode("utf-8-sig"))
+        return path
+
+    def journal(self, root=None, *, events=None):
+        return self.write_journal(root or self.src,events=events)
+
+    def test_request_inspection_keeps_exact_scope_and_no_correspondence(self):
+        path = self.journal()
+        (path.parent/"letter.eml").write_bytes(b"PrivateBody")
+        (self.src/"elsewhere/requests").mkdir(parents=True)
+        self.journal(self.src/"elsewhere")
+        info = json.loads(self.cli("case","inspect",self.src,"--json"))
+        self.assertEqual(info["included"][self.name],sha256(path.read_bytes()).hexdigest())
+        self.assertEqual(info["rows"][self.name],3)
+        self.assertEqual(info["requests"]["current_statuses"],{"awaiting_reply":1,"closed":1})
+        self.assertEqual(info["requests"]["questions"],2)
+        self.assertFalse(info["requests"]["network_authorized"])
+        self.assertEqual(set(info["excluded"]),{"requests/letter.eml","elsewhere/"+self.name})
+        self.assertNotIn("PrivateDistrict",str(info))
+        self.assertNotIn("PrivateBody",str(info))
+        self.journal(events="")
+        empty = json.loads(self.cli("case","inspect",self.src,"--json"))
+        self.assertEqual(empty["rows"][self.name],0)
+        self.assertNotEqual(info["sha256"],empty["sha256"])
+
+    def test_request_integrity_and_unknown_status(self):
+        for old,new in (("E-10","E-2"),("P1;P2","Missing"),(",A1,",",Missing,"),
+                        (",Q1,M1",",Missing,M1"),(",closed,",",,")):
+            with self.subTest(field=old):
+                self.journal(events=self.events.replace(old,new))
+                error = self.cli("case","inspect",self.src,"--json",ok=False)
+                self.assertNotIn("PrivateDistrict",error)
+        self.journal(events=self.events.replace("closed","PrivateStatus"))
+        info = json.loads(self.cli("case","inspect",self.src,"--json"))
+        self.assertEqual(info["requests"]["current_statuses"],{"awaiting_reply":1,"other":1})
+        self.assertNotIn("PrivateStatus",str(info))
+
+    def test_request_package_backup_and_reimport(self):
+        original = self.journal().read_bytes()
+        mode = ("--with-materials","--json")
+        info = json.loads(self.cli("case","inspect",self.src,*mode))
+        self.assertEqual(info["excluded"],[])
+        self.cli("case","import",self.src,info["sha256"],*mode,profile=True)
+        self.assertEqual((self.w/self.name).read_bytes(),original)
+        self.assertFalse((self.w/"registers/request-register.csv").exists())
+        snap,digest = self.cli("store","backup").splitlines()[-1].rsplit(" ",1)
+        restored,exported = self.home/"restored",self.home/"exchange"
+        self.cli("restore",snap,digest,root=restored)
+        args = ("case","export",exported,*mode)
+        plan = json.loads(self.cli(*args,root=restored))
+        self.cli(*args,"--approve",plan["sha256"],root=restored)
+        self.assertEqual((exported/self.name).read_bytes(),original)
+        other = self.home/"again"
+        inspected = json.loads(self.cli("case","inspect",exported,"--json",root=other))
+        self.cli("case","import",exported,inspected["sha256"],root=other)
+        result = json.loads(self.cli("case","audit","--json",root=other))
+        self.assertEqual(result["requests"],info["requests"])
+        self.assertEqual((other/self.name).read_bytes(),original)
+
+    def test_request_sync_rejects_stale_preview_and_lost_events(self):
+        self.create()
+        path = self.journal(self.w)
+        args = ("sync-registers","--json")
+        plan = json.loads(self.cli(*args,profile=True))
+        self.assertEqual(plan["next_action"],"review_then_apply")
+        self.assertIn(self.name,plan["preview"]["registers"])
+        path.write_bytes(path.read_bytes().replace(b"alpha",b"delta"))
+        self.cli(*args,"--apply",plan["plan_sha256"],ok=False)
+        plan = json.loads(self.cli(*args))
+        self.cli(*args,"--apply",plan["plan_sha256"])
+        self.assertEqual(json.loads(self.cli("case","audit","--json"))["requests"]["events"],3)
+        path.write_bytes(path.read_bytes().replace(b"delta",b"edited"))
+        changed = json.loads(self.cli(*args,ok=False))
+        self.assertEqual(changed["next_action"],"review_store_import_loss")
+        self.assertTrue(changed["preview"]["loss_sha256"])
+        self.journal(self.w,events=self.events.split("Q1,E-10")[0])
+        report = json.loads(self.cli(*args,ok=False))
+        self.assertEqual(report["next_action"],"review_store_import_loss")
+        self.assertTrue(report["preview"]["loss_sha256"])
+
+    def test_request_project_migration_and_nested_layout(self):
+        folder = self.src/"registers"
+        folder.mkdir()
+        for key in TABLES:
+            (self.src/key).rename(folder/key)
+        raw = self.journal().read_bytes()
+        args = ("project","open","--into",self.w,"--brief","--json")
+        plan = json.loads(self.cli(*args,root=self.src))
+        self.cli(*args,*plan["append_argv"],root=self.src)
+        self.assertEqual((self.w/self.name).read_bytes(),raw)
+        self.assertEqual(json.loads(self.cli("case","audit","--json"))["requests"]["questions"],2)
+
+    def test_request_status_order_is_numeric_without_guessing_on_ties(self):
+        events = self.events.splitlines(keepends=True)
+        self.journal(events=events[-1]+"".join(events[:-1]))
+        result = json.loads(self.cli("case","inspect",self.src,"--json"))
+        self.assertEqual(result["requests"]["current_statuses"],{"awaiting_reply":1,"closed":1})
+        self.journal(events=self.events.replace("E-10","X-02").replace("E-3","unranked"))
+        result = json.loads(self.cli("case","inspect",self.src,"--json"))
+        self.assertEqual(result["requests"]["current_statuses"],{"ambiguous":2})
+        self.assertFalse(result["requests"]["payment_authorized"])
+
+
 def load_tests(loader, tests, pattern):
     from test_platforms import extend_windows
     return extend_windows("case", loader, tests, pattern)

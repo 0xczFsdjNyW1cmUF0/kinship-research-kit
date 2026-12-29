@@ -15,6 +15,42 @@ class RegisterSync(unittest.TestCase):
     def sync(self, *args, **kwargs):
         return json.loads(self.cli("sync-registers", "--json", *args, **kwargs))
 
+    def test_request_journals_are_scoped_pinned_and_sealed(self):
+        second = self.src/"another"
+        (second/"registers").mkdir(parents=True)
+        for name in test_case.TABLES:
+            shutil.copyfile(self.src/name,second/"registers"/name)
+        fixture = test_case.RequestJournal
+        one = fixture.write_journal(self.src)
+        two = fixture.write_journal(second,events=fixture.events.replace("PrivateDistrict","OtherDistrict"))
+        args = ("--all","--into",self.w)
+        preview = self.sync(*args,root=self.src)
+        self.assertEqual(preview["inventory"]["files"],12)
+        self.assertNotIn("PrivateDistrict",str(preview))
+        before = two.read_bytes()
+        two.write_bytes(before.replace(b"alpha",b"delta"))
+        self.cli("sync-registers","--json",*args,"--apply",preview["plan_sha256"],root=self.src,ok=False)
+        self.assertFalse(self.w.exists())
+        two.write_bytes(before)
+        result = self.sync(*args,"--apply",preview["plan_sha256"],root=self.src,profile=True)
+        sealed = (*args,"--verify",result["receipt_sha256"])
+        self.assertTrue(self.sync(*sealed,root=self.src)["preservation_verified"])
+        for i,path in enumerate((one,two),1):
+            root = self.w/f"group-{i:04d}"
+            self.assertEqual((root/fixture.name).read_bytes(),path.read_bytes())
+            self.assertEqual(json.loads(self.cli("case","audit","--json",root=root))["requests"]["events"],3)
+        (self.w/"group-0001"/fixture.name).write_bytes(two.read_bytes())
+        self.cli("sync-registers","--json",*sealed,root=self.src,ok=False)
+
+    def test_conflicting_roots_never_share_a_request_journal(self):
+        (self.src/"registers").mkdir()
+        for name in test_case.TABLES:
+            shutil.copyfile(self.src/name,self.src/"registers"/name)
+        fixture = test_case.RequestJournal
+        fixture.write_journal(self.src)
+        self.cli("sync-registers","--json","--all","--into",self.w,root=self.src,ok=False)
+        self.assertFalse(self.w.exists())
+
     def test_scoped_archive_inventory_and_preservation(self):
         self.create()
         table = "person-register.csv"

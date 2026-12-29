@@ -156,9 +156,8 @@ def main(args, r, app, recheck, policy_sha256=None, discovery=None):
                     return finish("backup_then_restore_cards_v2")
                 report["ready"] = True
                 return finish("case_audit", 0) if opt.apply is None else finish("stale_plan")
-            if not drift["manifest"] or any(
-                    e["path"] not in {"registers/"+n for n in fmt["TABLES"]}
-                    for e in drift["entries"]):
+            eligible = {"registers/"+n for n in fmt["TABLES"]} | {fmt["REQUESTS"]}
+            if not drift["manifest"] or any(e["path"] not in eligible for e in drift["entries"]):
                 return finish("review_store_drift")
             if app.load("link_repair", root).interrupted(r, db):
                 return finish("resume_or_rollback_with_saved_repair_pin")
@@ -192,6 +191,9 @@ def main(args, r, app, recheck, policy_sha256=None, discovery=None):
         if csv_only:
             files = {name:r.read((Path(selected)/name).as_posix(), exact=True)
                      for name in groups[selected]}
+            journal = fmt["request_path"](scan["files"],selected)
+            if journal:
+                files[fmt["REQUESTS"]] = r.read(journal,exact=True)
             counts = fmt["audit"](files, r.boundary)
             excluded = []
             digest = r.sha(json.dumps(["", {k:r.sha(v) for k,v in files.items()}, []],
@@ -225,6 +227,7 @@ def main(args, r, app, recheck, policy_sha256=None, discovery=None):
             if csv_only:
                 with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
                     for name, raw in files.items():
+                        (Path(tmp)/name).parent.mkdir(parents=True,exist_ok=True)
                         app.write_new(Path(tmp)/name, raw)
                     fmt["run"](["import", tmp, digest], r, app, cards_v2=True,recheck=recheck)
             else:

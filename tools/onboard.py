@@ -43,7 +43,7 @@ def classification(path, tables, media, skip, controls):
     return "unsupported"
 
 
-def group_report(directory, files, r, ids, paths):
+def group_report(directory, files, r, ids, paths, inventory, journals):
     tables = r.case_format["TABLES"]
     missing = sorted(r.case_format["REQUIRED"].difference(files))
     invalid = []
@@ -65,13 +65,23 @@ def group_report(directory, files, r, ids, paths):
                     continue
                 ids[key].append(dict(path=paths.get(name,(Path(directory)/name).as_posix()), line=line, kind=kind))
     valid = None
+    details = {}
     if not missing and not invalid:
         try:
-            r.case_format["audit"](files, r.boundary)
+            journal = r.case_format["request_path"](inventory,directory)
+            if journal:
+                if journal not in journals:
+                    raise ValueError("unavailable request journal")
+                raw = r.read(journal,exact=True,limit=MAX_BYTES)
+                if r.sha(raw)!=journals[journal]:
+                    raise ValueError("request journal changed")
+                files = {**files,r.case_format["REQUESTS"]:raw}
+            r.case_format["audit"](files,r.boundary)
+            details = r.case_format["request_summary"](files,r.boundary)
             valid = True
         except ValueError:
             valid = False
-    return dict(directory=directory, missing=missing, invalid=sorted(invalid), references_valid=valid)
+    return dict(directory=directory,missing=missing,invalid=sorted(invalid),references_valid=valid,**details)
 
 
 def unselected_folders(r,scan,validator,skip,selected,tree=None):
@@ -144,7 +154,7 @@ def inventory(r, app, a, *, isolate=False, tree_diagnostics=None, biography=True
     tables = r.case_format["TABLES"]
     groups, ids, hashes = defaultdict(dict), defaultdict(list), defaultdict(list)
     files, excluded, trees, problems = [], [], [], []
-    loose, inactive = {}, set()
+    loose, inactive, journals = {}, set(), {}
     budget = 64 * 1024**2
     incompatible = []
     counts = Counter()
@@ -216,7 +226,9 @@ def inventory(r, app, a, *, isolate=False, tree_diagnostics=None, biography=True
             if not reader.useful(key,raw,r.UNSAFE_CARD):
                 files[-1]["no_research_signal"] = True
         counts[kind] += 1
-        if not existing and kind=="document" and path.suffix.casefold()==".csv":
+        if kind=="document" and path.parts[-2:]==Path(r.case_format["REQUESTS"]).parts:
+            journals[key] = digest
+        elif not existing and kind=="document" and path.suffix.casefold()==".csv":
             budget -= len(raw)
             if budget<0:
                 inactive.add(key)
@@ -345,7 +357,7 @@ def inventory(r, app, a, *, isolate=False, tree_diagnostics=None, biography=True
             counts[item["kind"]] -= 1
             item["kind"] = "register" if key in paths.values() else "other_register"
             counts[item["kind"]] += 1
-    rows = [group_report(k, v, r, ids, paths) for k,v in sorted(groups.items())]
+    rows = [group_report(k,v,r,ids,paths,scan["files"],journals) for k,v in sorted(groups.items())]
     group = a.group if a.group is not None else next(iter(groups)) if len(groups)==1 else None
     tree = a.tree if a.tree is not None else trees[0] if len(trees)==1 else None
     if (group is not None and group not in groups) or (tree is not None and tree not in trees):
