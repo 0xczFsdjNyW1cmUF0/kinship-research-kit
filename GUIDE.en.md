@@ -94,6 +94,8 @@ Read `skill_contract` in `doctor --self-test`. Kit uses 1.84.0 as the reference 
 
 `project helpers --json` selects optional skills for GEDCOM, PDFs, workbooks and documents in the case. Use `--group` to select a case. The agent checks host availability with `--available`, explains the purpose and permissions of missing skills, verifies the source and installs through the host only with consent. Recheck availability afterwards. Declining does not block migration.
 
+If the host already ran the 29 genealogy-analyzer modules, pass their base names and exit codes to `project helpers --analyzer-results-stdin --json`. A partial example is `{"schema":1,"modules":{"data_quality":0,"timeline_export":1}}`. Exit 2 lists `failed` and `missing`, or reports an invalid packet. Send only exit codes. Kit does not run the scripts or verify the findings.
+
 After interruption run `project recover --into DEST --json` from the source. Preserve the previous destination. Resume with an independently saved receipt SHA-256 if a receipt exists. Otherwise review the plan for a new destination.
 
 For unresolved links run `project relink --investigate --brief --json` in the migrated case. Remove `--brief` and page with `--offset` or `--artifact ID --candidate-offset N`. Compare text and GEDCOM citations with originals. Send uncertain scans for human review. The command leaves links unchanged.
@@ -111,6 +113,8 @@ Save the full apply JSON to a new private file outside both folders even on exit
 Run `research prepare --claim C1 --plan-stdin --json < plan.json` with the same search object as `store check-search`. Supply it again for each page. For `review_possible_repeat` inspect matches and document the reason in `repeat_reason`. Review again after any scope change. Restrictions and pending scan readings take precedence. Archive aliases constrain assignments without establishing page coverage.
 
 ## Coordinated searches
+
+A local plan never grants network access. Record an inaccessible source as blocked or unread, leaving the range open. A navigation timeout alone cannot establish absence. If the already open page is readable, record what was actually inspected separately. Use distinct locators and scopes for a catalogue entry and the book pages, or a present-day map and a dated parish list. Do not retry a blocked request automatically.
 
 **Three different jobs.** Use `store search-session` for text retrieval, `project migrate --session` to check incoming materials, and `research prepare --session` to compare proposed searches with existing work. The last command shares one verified snapshot for up to 32 independent requests, including all their pages. It runs locally once. It has no background server.
 
@@ -522,6 +526,8 @@ Reuse existing text first. For authorized print run `python3 -IB -X utf8 toolkit
 
 Treat `ocr.status=probe-on-use` as preliminary. Read JSON lines. Exit 2, `ocr_unavailable`, `ocr_failed` or missing frames mean incomplete coverage. Report gaps without cloud fallback. Check hits and weak lines against originals. No absence claims from OCR.
 
+`ocr_sandbox_denied` means the Mac refused to start the protected helper. Preserve the sandbox. `ocr_invalid_image` calls for checking the local single-frame PNG or JPEG. Failed frames cannot count as coverage.
+
 - Windows — `%ProgramFiles%\Tesseract-OCR\tesseract.exe`, `tessdata`
 - Linux — `/usr/bin/tesseract`, `/usr/share/tesseract-ocr/5/tessdata`, `/usr/share/tesseract-ocr/4.00/tessdata` or `/usr/share/tessdata`
 
@@ -783,6 +789,8 @@ python3 -IB -X utf8 toolkit.py --workspace "$workspace" materials restore PACKAG
 Keep a separate database snapshot. Neither package includes the `identity-v1` journal. Review links again and rebuild the catalog in the new workspace.
 
 Explicitly start `python3 -IB -X utf8 toolkit.py --workspace "$workspace" mcp --stdio` for one selected case with a trusted offline client. Only `person` and `claim` are available, with `id`, `budget` (256–4096 bytes) and `cursor`. Follow `next_cursor` and concatenate `content` before parsing JSON. Keep responses on the device. [Two-agent exercise](examples/pilot.md).
+
+Keep the same method, ID and budget throughout pagination. The server can reuse one sequential answer in memory. It still checks the workspace, source state and live inputs on each page. If a cursor fails, discard the partial answer and start from the first page after resolving the change.
 
 ### Before assigning an archive search
 

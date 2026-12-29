@@ -336,6 +336,8 @@ python3 -IB -X utf8 toolkit.py --workspace "$src" project open --json --into "$d
 
 Review `preview.counts`, `preview.selection`, omissions, duplicates, tree choices and blockers. Resolve ambiguous cases using the [reference](GUIDE.en.md). Only after reviewing a `review_then_apply` plan use its top-level `plan_sha256`.
 
+Read `preview.plan.document_links` before applying the plan. After the move, check `migration.document_links` and reopen the destination. With `ready_scope=transfer_only`, a successful receipt confirms the transfer. If `matched_unpinned=1`, Kit found a file with the expected digest but the register still needs an explicit binding. Check the original and its `local_path` before citing it. The private report lists renamed files under `relocated_references`, including notes moved to `imported-notes/`. The brief report omits paths.
+
 ```sh
 plan='REVIEWED_PLAN_HASH'
 python3 -IB -X utf8 toolkit.py --workspace "$src" project open --json --into "$dst" --apply "$plan"
@@ -728,6 +730,10 @@ Check `commands` in `doctor --self-test` for platform availability. Consult the 
 **Printed scans.** Reuse existing transcriptions. If local OCR is available and [isolation requirements](SECURITY.md) are met, `index ocr frames.tsv 1 10` processes ten printed pages. Use tab-separated rows with a one-based number, relative PNG or JPEG path and the word `print`. macOS uses Apple Vision. Linux and Windows use local Tesseract with `rus` and `eng`. Inspect handwriting yourself.
 
 ## Troubleshooting
+
+- For `batch_too_large`, split the request into groups of up to 32 distinct `--claim` values. On `duplicate_claim`, remove repeated IDs. The rejected request returns no partial results.
+- For `invalid_plan`, fill in `missing_fields` and correct `invalid_fields`. Use a short resource key such as `demo_archive` with letters, digits, dots, underscores or hyphens. Put the display name in the source description.
+- For `ocr_sandbox_denied`, leave isolation enabled and use an approved Mac environment that supports the Vision sandbox. For `ocr_unavailable`, check the engine and languages. For `ocr_invalid_image`, check the local single-frame PNG or JPEG. Treat every failed frame as unread.
 
 - For `check_private_inputs_and_permissions`, check the profile path and filename, `workspace`, ownership and access to both directories. A typo can trigger this error. Keep protections in place.
 - For `no exact stored document` under `gaps`, the value of `source_url_or_path` did not match a stored document key. Look up `artifact_id` in the register and check `local_path`, the scan and its checksum. The file may be stored separately.

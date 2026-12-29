@@ -347,6 +347,8 @@ python3 -IB -X utf8 toolkit.py --workspace "$src" project open --json --into "$d
 
 `src` должен существовать, `dst` должен быть свободен. Посмотрите `preview.counts`, `preview.selection`, пропуски, дубли, GEDCOM и `blockers`. Если выбор дела неоднозначен, выберите состав вручную по [справочнику](GUIDE.md). При `review_then_apply` и согласии с планом скопируйте верхнее поле `plan_sha256`.
 
+До переноса проверьте `preview.plan.document_links`, после него — `migration.document_links`. Снова откройте новое дело. При `ready_scope=transfer_only` успешная квитанция подтверждает перенос. Значение `matched_unpinned=1` означает, что Kit нашёл файл с нужной контрольной суммой, но в реестре ещё нет явной привязки. Прежде чем сослаться на документ, проверьте оригинал и поле `local_path`. В полном частном отчёте `relocated_references` покажет старый и новый пути, в том числе к выпискам в `imported-notes/`. В кратком отчёте пути скрыты.
+
 ```sh
 plan='ХЕШ_ПРОВЕРЕННОГО_ПЛАНА'
 python3 -IB -X utf8 toolkit.py --workspace "$src" project open --json --into "$dst" --apply "$plan"
@@ -747,6 +749,10 @@ python3 -IB -X utf8 toolkit.py --profile "$copyprofile" project open --json --br
 | Что видите | Что делать |
 |---|---|
 | `check_private_inputs_and_permissions` | Проверьте путь к профилю и имя файла, поле `workspace`, владельца и доступ к обеим папкам. Причиной может быть опечатка. Не ослабляйте защиту. |
+| `batch_too_large` или `duplicate_claim` | Уберите повторяющиеся ID. Разделите запрос на группы до 32 разных значений `--claim`. Отклонённый запрос не возвращает частичных результатов. |
+| `invalid_plan` | Заполните `missing_fields` и исправьте `invalid_fields`. Для `resource` используйте короткий ключ вроде `demo_archive`. Допустимы буквы, цифры, точка, дефис и подчёркивание. |
+| `ocr_sandbox_denied` | Оставьте изоляцию включённой. Запустите распознавание в разрешённой среде Mac с поддержкой песочницы Vision. Считайте кадр непрочитанным. |
+| `ocr_unavailable` или `ocr_invalid_image` | В первом случае проверьте движок и языки, во втором — локальный однокадровый PNG или JPEG. |
 | `no exact stored document` в `gaps` | В поле `source_url_or_path` нет точного ключа сохранённого документа. Найдите `artifact_id` в реестре, проверьте `local_path`, скан и контрольную сумму. Внешний файл мог сохраниться отдельно. |
 | `archived_profile_required` или `use_original_profile_with_trusted_archived_paths_sha256` | Найдите доверенный [профиль](#как-открыть-готовое-дело). Для восстановления нужен профиль, который указывает на новую папку. |
 | `unknown person` или `candidates=[]` | Поищите [фамилию в тексте реестра](#найти-человека-по-фамилии), затем используйте точный ID. |
