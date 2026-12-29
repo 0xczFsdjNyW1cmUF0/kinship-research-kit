@@ -899,6 +899,19 @@ class RequestJournal(unittest.TestCase):
         self.assertEqual(info["requests"]["current_statuses"],{"awaiting_reply":1,"other":1})
         self.assertNotIn("PrivateStatus",str(info))
 
+    def test_request_files_stay_out_of_catalog_and_ocr(self):
+        import runpy
+        path = self.journal()
+        (path.parent/"letter.md").write_bytes(b"PrivateBody")
+        (self.src/"other"/"Requests").mkdir(parents=True)
+        (self.src/"other"/"Requests"/"photo.png").write_bytes(b"private")
+        (self.src/"request-register.csv").write_bytes(path.read_bytes())
+        index = runpy.run_path(str(CODE/"tools/local_index.py"),dict(WORKSPACE=self.src))
+        self.assertEqual(set(dict(index["inventory"](include_markdown=True))),set(TABLES))
+        for key in (self.name,"requests/letter.md","other/Requests/photo.png","request-register.csv"):
+            with self.assertRaises(ValueError):
+                index["read"](key)
+
     def test_request_package_backup_and_reimport(self):
         original = self.journal().read_bytes()
         mode = ("--with-materials","--json")

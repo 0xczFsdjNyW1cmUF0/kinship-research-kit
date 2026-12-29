@@ -30,6 +30,9 @@ for kind, name in OPTIONAL.items():
 FIELDS = boundary['FIELDS']
 EXT = set(".md .txt .tsv .csv .jsonl .json .xml .docx .doc .xlsx .xls .html .htm .pdf .djvu .png .jpg .jpeg .heic .tif .tiff .webp .jp2 .zip .gz".split())
 SKIP = {"originals","work-tmp","venv","node_modules","__pycache__","skills","conversation","gedcom-working","before","discard"}
+# The exchange layer handles the optional register separately. Do not make
+# correspondence a general catalog, OCR, or file comparison input.
+INDEX_SKIP = SKIP | {"requests","request-register.csv"}
 def sha(b):
     return hashlib.sha256(b).hexdigest()
 
@@ -39,7 +42,7 @@ def local(name):
         raise ValueError("relative project files only")
     q = ROOT
     for part in p.parts:
-        if part.startswith('.') or part.casefold() in SKIP or boundary["RECOVERY_BUNDLE"].fullmatch(part):
+        if part.startswith('.') or part.casefold() in INDEX_SKIP or boundary["RECOVERY_BUNDLE"].fullmatch(part):
             raise ValueError("excluded path")
         q = q / part
         if q.is_symlink() or q.stat().st_dev != ROOT.stat().st_dev:
@@ -51,7 +54,7 @@ def local(name):
 def read(name):
     if boundary["windows"]:
         parts = boundary["windows"]["check_key"](name)
-        if any(part.startswith(".") or part.casefold() in SKIP or boundary["RECOVERY_BUNDLE"].fullmatch(part)
+        if any(part.startswith(".") or part.casefold() in INDEX_SKIP or boundary["RECOVERY_BUNDLE"].fullmatch(part)
                for part in parts):
             raise ValueError("excluded path")
         return boundary["windows"]["read"](ROOT, name)
@@ -104,6 +107,8 @@ def fingerprint(s):
     return f"{s.st_size}:{s.st_mtime_ns}:{s.st_ctime_ns}:{s.st_ino}"
 
 def inventory(start=None,*,include_markdown=False,markers=None):
+    if start and any(part.casefold() in INDEX_SKIP for part in start.relative_to(ROOT).parts):
+        return
     extensions = EXT | {".markdown"} if include_markdown else EXT
     def fail(err):
         raise err
@@ -113,12 +118,12 @@ def inventory(start=None,*,include_markdown=False,markers=None):
         if markers is not None:
             names,seen = markers
             seen.update((p/x).relative_to(ROOT).as_posix() for x in names.intersection(files+dirs))
-        dirs[:] = [x for x in dirs if not x.startswith('.') and x.casefold() not in SKIP
+        dirs[:] = [x for x in dirs if not x.startswith('.') and x.casefold() not in INDEX_SKIP
                    and not boundary["RECOVERY_BUNDLE"].fullmatch(x)
                    and not (p/x).is_symlink() and (p/x).stat().st_dev==device]
         for x in files:
             path = p/x
-            if x.startswith('.') or path.suffix.lower() not in extensions or '.bak-' in x:
+            if x.startswith('.') or path.suffix.lower() not in extensions or '.bak-' in x or x.casefold() in INDEX_SKIP:
                 continue
             s = path.lstat()
             if stat.S_ISREG(s.st_mode) and s.st_dev==device and s.st_nlink==1:
