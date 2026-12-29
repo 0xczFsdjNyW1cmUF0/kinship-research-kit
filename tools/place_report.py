@@ -21,6 +21,7 @@ FIELDS = {
              "pdf_pages_unread","pdf_unknown_length","registered_candidates","registered_verified",
              "registered_not_selected"},
     "gaps":{"long_lines","unsafe_lines","unread_print","human_reading","encoding","unsafe","limit",
+            "pdfkit_prepare_timeout","pdfkit_prepare_failed",
             "unsupported","no_safe_fields","unread_text","partial_text","unverified_locator",
             "redacted_names","not_private","oversize","unmapped_tree_places","recovered_mismatch","registered_mismatch"},
 }

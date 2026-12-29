@@ -162,7 +162,12 @@ class Places(unittest.TestCase):
         places = app.load("places",self.w)
         for key in ("book.pdf","copy.pdf","unknown.pdf"):
             (self.w/key).write_bytes(b"unknown" if key=="unknown.pdf" else b"pages")
+        for issue in ("pdfkit_prepare_failed","pdfkit_prepare_timeout"):
+            (self.w/(issue+".pdf")).write_bytes(issue.encode())
         def fake_pdf(data,timeout,reader,unsafe,counters):
+            if data.startswith(b"pdfkit_"):
+                counters[data.decode()] += 1
+                return
             if data==b"unknown":
                 return
             counters.update(pdf_pages_total=4,pdf_pages_read=1,pdf_pages_empty=1,
@@ -180,9 +185,12 @@ class Places(unittest.TestCase):
         self.assertEqual(page["stats"],written["stats"])
         self.assertEqual(page["stats"]["pdf_pages"],1)
         self.assertEqual(page["stats"]["pdf_pages_total"],4)
-        for name in ("pdf_pages_empty","pdf_pages_unread","pdf_pages_unsafe","pdf_unknown_length"):
+        for name in ("pdf_pages_empty","pdf_pages_unread","pdf_pages_unsafe"):
             self.assertEqual(page["stats"][name],1)
-        self.assertEqual(page["stats"]["unread_total"],3)
+        self.assertEqual(page["stats"]["pdf_unknown_length"],3)
+        for issue in ("pdfkit_prepare_failed","pdfkit_prepare_timeout"):
+            self.assertEqual(page["gaps"][issue],1)
+        self.assertEqual(page["stats"]["unread_total"],5)
         self.assertEqual([x["page"] for hit in page["hits"] for x in hit["locations"]
                           if x["format"]=="pdf"],[3,3])
 

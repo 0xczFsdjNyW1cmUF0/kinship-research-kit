@@ -321,7 +321,11 @@ class Leads:
             for page,text in self.links.pdf_pages(data,30,self.reader,self.r.UNSAFE_CARD,pdf):
                 for n,line in enumerate(text.splitlines(),1):
                     record(line,extracted_line=n,page=page,format="pdf")
-            if not pdf["pdf_pages_read"] or pdf["pdf_pages_read"]!=pdf["pdf_pages_total"]:
+            if pdf["pdfkit_prepare_timeout"]:
+                gap("pdfkit_prepare_timeout")
+            elif pdf["pdfkit_prepare_failed"]:
+                gap("pdfkit_prepare_failed")
+            elif not pdf["pdf_pages_read"] or pdf["pdf_pages_read"]!=pdf["pdf_pages_total"]:
                 gap("unread_print")
             # Page totals describe unique inputs. Unread paths and citations retain
             # the locations of each copy, without counting one book twice.

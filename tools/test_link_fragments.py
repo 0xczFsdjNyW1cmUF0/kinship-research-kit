@@ -38,6 +38,61 @@ def synthetic_pdf(blank=1, padding=0):
 
 
 class Fragments(unittest.TestCase):
+    def setUp(self):
+        links.prepare_pdfkit.cache_clear()
+
+    def test_pdfkit_prepares_without_documents_outside_scan_budget(self):
+        adapter = module("link_sources")
+        inputs = [synthetic_pdf(),synthetic_pdf(blank=2)]
+        elapsed = [0]
+        def fake(argv,**kw):
+            if "-e" in argv:
+                elapsed[0] += 110
+                return types.SimpleNamespace(returncode=0)
+            elapsed[0] += 1
+            return types.SimpleNamespace(returncode=0,stdout=b'{"start":0,"total":1,"pages":["Alderstone Rosewood"]}')
+        with patch.object(adapter.sys,"platform","darwin"), patch.object(adapter.subprocess,"run",side_effect=fake) as run, \
+                patch.object(adapter.time,"monotonic",side_effect=lambda:elapsed[0]):
+            hits,stats = adapter.fragments([dict(artifact_id="A",query="Alderstone Rosewood")],
+                [("a.pdf",inputs[0]),("b.pdf",inputs[1])],reader,re.compile("PRIVATE"))
+        self.assertEqual(len(run.call_args_list),3)
+        prepare,*blocks = run.call_args_list
+        self.assertEqual(prepare.args[0][:2],["/usr/bin/sandbox-exec","-p"])
+        self.assertIn("deny network*",prepare.args[0][2])
+        self.assertEqual(prepare.args[0][3:5],["/usr/bin/swift","-e"])
+        self.assertIn("import PDFKit",prepare.args[0][5])
+        self.assertEqual(prepare.kwargs["stdin"],adapter.subprocess.DEVNULL)
+        self.assertNotIn("input",prepare.kwargs)
+        self.assertGreater(prepare.kwargs["timeout"],110)
+        for call,raw in zip(blocks,inputs):
+            self.assertEqual(call.args[0][:4],prepare.args[0][:4])
+            self.assertEqual(call.kwargs["input"],raw)
+            self.assertEqual(call.kwargs["timeout"],30)
+        self.assertEqual((len(hits["A"]),stats["pdf_pages_read"],stats["pdf_gaps"]),(2,2,0))
+
+    def test_pdfkit_failed_start_never_receives_pdf(self):
+        for response,reason in (
+                (OSError("PRIVATE"),"pdfkit_prepare_failed"),
+                (types.SimpleNamespace(returncode=1,stderr=b"PRIVATE"),"pdfkit_prepare_failed"),
+                (links.subprocess.TimeoutExpired("swift",240),"pdfkit_prepare_timeout")):
+            adapter = module("link_sources")
+            with self.subTest(reason=reason), patch.object(adapter.sys,"platform","darwin"), \
+                    patch.object(adapter.subprocess,"run",side_effect=[response]) as run:
+                hits,stats = adapter.fragments([dict(artifact_id="A",query="Rosewood Alderstone")],
+                    [("a.pdf",synthetic_pdf()),("b.pdf",synthetic_pdf())],reader,re.compile("PRIVATE"))
+                self.assertEqual(run.call_count,1)
+                self.assertNotIn("input",run.call_args.kwargs)
+                self.assertEqual((hits["A"],stats[reason],stats["pdf_gaps"]),([],2,2))
+                self.assertEqual(stats["limits_reached"],reason=="pdfkit_prepare_timeout")
+                self.assertNotIn("PRIVATE",str(stats))
+
+    def test_pdfkit_only_for_supported_pdf(self):
+        for system,raw in (("linux",synthetic_pdf()),("darwin",b"not a PDF"),("darwin",None)):
+            adapter = module("link_sources")
+            with patch.object(adapter.sys,"platform",system), patch.object(adapter.subprocess,"run") as run:
+                self.assertFalse(list(adapter.pdf_pages(raw,30,reader,re.compile("PRIVATE"),{})))
+                run.assert_not_called()
+
     def discover(self, row, documents):
         hits, stats = links.fragments([dict(row, artifact_id="A1")], iter(documents), reader,
                                       re.compile("PRIVATE"))
@@ -56,7 +111,7 @@ class Fragments(unittest.TestCase):
             self.assertIn("deny network*",call.call_args.args[0][2])
             call.side_effect = OSError()
             self.assertFalse(self.discover(row,[("x.pdf",raw)]))
-            self.assertEqual(call.call_count,2)
+            self.assertEqual(call.call_count,3)
 
     @unittest.skipUnless(sys.platform=="darwin" and "--native-pdf" in sys.argv, "optional PDFKit")
     def test_native_large_pdf(self):
@@ -71,11 +126,13 @@ class Fragments(unittest.TestCase):
         def block(start,*pages):
             return types.SimpleNamespace(returncode=0,stdout=json.dumps(dict(start=start,total=4,pages=pages)).encode())
         def scan(second):
+            links.prepare_pdfkit.cache_clear()
             with patch.object(links.sys,"platform","darwin"), patch.object(links.subprocess,"run") as call:
-                call.side_effect = [block(0,"PRIVATE Alderstone Rosewood","first\nAlderstone Rosewood"),second]
+                call.side_effect = [types.SimpleNamespace(returncode=0),
+                                    block(0,"PRIVATE Alderstone Rosewood","first\nAlderstone Rosewood"),second]
                 hits,stats = links.fragments([dict(artifact_id="A",query="Alderstone Rosewood")],
                                              [("x.pdf",synthetic_pdf())],reader,re.compile("PRIVATE"))
-                self.assertEqual([x.args[0][-1] for x in call.call_args_list],["0","2"])
+                self.assertEqual([x.args[0][-1] for x in call.call_args_list[1:]],["0","2"])
                 hit, = hits["A"]
                 self.assertEqual((hit["page"],hit["line"]),(2,2))
                 self.assertNotIn("PRIVATE",str((hits,stats)))

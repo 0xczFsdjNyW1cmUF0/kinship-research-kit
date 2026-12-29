@@ -1,5 +1,6 @@
 """Private, read-only leads from an isolated intake catalog. No locator I/O."""
 from collections import deque
+from functools import lru_cache
 import hashlib
 import io
 import json
@@ -382,24 +383,63 @@ def fragment_limit(ext):
     return (128 if ext==".pdf" else 32)*MIB
 
 
+PDF_HELPER = Path(__file__).absolute().with_name("pdf_text.swift")
+SWIFT = ("/usr/bin/sandbox-exec","-p","(version 1)(allow default)(deny network*)","/usr/bin/swift")
+
+
+@lru_cache(maxsize=1)
+def prepare_pdfkit():
+    """Compile SDK imports once per loaded adapter. This process never receives case data."""
+    try:
+        job = subprocess.run([*SWIFT,"-e","import Foundation; import PDFKit; import Darwin"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             timeout=240, cwd=PDF_HELPER.parent)
+    except subprocess.TimeoutExpired:
+        return "pdfkit_prepare_timeout"
+    except OSError:
+        return "pdfkit_prepare_failed"
+    return None if not job.returncode else "pdfkit_prepare_failed"
+
+
 def pdf_pages(raw, timeout, reader, unsafe, stats):
-    """Yield only checked pages. Never join across skipped pages or decoder blocks."""
-    helper = Path(__file__).absolute().with_name("pdf_text.swift")
+    """Prepare eagerly, before any file or batch reading deadline starts."""
     if (sys.platform!="darwin" or not raw or len(raw)>fragment_limit(".pdf") or not raw.startswith(b"%PDF-")
-            or helper.is_symlink() or not helper.is_file()):
-        return
+            or PDF_HELPER.is_symlink() or not PDF_HELPER.is_file()):
+        return iter(())
+    if timeout<=0:
+        stats["limits_reached"] = True
+        return iter(())
+    try:
+        before = PDF_HELPER.lstat()
+    except OSError:
+        return iter(())
+    error = prepare_pdfkit()
+    if error:
+        stats[error] = stats.get(error,0)+1
+        if error=="pdfkit_prepare_timeout":
+            stats["limits_reached"] = True
+        return iter(())
+    return _pdf_blocks(raw,timeout,reader,unsafe,stats,before)
+
+
+def _pdf_blocks(raw, timeout, reader, unsafe, stats, before):
+    """Yield only checked pages. Never join across skipped pages or decoder blocks."""
     deadline = time.monotonic()+timeout
     start, total = 0, None
     try:
         # Keep the original bounds per invocation. A shared deadline and a cap
         # on invocations also bound hostile inputs that force tiny batches.
         for _ in range(16):
+            current = PDF_HELPER.lstat()
+            if (PDF_HELPER.is_symlink() or not os.path.samestat(before,current) or
+                    (before.st_size,before.st_mtime_ns,before.st_ctime_ns)!=
+                    (current.st_size,current.st_mtime_ns,current.st_ctime_ns)):
+                return
             remaining = deadline-time.monotonic()
             if remaining<=0:
                 raise Limit
-            job = subprocess.run(["/usr/bin/sandbox-exec","-p","(version 1)(allow default)(deny network*)",
-                                  "/usr/bin/swift",str(helper),str(start)], input=raw, stdout=subprocess.PIPE,
-                                 stderr=subprocess.DEVNULL, timeout=remaining, cwd=helper.parent)
+            job = subprocess.run([*SWIFT,str(PDF_HELPER),str(start)], input=raw, stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, timeout=remaining, cwd=PDF_HELPER.parent)
             if job.returncode or len(job.stdout)>4*MIB:
                 return
             block = json.loads(job.stdout)
@@ -454,8 +494,8 @@ def text_lines(text):
             yield line,page,part
 
 
-def pdf_lines(raw,timeout,reader,unsafe,stats):
-    for page,text in pdf_pages(raw,timeout,reader,unsafe,stats):
+def pdf_lines(pages):
+    for page,text in pages:
         for line,value in enumerate(io.StringIO(text,newline=None),1):
             yield line,page,value
 
@@ -516,9 +556,9 @@ def fragments(artifacts, documents, reader, unsafe):
         image = ext in {".png",".jpg",".jpeg"}
         lines = ()
         if ext==".pdf":
-            start_time = time.monotonic()
             previous = stats["pdf_pages_total"],stats["pdf_pages_read"]
-            lines = pdf_lines(raw,min(pdf_seconds,30),reader,unsafe,stats)
+            lines = pdf_lines(pdf_pages(raw,min(pdf_seconds,30),reader,unsafe,stats))
+            start_time = time.monotonic()
         elif not image:
             text, status = reader.extract(original, raw or b"", unsafe=unsafe, search=True)
             if not text or not reader.safe_value(text, unsafe):
