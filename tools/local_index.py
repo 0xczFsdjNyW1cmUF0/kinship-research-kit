@@ -42,14 +42,23 @@ def visible_history(path):
 def sha(b):
     return hashlib.sha256(b).hexdigest()
 
-def local(name):
+def check_components(parts, explicit_gedcom):
+    """Only explicit tree validation may read a .ged directly under gedcom-working."""
+    if explicit_gedcom and (not parts or Path(parts[-1]).suffix.lower() != ".ged"):
+        raise ValueError("expected a GEDCOM file")
+    for i,part in enumerate(parts):
+        if explicit_gedcom and i == len(parts)-2 and part == "gedcom-working":
+            continue
+        if part.startswith(".") or part.casefold() in INDEX_SKIP or boundary["RECOVERY_BUNDLE"].fullmatch(part):
+            raise ValueError("excluded path")
+
+def local(name, *, explicit_gedcom=False):
     p = Path(name)
     if p.is_absolute() or '..' in p.parts or not p.parts:
         raise ValueError("relative project files only")
+    check_components(p.parts, explicit_gedcom)
     q = ROOT
     for part in p.parts:
-        if part.startswith('.') or part.casefold() in INDEX_SKIP or boundary["RECOVERY_BUNDLE"].fullmatch(part):
-            raise ValueError("excluded path")
         q = q / part
         if q.is_symlink() or q.stat().st_dev != ROOT.stat().st_dev:
             raise ValueError("link or mount")
@@ -57,14 +66,12 @@ def local(name):
         raise ValueError("regular files only")
     return q
 
-def read(name):
+def read(name, *, explicit_gedcom=False):
     if boundary["windows"]:
         parts = boundary["windows"]["check_key"](name)
-        if any(part.startswith(".") or part.casefold() in INDEX_SKIP or boundary["RECOVERY_BUNDLE"].fullmatch(part)
-               for part in parts):
-            raise ValueError("excluded path")
+        check_components(parts, explicit_gedcom)
         return boundary["windows"]["read"](ROOT, name)
-    local(name)
+    local(name, explicit_gedcom=explicit_gedcom)
     rel=Path(name)
     exact=True
     # Pin every parent during traversal. A later path replacement must not redirect a read.

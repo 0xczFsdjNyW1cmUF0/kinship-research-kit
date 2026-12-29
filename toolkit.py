@@ -727,10 +727,7 @@ def main():
         if len(a.args) != 1 or Path(a.args[0]).suffix.lower() != ".ged":
             parser.error("gedcom requires one relative .ged file")
         reader = load("local_index", root)
-        # Explicit validation only. Keep working trees excluded from the catalog.
-        if Path(a.args[0]).parent.name == "gedcom-working":
-            reader.SKIP = reader.SKIP - {"gedcom-working"}
-        data = reader.read(a.args[0])
+        data = reader.read(a.args[0], explicit_gedcom=True)
         return load("validate_gedcom", root).validate(data)
     sys.argv = [a.command, *a.args]
     if a.command == "store":

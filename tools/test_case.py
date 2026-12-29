@@ -912,6 +912,26 @@ class RequestJournal(unittest.TestCase):
             with self.assertRaises(ValueError):
                 index["read"](key)
 
+    def test_explicit_gedcom_read_is_scoped(self):
+        import runpy
+        index = runpy.run_path(str(CODE/"tools/local_index.py"),dict(WORKSPACE=self.src))
+        raw = (CODE/"examples/sample.txt").read_bytes()
+        tree = "gedcom-working/tree.ged"
+        denied = ("requests/"+tree, "other/Requests/"+tree, "originals/"+tree,
+                  "work-tmp/"+tree, "gedcom-working/"+tree, "gedcom-working/sub/tree.ged",
+                  "gedcom-working/letter.md", "gedcom-working/requests/tree.ged")
+        for key in (tree,*denied):
+            path = self.src/key
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_bytes(raw)
+        self.assertEqual(index["read"](tree,explicit_gedcom=True),raw)
+        for key in denied:
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                index["read"](key,explicit_gedcom=True)
+        with self.assertRaises(ValueError):
+            index["read"](tree)
+        self.assertEqual(set(dict(index["inventory"](include_markdown=True))),set(TABLES))
+
     @staticmethod
     def legacy_note(source):
         header = json.dumps(dict(source=source,sha256="e"*64,status="ok"))
