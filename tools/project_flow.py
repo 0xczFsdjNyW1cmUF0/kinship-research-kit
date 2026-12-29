@@ -12,6 +12,8 @@ from pathlib import Path
 
 
 STOP_ACTIONS={
+    "batch_too_large":"split_claims",
+    "duplicate_claim":"deduplicate_claims",
     "revision_changed":"review_current_revision",
     "inventory_changed":"review_inventory_and_restart",
     "review_changed":"restart_review_from_first_page",
@@ -52,20 +54,31 @@ def conflict(exc):
     raise exc
 
 
+CLAIM_LIMIT=32
+
+
+def check_claim_batch(a):
+    claims=[a.claim,*a.also]
+    if len(claims)>CLAIM_LIMIT:
+        return stopped("batch_too_large",limit=CLAIM_LIMIT)
+    if len(set(claims))!=len(claims):
+        return stopped("duplicate_claim")
+    if any(not (key or "").strip() for key in claims):
+        return stopped("manual_claim_link_required")
+
+
 def read_plan(r):
     """Parse once before the filesystem walk. Do not echo arbitrary JSON keys or values."""
-    missing=[]
+    plan=None
     try:
         raw=sys.stdin.read(2**20+1)
         if len(raw)<=2**20:
             plan=json.loads(raw,object_pairs_hook=r.unique_object)
-            if isinstance(plan,dict):
-                missing=sorted(r.review["PLAN"]-plan.keys())
             r.review["validate_plan"](plan,r.events,r.UNSAFE_CARD)
-            return plan,[]
+            return plan,{}
     except (ValueError,TypeError,RecursionError):
         pass
-    return None,missing
+    return None,r.review["plan_problems"](plan,r.events,r.UNSAFE_CARD)
 
 
 RESEARCH_ACTIONS=("prepare","record","questions","migrate-log")
@@ -286,7 +299,10 @@ def research(a,action,r,app,guard,report,finish,policy_sha256):
             return stopped("incomplete_page_chain")
     if getattr(a,"also",None):
         claims = [a.claim,*a.also]
-        if len(claims)>32 or len(set(claims))!=len(claims) or page!=1 or a.plan_stdin or not a.brief:
+        invalid=check_claim_batch(a)
+        if invalid:
+            return invalid
+        if page!=1 or a.plan_stdin or not a.brief:
             raise ValueError("use --brief and up to 32 distinct claims without a search plan")
         batch = local.run(SimpleNamespace(claims=claims,limit=5,offset=0,registered=a.registered),r,scoped)
         if a.revision is not None and batch[0]["revision"]!=a.revision:
@@ -466,9 +482,9 @@ def lifecycle(action,args,r,app,recheck,*,plan=None):
         return stopped("manual_claim_link_required")
     if action=="prepare" and not shifted and a.plan_stdin:
         if plan is None:
-            plan,missing=read_plan(r)
+            plan,problems=read_plan(r)
             if plan is None:
-                return stopped("invalid_plan",missing_fields=missing)
+                return stopped("invalid_plan",**problems)
         a.plan=plan
     def isolated_log():
         _,existing,groups = app.load("register_sync",r.ROOT).discover(r,app)
@@ -503,6 +519,9 @@ def lifecycle(action,args,r,app,recheck,*,plan=None):
         state = app.load("onboard_check",r.ROOT).check(r,app,*a.receipt)
         compatible = compat.allows_local(info)
         report.update(text_summary=state["text_summary"],text_coverage=state["text_coverage"])
+        report.update(document_links=state["document_links"],ready_scope=state["ready_scope"])
+        if not a.brief:
+            report["relocated_references"] = state["relocated_references"]
         report.update(status=state["status"],progress=state["progress"],manual_review=len(state["manual_review"]) if a.brief else state["manual_review"],
                       ready=state["ready"] and compatible,local_ready=state["local_ready"],
                       local_work_ready=state["local_work_ready"] and compatible,

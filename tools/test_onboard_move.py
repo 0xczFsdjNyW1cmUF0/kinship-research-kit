@@ -22,6 +22,48 @@ class Move(unittest.TestCase):
         if ok:
             return json.loads(out)
 
+    def test_preview_reference_is_not_a_pin(self):
+        table = self.src/"artifact-register.csv"
+        head,row = table.read_text().splitlines()
+        payload = b"fictional extract"
+        name = "private-record.jpg"
+        (self.src/name).write_bytes(payload)
+        digest = sha256(payload).hexdigest()
+        for pinned,backlink,changed in ((False,False,False),(False,True,False),
+                                        (True,False,False),(True,True,False),(True,True,True)):
+            with self.subTest(pinned=pinned,backlink=backlink,changed=changed):
+                fields = row if backlink else row.replace(",C1,",",,")
+                table.write_text(head+",source_url_or_path,local_path,sha256\n"+
+                                 fields+","+name+","+(name if pinned else "")+","+
+                                 ("0"*64 if changed else digest)+"\n")
+                preview = self.scan()["plan"]["document_links"]
+                self.assertEqual(preview["scope"],"preview")
+                self.assertEqual(preview["pinned"],int(pinned and not changed))
+                self.assertEqual(preview["requires_review"],int(not pinned or changed))
+                self.assertEqual(preview["matched_unpinned"],int(not pinned))
+                self.assertNotIn(name,json.dumps(preview))
+                self.assertNotIn(digest,json.dumps(preview))
+                self.assertFalse(self.w.exists())
+
+    def test_relocated_reference_is_private_and_needs_review(self):
+        table = self.src/"artifact-register.csv"
+        head,row = table.read_text().splitlines()
+        note = self.src/"private-record.txt"
+        note.write_bytes(b"Fictional archival transcription.\n")
+        digest = sha256(note.read_bytes()).hexdigest()
+        table.write_text(head+",source_url_or_path,sha256\n"+row+","+note.name+","+digest+"\n")
+        preview = json.loads(self.cli("project","open","--into",self.w,"--brief","--json",root=self.src))
+        self.assertNotIn(note.name,json.dumps(preview))
+        self.assertEqual(preview["plan"]["document_links"]["requires_review"],1)
+        result = self.move(self.scan()["sha256"])
+        self.assertEqual(result["document_links"]["scope"],"transfer")
+        self.assertEqual(result["document_links"]["next_action"],"review_document_links")
+        self.assertEqual(result["document_links"]["pinned"],0)
+        self.assertTrue(result["link_audit"]["records"]["A1"]["file_review_required"])
+        self.assertEqual(result["relocated_references"],
+                         [{"source":note.name,"destination":"imported-notes/"+note.name}])
+        self.assertEqual((self.w/"imported-notes"/note.name).read_bytes(),note.read_bytes())
+
     def test_selected_case_and_tree(self):
         tree = self.src/"tree.ged"
         tree.write_bytes(b"0 HEAD\n0 @I1@ INDI\n1 NAME One\n1 BIRT\n2 OBJE\n3 FILE page.jpg\n0 TRLR\n")

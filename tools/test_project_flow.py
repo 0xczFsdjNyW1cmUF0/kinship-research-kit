@@ -2,12 +2,102 @@
 import json
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import test_case
 import test_onboard_check
 import test_relink
 import test_skill_db
 import test_search_once
+
+
+class EarlyDiagnostics(unittest.TestCase):
+    """Malformed requests must not depend on profile access or inventory."""
+    def invoke(self, args, data=None, *, valid=False):
+        import io, runpy, sys, tempfile
+        from pathlib import Path
+        from contextlib import redirect_stdout
+        api=runpy.run_path(str(test_case.CODE/"toolkit.py"))
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp).resolve()/"private-input"
+            argv=["toolkit.py","--workspace",str(path),*args]
+            with patch.object(sys,"argv",argv), patch.object(sys,"stdin",io.StringIO(json.dumps(data))), \
+                    patch.dict(api["boundary"],workspace=Mock(side_effect=PermissionError)), \
+                    redirect_stdout(io.StringIO()) as out:
+                if valid:
+                    with self.assertRaises(PermissionError):
+                        api["main"]()
+                    self.assertEqual(out.getvalue(),"")
+                    return
+                self.assertEqual(api["main"](),2)
+            self.assertNotIn("private",out.getvalue())
+            result=json.loads(out.getvalue())
+            self.assertFalse(result["ready"] or result["network_authorized"])
+            self.assertNotIn("batch",result)
+            return result
+
+    def test_claim_boundaries(self):
+        for size in (1,32,33):
+            ids=["private-"+str(n) for n in range(size)]
+            args=["lookup",*(token for key in ids for token in ("--claim",key))]
+            result=self.invoke(args,valid=size<=32)
+            if size>32:
+                self.assertEqual((result["error"],result["limit"]),("batch_too_large",32))
+                self.assertEqual(result["next_action"],"split_claims")
+        for args in (["lookup","--claim","private-ID","--claim=private-ID"],
+                     ["research","prepare","--claim","private-ID","--also=private-ID","--brief","--json"]):
+            self.assertEqual(self.invoke(args)["error"],"duplicate_claim")
+
+    def test_search_resource_diagnostics(self):
+        plan=dict(people=["private-person"],variants=["private-name"],query="private-query",
+                  range="1-3",locator="private-document",period="1901")
+        for value in (None,"private archive","demo"):
+            item=plan.copy()
+            if value is not None:
+                item["resource"]=value
+            packet=dict(reader="reader",registered=False,claim="private-ID",plan=item)
+            for args,data in ((["--plan-stdin","--claim","private-ID"],item),
+                              (["--session"],dict(schema=1,requests=[packet])),
+                              (["--plans-stdin"],[dict(id="r",claim="private-ID",plan=item)])):
+                outcome=self.invoke(["research","prepare","--json",*args],data,valid=value=="demo")
+                if value=="demo":
+                    continue
+                self.assertEqual(outcome["error"],"invalid_plan")
+                self.assertEqual(outcome["missing_fields"],["resource"] if value is None else [])
+                self.assertEqual(outcome["invalid_fields"],[] if value is None else ["resource"])
+                if value is not None:
+                    self.assertEqual(outcome["requirements"]["resource"],"identifier_letters_digits_underscore_dot_hyphen")
+                if args[0]!="--plan-stdin":
+                    self.assertEqual(outcome["item"],1)
+
+    def test_analyzer_report_does_not_run_skills_or_echo_input(self):
+        import io, runpy, sys
+        from contextlib import redirect_stdout
+        api=runpy.run_path(str(test_case.CODE/"tools"/"helper_skills.py"))
+        unique=runpy.run_path(str(test_case.CODE/"tools"/"research.py"))["unique_object"]
+        def summarize(body):
+            with patch.object(sys,"stdin",io.StringIO(body)), redirect_stdout(io.StringIO()) as out:
+                status=api["analyzer_summary"](unique)
+            self.assertNotIn("private",out.getvalue())
+            result=json.loads(out.getvalue())
+            self.assertFalse(result["network_authorized"])
+            return status,result
+        for raw in ('{"schema":1,"modules":{"private-name":1}}',
+                    '{"schema":1,"modules":{"timeline_export":0,"timeline_export":1}}',
+                    '{"schema":1,"modules":{"timeline_export":false}}',
+                    '{"schema":1,"modules":{"timeline_export":"private-error"}}',
+                    '{"schema":1,"modules":{},"private-key":0}',"["*50000):
+            code,r=summarize(raw)
+            self.assertEqual((code,r["error"]),(2,"invalid_analyzer_report"))
+        modules={key:0 for key in api["ANALYZER_MODULES"]}
+        self.assertEqual(len(modules),29)
+        code,r=summarize(json.dumps(dict(schema=1,modules=modules)))
+        self.assertEqual((code,r["complete"],r["verified_by_kit"]),(0,True,False))
+        bad=["migration_analysis","multiple_marriages","occupation_analysis","orphan_analysis","timeline_export"]
+        modules.update(dict.fromkeys(bad,1))
+        code,r=summarize(json.dumps(dict(schema=1,modules=modules)))
+        self.assertEqual((code,r["complete"],r["failed"],r["passed"]),(2,False,bad,24))
+        code,r=summarize(json.dumps(dict(schema=1,modules={"timeline_export":0})))
+        self.assertEqual((code,len(r["missing"]),r["complete"]),(2,28,False))
 
 
 class Flow(unittest.TestCase):
@@ -124,6 +214,23 @@ class Flow(unittest.TestCase):
         self.assertEqual(pinned,json.loads(self.cli("lookup","--registered","--claim","C2","--claim","C1")))
         self.assertTrue(all("registered" in item for item in pinned["batch"]))
         self.assertNotIn("review_sha256",pinned)
+
+    def test_lookup_limit_never_returns_a_partial_batch(self):
+        path=self.src/"claims-register.csv"
+        with path.open("ab") as stream:
+            for n in range(2,34):
+                stream.write(f"C{n},P1,Other,hypothesis,low,A1,\n".encode())
+        self.create()
+        def lookup(n,**kw):
+            return json.loads(self.cli("lookup",*["--claim=C"+str(i) for i in range(1,n+1)],**kw))
+        first=lookup(1)
+        batch=lookup(32,profile=True)
+        self.assertEqual((len(batch["batch"]),batch["revision"]),(32,first["revision"]))
+        stopped=lookup(33,ok=False)
+        self.assertEqual(stopped["error"],"batch_too_large")
+        self.assertNotIn("batch",stopped)
+        self.assertEqual(lookup(1,root=self.home/"absent",ok=False)["error"],"check_private_inputs_and_permissions")
+        self.assertEqual(lookup(1)["revision"],first["revision"])
 
     def project_prepare(self,key,*args):
         return json.loads(self.cli("research","prepare","--claim",key,*args,"--brief","--json"))

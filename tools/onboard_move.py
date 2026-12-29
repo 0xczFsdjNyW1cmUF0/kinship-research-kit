@@ -317,17 +317,25 @@ def check_links(app,new,copied,complete,verified):
                             lambda row:new.read(row["destination"],exact=True,limit=row["bytes"]),details=True)
 
 
-def predict_links(app,r,routing):
+def predict_links(app,r,routing,*,resume=False):
     """Estimate broken target locators before copying. The final inventory remains authoritative."""
     copied = routing["copy"]
     assets = set(dict(catalog_assets(app,r,copied)))
     hashes = {x["destination"]:x["sha256"] for x in copied}
     hashes.update({x["registered_copy"]:x["sha256"] for x in copied if "registered_copy" in x})
-    return len(unresolved_links(app,r,copied,routing["complete_registers"],assets,hashes,
-                                lambda row:checked_bytes(r,row))[0])
+    gaps,_,mapped,documents = unresolved_links(app,r,copied,routing["complete_registers"],assets,hashes,
+                                              lambda row:checked_bytes(r,row),resume=resume)
+    return len(gaps),documents,relocated_references(copied,mapped)
 
 
-def unresolved_links(app,new,copied,complete,assets,verified,read_row,*,details=False):
+def relocated_references(copied,mapped):
+    """Private output only. Use inventory names, never a path taken from a citation."""
+    targets = {p for entry in mapped for p in entry["files"]}
+    return [dict(source=x["path"],destination=x["destination"]) for x in copied
+            if x["destination"] in targets and x["path"]!=x["destination"]]
+
+
+def unresolved_links(app,new,copied,complete,assets,verified,read_row,*,details=False,resume=False):
     links = app.load("relink",new.ROOT)
     intake = app.load("intake",new.ROOT)
     allowed = intake.document_filter(new,app,app.load("local_index",new.ROOT),
@@ -351,6 +359,9 @@ def unresolved_links(app,new,copied,complete,assets,verified,read_row,*,details=
     summary = {}
     mapped = []
     unresolved = []
+    pins = dict(scope="transfer" if details or resume else "preview",assessed=bool(complete),
+                pinned=0,reference_only=0,saved_snapshots=0,requires_review=0,matched_unpinned=0,
+                kinship_verified=False)
     def check(key,line,value,field=None,digest=None):
         if (field=="local_path" and digest and (value in documents or value in registered_trees)
                 and verified.get(value)==digest.strip().lower()):
@@ -361,7 +372,7 @@ def unresolved_links(app,new,copied,complete,assets,verified,read_row,*,details=
             unresolved.append(dict(path=key,line=line,field=field,reason="sha256_mismatch"))
     for row in copied:
         key = row["destination"]
-        if row["kind"]=="tree":
+        if row["kind"]=="tree" and not resume:
             validator = app.load("validate_gedcom",new.ROOT)
             for _,_,tag,value,line in validator.validated_fields(read_row(row),numbered=True):
                 if tag=="FILE":
@@ -372,14 +383,18 @@ def unresolved_links(app,new,copied,complete,assets,verified,read_row,*,details=
             for line,item in records:
                 aid = item["artifact_id"].strip()
                 start = len(unresolved)
+                prior_reviews = pins["requires_review"]
                 state = "unspecified"
                 snapshot = new.case_format["source_snapshot"](item,documents)
                 if snapshot:
                     state = "source_snapshot"
                     summary[state] = summary.get(state,0)+1
                     if snapshot["state"]!="verified":
+                        pins["requires_review"] += 1
                         unresolved.append(dict(path=key,line=line,field="access_notes",
                                                reason="source_snapshot_"+snapshot["state"]))
+                    else:
+                        pins["saved_snapshots"] += 1
                     if details:
                         audit[aid] = dict(line=line,locator=state,needs_review=len(unresolved)>start,
                                           source_snapshot=snapshot)
@@ -407,14 +422,29 @@ def unresolved_links(app,new,copied,complete,assets,verified,read_row,*,details=
                         mapped.append(dict(line=line,files=locations,state=state))
                     elif state not in {"external","review_locator"}:
                         unresolved.append(dict(path=key,line=line,field=field,reason=state))
+                # Resolving a citation by filename or digest does not pin the original.
+                local = item.get("local_path","")
+                digest = item.get("sha256","").strip().lower()
+                primary = bool(local and digest and eligible.get(local)==digest)
+                if len(unresolved)>start or (local and not primary):
+                    pins["requires_review"] += 1
+                elif primary or (parts and not digest):
+                    pins["pinned"] += 1
+                elif not digest and state in {"external","review_locator","unspecified"}:
+                    pins["reference_only"] += 1
+                else:
+                    pins["requires_review"] += 1
+                    pins["matched_unpinned"] += int(state in {"verified","by_digest"})
                 if details:
-                    audit[aid] = dict(line=line,locator=state,needs_review=len(unresolved)>start)
+                    audit[aid] = dict(line=line,locator=state,needs_review=pins["requires_review"]>prior_reviews)
                     if aid in diagnostics:
                         audit[aid]["digest_diagnostics"] = diagnostics[aid]
+    pins["next_action"] = ("review_document_links" if pins["requires_review"] else
+                           "open_destination" if complete else "review_registers")
     if not details:
-        return unresolved,summary,mapped
+        return unresolved,summary,mapped,pins
     report = link_report(app,new,links,records,audit,copied,documents,eligible,read_row)
-    return unresolved,summary,mapped,report
+    return unresolved,summary,mapped,pins,report
 
 
 def link_report(app,r,links,records,audit,copied,documents,eligible,read_row):
@@ -555,7 +585,7 @@ def migrate(r,app,report,destination,review_sha256,rescan,*,review=None):
             expected[new.case_format["RELATION_PATH"]] = conversion["sha256"]
         verified = new.verified_digests(expected)
         require(verified==expected,"pending: migration copy mismatch")
-        unresolved,link_counts,mapped,link_audit = check_links(app,new,copied,complete,verified)
+        unresolved,link_counts,mapped,pins,link_audit = check_links(app,new,copied,complete,verified)
         result = receipt(report,review_sha256,copied,excluded,complete,revision,index_revision,
                          unindexed,unresolved,summary if review else {})
         if conversion:
@@ -565,6 +595,7 @@ def migrate(r,app,report,destination,review_sha256,rescan,*,review=None):
         if "biography" in report:
             result["biography"] = report["biography"]["summary"]
         result.update(link_summary=link_counts,local_references=mapped,link_audit=link_audit,
+                      document_links=pins,relocated_references=relocated_references(copied,mapped),
                       text_summary=app.load("onboard_text",r.ROOT).text_summary(details),
                       metadata_only=sum(bool(x.get("metadata_only")) for x in details))
         if any(x["kind"]=="archived_tree" for x in copied):

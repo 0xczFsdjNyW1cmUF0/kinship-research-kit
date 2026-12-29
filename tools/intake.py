@@ -380,6 +380,7 @@ def brief(report,local):
             details = state["relationships"]
             result["relationships"] = {k:details[k] for k in ("corrected","reversed")}
         result.update(link_summary=state.get("link_summary"),metadata_only=state.get("metadata_only"),
+                      document_links=state.get("document_links"),ready_scope=state.get("ready_scope"),
                       text_summary=state.get("text_summary"),
                       progress=state.get("progress"),migration_status=state.get("status"),
                       receipt_sha256=state.get("receipt_sha256"),
@@ -554,4 +555,6 @@ def main(args,r,app,recheck,policy_sha256=None):
                   local_work_ready=bool(state["ready"] and status["local_work_ready"]),
                   transfer_verified=status["transfer_verified"],optional_review=status["optional_review"],
                   local_evidence=probe)
+    if (status.get("document_links") or {}).get("requires_review"):
+        return finish("review_document_links",settings+["project","open","--json"],code)
     return finish("review_local_evidence",settings+["local-first","--with-document","--json"],code)

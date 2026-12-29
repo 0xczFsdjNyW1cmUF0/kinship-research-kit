@@ -384,7 +384,7 @@ def lookup(argv):
     p.add_argument("terms",nargs="*")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--person")
-    mode.add_argument("--claim",action="append")
+    mode.add_argument("--claim",action="append",help="repeat for up to 32 distinct claim IDs")
     mode.add_argument("--file",nargs=2,metavar=("FILE","SHA256"))
     mode.add_argument("--event",action="append",nargs=2,metavar=("XREF","TAG"))
     mode.add_argument("--follow",action="store_true")
@@ -531,6 +531,12 @@ def main():
                 or health["network_authorized"] or not {"project","investigate"}<=set(health["commands"])):
             print(json.dumps(dict(schema=1,ready=False,network_authorized=False,next_action="check_doctor")))
             return 2
+    if (a.command=="research" and a.args[:1]==["prepare"] and "--json" in a.args
+            and any(arg.partition("=")[0]=="--also" for arg in a.args)):
+        flow=load("project_flow",CODE)
+        invalid=flow.check_claim_batch(flow.options("prepare",a.args[1:],None))
+        if invalid:
+            return invalid
     root,pin=profile(a.profile) if a.profile else (a.workspace,None)
     r=plan=None
     if (a.command=="research" and "--json" in a.args and not {"-h","--help"}.intersection(a.args)
@@ -545,9 +551,9 @@ def main():
             if plan is None:
                 return 2
         else:
-            plan,missing=flow.read_plan(r)
+            plan,problems=flow.read_plan(r)
             if plan is None:
-                return flow.stopped("invalid_plan",missing_fields=missing)
+                return flow.stopped("invalid_plan",**problems)
             if not plan["people"] or not (opts.claim or "").strip():
                 return flow.stopped("manual_claim_link_required")
     scan = None

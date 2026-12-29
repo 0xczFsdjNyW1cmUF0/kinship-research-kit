@@ -107,8 +107,8 @@ def read_input(a,r,load):
             try:
                 r.review["validate_plan"](plan,r.events,r.UNSAFE_CARD)
             except (TypeError,ValueError):
-                missing=sorted(r.review["PLAN"]-plan.keys()) if type(plan) is dict else []
-                raise Stop("invalid_plan","correct_search_plan",missing_fields=missing,item=index) from None
+                problems=r.review["plan_problems"](plan,r.events,r.UNSAFE_CARD)
+                raise Stop("invalid_plan","correct_search_plan",item=index,**problems) from None
             require(plan["people"],"manual_claim_link_required","select_or_link_claim_manually",item=index)
             requests.append(dict(reader=reader,claim=row["claim"],registered=row["registered"],plan=plan))
         if not recording and a.progress:

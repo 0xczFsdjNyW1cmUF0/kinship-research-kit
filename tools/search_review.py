@@ -464,15 +464,38 @@ def brief_check(result):
         result["details_omitted"] |= len(candidates) > 3
 
 
+def plan_field(name, value, validators, unsafe):
+    if name in ("people","variants"):
+        return validators["strings"](value,unsafe)
+    return validators["identifier" if name=="resource" else "text"](value,unsafe)
+
+
+def plan_problems(plan, validators, unsafe):
+    """Report only fixed field names. Neither keys nor values from the input are safe to echo."""
+    problems=dict(missing_fields=[],invalid_fields=[])
+    if not isinstance(plan,dict):
+        return dict(problems,reason="expected_plan_object")
+    fields=PLAN.union(SCOPE)
+    problems["missing_fields"]=sorted(PLAN-plan.keys())
+    if plan.keys()-fields:
+        problems["reason"]="unexpected_fields"
+    for name in sorted(fields.intersection(plan)):
+        try:
+            plan_field(name,plan[name],validators,unsafe)
+        except (ValueError,TypeError):
+            problems["invalid_fields"].append(name)
+    if "resource" in problems["invalid_fields"]:
+        problems["requirements"]=dict(resource="identifier_letters_digits_underscore_dot_hyphen")
+    return problems
+
+
 def validate_plan(plan, validators, unsafe):
     """Validate the fixed request schema without opening any case or inventory."""
     require = validators["require"]
     require(isinstance(plan,dict) and PLAN <= plan.keys() <= PLAN.union(SCOPE),"invalid_plan")
-    for field in plan.keys()-{"people","variants"}:
-        validators["text"](plan[field],unsafe)
-    validators["identifier"](plan["resource"],unsafe)
-    validators["strings"](plan["variants"],unsafe)
-    return validators["strings"](plan["people"],unsafe)
+    for field in plan.keys()-{"people"}:
+        plan_field(field,plan[field],validators,unsafe)
+    return plan_field("people",plan["people"],validators,unsafe)
 
 
 def check(db, plan, validators, unsafe, reg):

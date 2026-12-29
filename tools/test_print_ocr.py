@@ -38,6 +38,50 @@ class PrintOCR(unittest.TestCase):
         with patch.object(Path, "is_file", return_value=False):
             self.assertEqual(self.ocr["probe"]()["status"],"unavailable")
 
+    def test_isolation_failure_is_private_and_never_cached(self):
+        from types import SimpleNamespace
+        module=runpy.run_path(str(Path(__file__).with_name("local_index.py")))
+        args=SimpleNamespace(manifest="test.tsv",first=1,last=1,word=None)
+        deny=b"sandbox-exec: sandbox_apply: Operation not permitted\n"
+        def exit_with(code,stderr):
+            return subprocess.CalledProcessError(code,["/usr/bin/sandbox-exec"],stderr=stderr)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            cache=root/".local-index"
+            cache.mkdir(mode=0o700)
+            data={"test.tsv":b"1\tprint.png\tprint\n","print.png":b"\x89PNG\r\n\x1a\ntest"}
+            for failure,expected in (
+                    (exit_with(71,deny),"ocr_sandbox_denied"),
+                    (exit_with(1,deny),"ocr_sandbox_denied"),
+                    (PermissionError(1,"private","/usr/bin/sandbox-exec"),"ocr_sandbox_denied"),
+                    (exit_with(1,b"private: Operation not permitted"),"ocr_failed"),
+                    (exit_with(1,b"private: "+deny),"ocr_failed"),
+                    (exit_with(3,b"private"),"ocr_unavailable"),
+                    (exit_with(2,b"private"),"ocr_invalid_image"),
+                    (None,"ocr_invalid_image")):
+                if failure is None:
+                    data["print.png"]=b"private"
+                output=io.StringIO()
+                with self.subTest(expected=expected), patch.object(sys,"platform","darwin"), \
+                        patch.object(os,"uname",create=True,return_value=SimpleNamespace(release="test")), \
+                        patch.dict(module["batch"].__globals__,ROOT=root,CACHE=cache,read=data.__getitem__,
+                                   check_disk=lambda:10**10), \
+                        patch.dict(module["ocr"],probe=lambda:dict(status="probe-on-use")), \
+                        patch.object(subprocess,"run",side_effect=failure) as spawn, \
+                        contextlib.redirect_stdout(output):
+                    self.assertEqual(module["batch"](args),2)
+                    result=json.loads(output.getvalue().splitlines()[-1])
+                    self.assertEqual(result["error"],expected)
+                    self.assertFalse(result["finished"])
+                    self.assertNotIn("private",output.getvalue())
+                    self.assertFalse(list(cache.rglob("*.json")))
+                    if failure is not None:
+                        self.assertEqual(spawn.call_count,1)
+                        self.assertIn("(deny network*)",spawn.call_args.args[0][2])
+                        self.assertEqual(spawn.call_args.kwargs["stderr"],subprocess.PIPE)
+                    else:
+                        spawn.assert_not_called()
+
     def test_missing_models(self):
         # Exercise real discovery and batch handling without changing system files.
         from types import SimpleNamespace

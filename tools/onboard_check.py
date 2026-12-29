@@ -376,6 +376,11 @@ def check(r,app,receipt_path,digest,destination):
                            all(row["reason"] in {"unsupported","invalid_tree","review_unknown_format"}
                                or not move.needs_review(row,history) for row in excluded))
     transfer_verified = copies_verified and manual <= gaps
+    # A receipt is user-supplied. Rebuild the summary from the reviewed inputs
+    # only when the current source, routing and destination copies still match.
+    links,moved = None,[]
+    if copies_verified and fresh["sha256"]==receipt["sha256"]:
+        _,links,moved = move.predict_links(app,r,dict(copy=expected,complete_registers=complete),resume=True)
     # A verified notes-only workspace can support place research independently.
     # Never turn that narrower result into a complete register migration.
     place_work_ready = (copies_verified and manual <= gaps | {"no_complete_case"}
@@ -398,11 +403,13 @@ def check(r,app,receipt_path,digest,destination):
                              "review_exclusions_and_reconcile_newer_versions",
                              "inspect_reconciled_source_and_review_new_digest",
                              "migrate_only_to_a_new_directory","verify_new_receipt"]
+    followup = "review_document_links" if links and links["requires_review"] else "complete"
     return dict(schema=1,selected_set=receipt.get("selected_set"),case_imported=receipt["case_imported"],
+                ready_scope="transfer_only",document_links=links,relocated_references=moved,
                 status="verified" if ready else "partial",ready=ready,
                 local_ready=local_ready,local_work_ready=local_ready and transfer_verified and not blockers,
                 optional_review=attention["deferred"],
-                next_action="complete" if ready else plan[0],plan=plan,
+                next_action=followup if ready else plan[0],plan=plan,
                 progress=dict(copied=len(copied),matched=matched,excluded=len(excluded)),
                 transfer_verified=transfer_verified,place_work_ready=place_work_ready,
                 attention=attention,exclusion_summary=exclusion_summary(excluded),

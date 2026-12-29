@@ -728,8 +728,8 @@ def main(args, r, app, recheck, *, isolate=False, defer_tree=False, selective=Fa
                      overlap={k:v for k,v in data["overlap"].items() if k!="candidates"})
     if "routing" in data:
         routing = data["routing"]
-        predicted = app.load("onboard_move",r.ROOT).predict_links(app,r,routing)
-        brief["plan"] = dict(predicted_unresolved_links=predicted,
+        predicted,links,_ = app.load("onboard_move",r.ROOT).predict_links(app,r,routing)
+        brief["plan"] = dict(predicted_unresolved_links=predicted,document_links=links,
                              copy=len(routing["copy"]), bytes=sum(x["bytes"]*(1+int("registered_copy" in x)) for x in routing["copy"]),
                              excluded=len(routing["excluded"])+len(data["excluded"]),
                              renamed=sum(x["path"]!=x["destination"] for x in routing["copy"]),

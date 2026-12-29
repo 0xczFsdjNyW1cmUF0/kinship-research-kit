@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 
 
 HELPERS = {
@@ -12,6 +13,44 @@ HELPERS = {
     "spreadsheets": ({".xlsx",".xls",".ods"}, "inspect_nonregister_workbooks", "host_catalog"),
     "documents": ({".docx",".doc",".odt"}, "inspect_document_layout_locally", "host_catalog"),
 }
+
+
+# The host runs its reviewed installation. Only process outcomes are accepted here.
+ANALYZER_MODULES = frozenset("""
+analyze_births analyze_marriages brick_walls cause_of_death check_first_child
+check_nameday data_quality epidemic_detection find_namesakes generation_stats
+godparent_network inbreeding longevity marriage_patterns migration_analysis
+multiple_marriages name_trends occupation_analysis orphan_analysis patronymic_check
+replacement_names sibling_analysis surname_analysis timeline_export tree_statistics
+twin_detection validate_dates war_impact witness_analysis
+""".split())
+
+
+def analyzer_summary(unique_object):
+    report=dict(schema=1,skill="genealogy-analyzer",complete=False,verified_by_kit=False,
+                network_authorized=False,executed_by_kit=False)
+    try:
+        raw=sys.stdin.read(16385)
+        if len(raw)>16384:
+            raise ValueError
+        data=json.loads(raw,object_pairs_hook=unique_object)
+        if (not isinstance(data,dict) or data.keys()!={"schema","modules"}
+                or type(data["schema"]) is not int or data["schema"]!=1):
+            raise ValueError
+        codes=data["modules"]
+        if (not isinstance(codes,dict) or not codes.keys()<=ANALYZER_MODULES
+                or not all(type(code) is int for code in codes.values())):
+            raise ValueError
+    except (ValueError,RecursionError):
+        report.update(error="invalid_analyzer_report",next_action="check_module_names_and_exit_codes")
+    else:
+        missing=sorted(ANALYZER_MODULES-codes.keys())
+        failed=sorted(key for key,code in codes.items() if code)
+        report.update(missing=missing,failed=failed,passed=len(codes)-len(failed),
+                      complete=not (missing or failed),
+                      next_action="review_analyzer_failures" if missing or failed else "review_analyzer_findings")
+    print(json.dumps(report,sort_keys=True))
+    return 0 if report["complete"] else 2
 
 
 def local(name,root,reader):
@@ -45,6 +84,8 @@ def inventory(suffixes,root,reader,available=None):
         else:
             action = "review_installation"
         row = dict(skill=name,purpose=reason,status=status,action=action,provider=provider)
+        if name=="genealogy-analyzer":
+            row.update(executed_by_kit=False,report_argv=["project","helpers","--analyzer-results-stdin","--json"])
         if action=="offer_after_source_review" and name=="genealogy-analyzer":
             row["source_to_review"] = "tamvodopad/claude-code-skill-genealogy-analyzer"
         rows.append(row)
@@ -57,8 +98,14 @@ def main(args,r,app,recheck):
     p.add_argument("--json",required=True,action="store_true")
     p.add_argument("--group")
     p.add_argument("--available",nargs="*",choices=tuple(HELPERS))
+    p.add_argument("--analyzer-results-stdin",action="store_true",
+                   help='summarize host exit codes only, e.g. {"schema":1,"modules":{"data_quality":0}}')
     a = p.parse_args(args)
     recheck()
+    if a.analyzer_results_stdin:
+        if a.group is not None or a.available is not None:
+            p.error("keep analyzer results separate from discovery")
+        return analyzer_summary(r.unique_object)
     scan,existing,groups = app.load("register_sync",r.ROOT).discover(r,app)
     intake = app.load("intake",r.ROOT)
     if a.group is not None and not r.case_format["REQUIRED"].issubset(groups.get(a.group,())):

@@ -432,16 +432,42 @@ def vision_data(raw):
 ocr = runpy.run_path(str(Path(__file__).with_name("print_ocr.py")))
 
 
+class InvalidImage(ValueError):
+    pass
+
+
+def ocr_failure(exc, apple):
+    """Classify only known adapter failures. Never expose a child process diagnostic."""
+    if isinstance(exc,InvalidImage):
+        return "ocr_invalid_image"
+    if apple:
+        if isinstance(exc,PermissionError) and exc.filename=="/usr/bin/sandbox-exec":
+            return "ocr_sandbox_denied"
+        if isinstance(exc,FileNotFoundError) and exc.filename in ("/usr/bin/sandbox-exec","/usr/bin/swift"):
+            return "ocr_unavailable"
+        if isinstance(exc,subprocess.CalledProcessError):
+            if (exc.returncode in (1,71) and (exc.stderr or b"").strip() in (
+                    b"sandbox-exec: sandbox_apply: Operation not permitted",
+                    b"sandbox-exec: sandbox_apply: Permission denied")):
+                return "ocr_sandbox_denied"
+            # Exit codes reserved by vision_local.swift.
+            if exc.returncode==2:
+                return "ocr_invalid_image"
+            if exc.returncode==3:
+                return "ocr_unavailable"
+    return "ocr_failed"
+
+
 def vision(name,word=None,*,tesseract=None,expected=None,include_lines=False):
     if check_disk()<=5*1024**3:
         raise ValueError("low disk: stop batch, coordinate before proceeding")
     if Path(name).suffix.lower() not in ('.jpg','.jpeg','.png'):
-        raise ValueError("local PNG/JPEG required")
+        raise InvalidImage("local PNG/JPEG required")
     data=read(name)
     if expected is not None and sha(data)!=expected:
         raise ValueError("changed print image")
     if not data.startswith((b'\xff\xd8\xff',b'\x89PNG\r\n\x1a\n')):
-        raise ValueError("invalid image signature")
+        raise InvalidImage("invalid image signature")
     if tesseract:
         engine = tesseract[2]
     else:
@@ -461,7 +487,8 @@ def vision(name,word=None,*,tesseract=None,expected=None,include_lines=False):
             result = vision_data(json.dumps(ocr["recognize"](data, tesseract)))
         else:
             response=subprocess.run(['/usr/bin/sandbox-exec','-p','(version 1)(allow default)(deny network*)',
-                                     '/usr/bin/swift',str(helper)],input=data,stdout=subprocess.PIPE,check=True)
+                                     '/usr/bin/swift',str(helper)],input=data,stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE,check=True)
             result=vision_data(response.stdout)
         result.update(source_sha256=digest,engine=engine)
         import tempfile
@@ -519,12 +546,8 @@ def batch(a):
             result = (vision(records[n],a.word,tesseract=engine) if engine else
                       vision(records[n],a.word))
         except (OSError, ValueError, subprocess.CalledProcessError) as exc:
-            missing = (not engine and
-                       (isinstance(exc, FileNotFoundError) and exc.filename in
-                        ("/usr/bin/sandbox-exec", "/usr/bin/swift")
-                        or isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 3))
             print(json.dumps(dict(frame=n,finished=False,visual="unverified",
-                                  error="ocr_unavailable" if missing else "ocr_failed")))
+                                  error=ocr_failure(exc,engine is None))))
             return 2
         key=result['cache']
         if key in seen:
