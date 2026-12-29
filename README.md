@@ -51,24 +51,24 @@ Use Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-u
 
 ## What goes into the agent’s context
 
-**24 fictional search plans, one short reply.** Kit returned the remaining intervals and event IDs in **826 tokens**. The skill’s coverage report used **6,075 tokens** and required a separate calculation. Both workflows found 9 repeats, 3 holds and 12 open searches. For this small log the skill plus that calculation was faster, 0.30 s versus 1.14 s.
+**24 fictional search plans, one short reply.** In a trial with skill 1.84.0, Kit returned the remaining intervals and event IDs in **826 tokens**. The skill’s coverage report used **6,075 tokens** and required a separate calculation. Both workflows found 9 repeats, 3 holds and 12 open searches. For this small log the skill plus that calculation was faster, 0.30 s versus 1.14 s.
 
 **What the whole task cost.** In one blind trial both agents got all 24 answers right. The skill alone took 30 s and 115,196 total tokens. With Kit it took 55 s and 267,399 tokens, including setup checks and a second pass over the log. A shorter reply only helps if the agent can use it without rereading everything. [Method and limits](examples/research-benchmark.md#checking-24-search-plans)
 
 <details>
 <summary>Reproduce the file search comparison on 1,000 to 50,000 documents</summary>
 
-On a shared Debian x86-64 VM, we ran two known terms in a single pass and five questions in sequence. The first three columns after the file count show response tokens including the same skill output. Times are median milliseconds over two runs, including startup and Kit verification. Each method returned the same matches. Index creation is excluded.
+We tested Kit RC.5 with skill 1.91.0 on a shared Debian x86-64 VM. We ran two known terms in a single pass and five questions in sequence. The first three columns after the file count show response tokens including the same skill output. Times are median milliseconds over two runs, including startup and Kit verification. Each method returned the same matches. Index creation is excluded.
 
 | Files | Full files | Lines | Kit | Scan | Kit batch | 5 scans | Kit session |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 76 | 345 | 364 | 436 |
-| 10000 | 5071 | 717 | 889 | 513 | 1715 | 2595 | 2079 |
-| 50000 | 5071 | 717 | 889 | 3243 | 7437 | 13477 | 10516 |
+| 1000 | 4951 | 711 | 877 | 82 | 410 | 366 | 456 |
+| 10000 | 5071 | 717 | 889 | 527 | 1417 | 2509 | 2208 |
+| 50000 | 5071 | 717 | 889 | 1783 | 6484 | 9252 | 6520 |
 
-<!-- KRK benchmark 0.1.0-rc.4 -->
+<!-- KRK benchmark 0.1.0-rc.5 -->
 
-For five questions, one verified session took **20% less time at 10,000 files and 22% less at 50,000** than five direct scans. At 1,000 files, direct scans were faster (364 vs. 436 ms). A single scan for two known terms won at all three sizes. Kit returned **about 82% fewer response tokens** than sending whole matching files. A line filter returned fewer tokens still. Kit also reports the revision and checks whether each matching file has changed. Results depend on the machine, load and archive. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
+For five questions, a verified Kit session took **12% less time at 10,000 files and 29.5% less at 50,000** than five direct scans. At 1,000 files, direct scans were faster (366 vs. 456 ms). For two known terms, a single direct scan won at every size. Kit used **about 82% fewer response tokens** than sending whole matching files. Returning only matching lines cost even fewer tokens. Kit also reports the revision and checks whether each matching file has changed. Results depend on the machine, load and archive. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
 
 </details>
 
