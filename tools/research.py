@@ -42,6 +42,17 @@ REGISTERS = {"registers/"+name: kind for name, kind in case_format["TABLES"].ite
 REGISTERS["registers/search-register.csv"] = "search"
 # Keep correspondence out of skill SQL projections, evidence and search coverage.
 TRACKED_REGISTERS = {**REGISTERS, case_format["REQUESTS"]:"requests"}
+# Keep every line in integrity checks and explicit reads, including archived
+# correspondence. General search must exclude it before LIMIT and OFFSET.
+SEARCHABLE = "instr('/'||lower(v.path),'/requests/')=0"
+
+
+def check_journal_scope(scan=None):
+    if scan is None:
+        scan = dict(files=set(), issues={}, directories={})
+        boundary["workspace"](ROOT,scan)
+    if scan["issues"] or case_format["request_path"](scan["files"],"registers")!=case_format["REQUESTS"]:
+        raise ValueError("unverified request journal scope")
 
 
 def validate_register(key, data, prior=None):
@@ -102,7 +113,8 @@ def paths(existing=()):
         for f in sorted(files):
             key=prefix+f
             if Path(f).suffix.lower() in ('.md','.markdown') or key in REGISTERS or key in case_format["EXTRA"]:
-                if key in existing or eligible(key):
+                if key in existing or (eligible(key) and
+                        (key==case_format["REQUESTS"] or not case_format["private_request"](key))):
                     yield key
 def canonical(key):
     return unicodedata.normalize("NFD",key).casefold()
@@ -597,6 +609,8 @@ def verify_live_documents(files,retired,archived):
 def init(*, original_relations=None):
     """Create the immutable baseline of a fresh workspace."""
     if DB.exists() or ZIP.exists(): raise ValueError('already initialized')
+    if os.path.lexists(ROOT/case_format["REQUESTS"]):
+        check_journal_scope()
     stage=HOME/'initial.tmp'
     temp=ARCH/'initial.tmp'
     if any(p.exists() or p.is_symlink() for p in (stage,temp,DB,ZIP)): raise ValueError('occupied')
@@ -656,6 +670,9 @@ def ingest(db, author, expected, approved=None, *, preview=False, confirm_loss=N
         if revision(db) != expected:
             raise ValueError('revision conflict')
         check_document_paths(db, (k for k,_ in approved))
+        journal = any(k==case_format["REQUESTS"] for k,_ in approved)
+        if journal:
+            check_journal_scope()
         # Review all register losses before staging any writes. Other documents
         # still need just two reads, regardless of the size of the batch.
         for key, checksum in approved:
@@ -706,6 +723,8 @@ def ingest(db, author, expected, approved=None, *, preview=False, confirm_loss=N
         for key, checksum in approved:
             if sha(read(key,exact=True)) != checksum:
                 raise ValueError('concurrent change '+key)
+        if journal:
+            check_journal_scope()
     if preview:
         print(json.dumps(dict(schema=1, revision=expected, changed=changes, registers=registers,
                               loss_sha256=loss, references_checked=checked, written=False)))
@@ -892,6 +911,8 @@ def workspace_id():
 def drift(db, scan):
     if scan is None:
         raise ValueError("checked workspace scan required")
+    if case_format["REQUESTS"] in scan["files"]:
+        check_journal_scope(scan)
     db.execute("begin")
     with contextlib.redirect_stdout(io.StringIO()):
         files, retired = verify_snapshot(db, False)
@@ -917,6 +938,8 @@ def drift(db, scan):
         if issues and (key in issues or any(p.as_posix() in issues for p in Path(key).parents)):
             continue
         if key in retired or not eligible(key):
+            continue
+        if key not in files and key!=case_format["REQUESTS"] and case_format["private_request"](key):
             continue
         pending.discard(key)
         candidates.append(key)
@@ -1192,6 +1215,7 @@ def structured_search(db,a,rev,retired,*,batch=False,checked=None):
     else:
         condition = "lines match ?"
         params.append('"'+a.term.replace('"','""')+'"')
+    condition += " and "+SEARCHABLE
     if a.path:
         condition += " and v.path=?"
         params.append(a.path)
@@ -1408,10 +1432,10 @@ def literal_pages(db,args,retired):
     pages = [dict(rows=[],offset=args.offset,limit=args.limit,next_offset=None) for _ in terms]
     remaining = [args.offset]*len(terms)
     active = set(range(len(terms)))
-    sql = "select v.path,v.id,v.body,v.digest from versions v join current c on c.id=v.id"
+    sql = "select v.path,v.id,v.body,v.digest from versions v join current c on c.id=v.id where "+SEARCHABLE
     params = ()
     if args.path:
-        sql += " where v.path=?"
+        sql += " and v.path=?"
         params = (args.path,)
     for key,vid,body,digest in db.execute(sql+" order by v.id desc",params):
         live = None
@@ -1802,7 +1826,7 @@ def _page(db,a,rev,stream,retired):
             cond='lines match ?'
             params.append('"'+a.term.replace('"','""')+'"')
         sql="""select v.path,v.id,lines.num,lines.body from lines
-               join current c on c.id=lines.vid join versions v on v.id=c.id where """+cond
+               join current c on c.id=lines.vid join versions v on v.id=c.id where """+cond+" and "+SEARCHABLE
         if a.path:
             sql+=' and v.path=?'
             params.append(a.path)

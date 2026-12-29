@@ -369,6 +369,13 @@ def other_roots(names, selected="registers", *, trees=True):
     return roots
 
 
+def private_request(key):
+    """Only the fixed case journal can migrate. Never mine a correspondence folder."""
+    parts = Path(key).parts
+    return bool(parts) and (parts[-1].casefold()=="request-register.csv" or
+                            any(part.casefold()=="requests" for part in parts[:-1]))
+
+
 def request_path(names,directory):
     """Resolve the one journal belonging to a flat or nested register group."""
     root = group_root(directory)
@@ -413,6 +420,7 @@ def scan(source, load, boundary, check_folder, *, inspect_json=False, package=Fa
     if nested and names.intersection(TABLES):
         raise ValueError("ambiguous register layout")
     prefix = "registers/" if nested else ""
+    request_path(names,"registers" if nested else ".")
     roots = other_roots(names,"registers" if nested else ".")
     if Path(".") in roots:
         raise ValueError("ambiguous register spelling or layout")

@@ -110,6 +110,10 @@ def routing(r, app, report):
                 other.is_relative_to(root) and path.is_relative_to(other) for other in foreign):
             return None,"outside_selected_case"
         rel = path.relative_to(root)
+        if kind=="request_journal":
+            if complete and rel.as_posix()==r.case_format["REQUESTS"] and "requests" in group:
+                return rel,None
+            return None,"unassigned_request_journal"
         if kind=="other_register":
             return Path("unassigned-registers")/rel,None
         if "originals" in (x.casefold() for x in rel.parts[:-1]):

@@ -369,6 +369,9 @@ class RegisterSync(unittest.TestCase):
 
     def test_legacy_search_conversion(self):
         import csv
+        fixture = test_case.RequestJournal
+        journal = fixture.write_journal(self.src)
+        original = journal.read_bytes()
         log = self.src/"search-log.csv"
         raw = ('search_id,date,query,result_status,artifact_ids,notes\r\n'
                'L1,1900,"Иван, Пётр",negative,A1,"first\r\nsecond"\r\n'
@@ -384,6 +387,12 @@ class RegisterSync(unittest.TestCase):
         self.assertEqual((conversion["converted"],conversion["unparsed"]), (3,1))
         self.assertFalse(conversion["coverage_complete"])
         self.assertTrue(conversion["importable"])
+        self.assertIn("converted/"+fixture.name,group["derived"])
+        journal.write_bytes(original.replace(b",A1,",b",A9,"))
+        issue = self.sync(*args,root=self.src)["groups"][0]
+        self.assertFalse(issue["search_conversion"]["importable"])
+        self.assertNotIn("converted/"+fixture.name,issue["derived"])
+        journal.write_bytes(original)
         log.write_bytes(raw.replace(b",A1,",b",A9,"))
         self.assertFalse(self.sync(*args,root=self.src)["groups"][0]["search_conversion"]["importable"])
         self.cli("sync-registers","--json",*args,"--apply",preview["plan_sha256"],root=self.src,ok=False)
@@ -402,9 +411,36 @@ class RegisterSync(unittest.TestCase):
         self.assertEqual(rows[0]["research_goal"],"Иван, Пётр")
         self.assertEqual(rows[1]["result_status"],"")
         self.assertEqual(rows[2]["file"],"a.txt")
-        self.cli("case","inspect",converted.parent,"--json",root=self.src)
+        report = json.loads(self.cli("case","inspect",converted.parent,"--json",root=self.src))
+        self.assertEqual(report["requests"]["events"],3)
+        preserved = converted.parent/fixture.name
+        self.assertEqual(preserved.read_bytes(),original)
+        preserved.write_bytes(original.replace(b"alpha",b"delta"))
+        self.assertIn("STOP",self.cli("sync-registers","--json",*verify,root=self.src,ok=False))
+        preserved.write_bytes(original)
+        extra = preserved.parent/"unreviewed.txt"
+        extra.write_text("extra")
+        self.assertIn("STOP",self.cli("sync-registers","--json",*verify,root=self.src,ok=False))
+        extra.unlink()
         converted.write_bytes(raw)
         self.assertIn("STOP",self.cli("sync-registers","--json",*verify,root=self.src,ok=False))
+
+    def test_partial_history_keeps_malformed_journal_inert(self):
+        root = self.src/"backup-1"
+        journal = test_case.RequestJournal.write_journal(root)
+        journal.write_bytes(b"bad header\nPrivateDistrict\n")
+        name = "person-register.csv"
+        shutil.copyfile(self.src/name,root/name)
+        args = ("--all","--into",self.w)
+        preview = self.sync(*args,root=self.src)
+        group = next(g for g in preview["groups"] if g["directory"]=="backup-1")
+        self.assertEqual(group["historical"]["classification"],"partial")
+        self.assertNotIn("PrivateDistrict",str(preview))
+        result = self.sync(*args,"--apply",preview["plan_sha256"],root=self.src,ok=False)
+        self.assertTrue(self.sync(*args,"--verify",result["receipt_sha256"],root=self.src,
+                                  ok=False)["preservation_verified"])
+        kept = self.w/group["destination"]/"request-register.csv.data"
+        self.assertEqual(kept.read_bytes(),journal.read_bytes())
 
     def test_historical_rows(self):
         name = "person-register.csv"

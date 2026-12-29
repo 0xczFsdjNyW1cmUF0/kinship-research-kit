@@ -19,7 +19,7 @@ def document_filter(r,app,index,move):
     def allowed(key,tree=False,*,registered_tree=False):
         path = Path(key)
         if (key in r.REGISTERS or path.name.casefold() in r.case_format["TABLES"] or
-                "/".join(path.parts[-2:]).casefold()==r.case_format["REQUESTS"] or
+                r.case_format["private_request"](key) or
                 path.stem.casefold() in controls or
                 path.name.casefold() in r.boundary["POLICY_NAMES"] or
                 any(p.startswith(".") or (p.casefold() in skip and not (registered_tree and tree and p=="originals")) for p in path.parts)):

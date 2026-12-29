@@ -948,11 +948,56 @@ class RequestJournal(unittest.TestCase):
         for key in TABLES:
             (self.src/key).rename(folder/key)
         raw = self.journal().read_bytes()
+        (self.src/"requests"/"message.md").write_text("PrivateDistrict, Village 1900")
         args = ("project","open","--into",self.w,"--brief","--json")
         plan = json.loads(self.cli(*args,root=self.src))
         self.cli(*args,*plan["append_argv"],root=self.src)
         self.assertEqual((self.w/self.name).read_bytes(),raw)
+        self.assertFalse(any(self.w.rglob("message.md")))
+        self.assertEqual(json.loads(self.cli("store","search","PrivateDistrict","--json"))["rows"],[])
         self.assertEqual(json.loads(self.cli("case","audit","--json"))["requests"]["questions"],2)
+
+    def test_request_privacy_before_pagination(self):
+        self.journal()
+        (self.src/"case-intake.yaml").write_text("district: PrivateDistrict\n")
+        self.create()
+        self.assertIn("PrivateDistrict",self.cli("store","read",self.name,"--raw"))
+        for extra in ((),("--literal",),("--unordered",)):
+            reply = json.loads(self.cli("store","search","PrivateDistrict","--limit","1","--json",*extra))
+            self.assertEqual([x["key"] for x in reply["rows"]],["case-intake.yaml"])
+            self.assertIsNone(reply["next_offset"])
+        for args in (("lookup","PrivateDistrict"),("store","search","PrivateDistrict"),
+                     ("store","search","PrivateDistrict","--literal","--also","M1","--json"),
+                     ("store","search-session"),("lookup","--session")):
+            data = '{"term":"PrivateDistrict"}\n' if "session" in args[-1] else None
+            text = self.cli(*args,stdin=data)
+            self.assertIn("case-intake.yaml",text)
+            self.assertNotIn("request-register.csv",text)
+            self.assertNotIn("Village",text)
+        for extra in ((),("--history","--documents")):
+            report = self.home/("historical" if extra else "current")
+            text = self.cli("project","places","--discover","--report",report,"--json",*extra)
+            for value in (text,*(path.read_text() for path in report.glob("*.jsonl"))):
+                self.assertNotIn("request-register.csv",value)
+                self.assertNotIn("Village",value)
+
+    def test_request_active_import_rechecks_ownership(self):
+        self.create()
+        base = self.cli("store","status").split()[1]
+        path = self.journal(self.w)
+        args = ("store","import","--base",base,"--author","tester","--file",
+                self.name,sha256(path.read_bytes()).hexdigest())
+        self.cli(*args,"--preview")
+        sync = ("sync-registers","--group","registers","--json")
+        plan = json.loads(self.cli(*sync))
+        for name in TABLES:
+            (path.parent/name).write_bytes((self.src/name).read_bytes())
+        for option in (("project","open","--json"),sync,(*sync,"--apply",plan["plan_sha256"]),
+                       (*args,"--preview"),args):
+            with self.subTest(command=option):
+                result = self.cli(*option,ok=False)
+                self.assertNotIn("PrivateDistrict",result)
+        self.assertEqual(self.cli("store","status").split()[1],base)
 
     def test_request_status_order_is_numeric_without_guessing_on_ties(self):
         events = self.events.splitlines(keepends=True)

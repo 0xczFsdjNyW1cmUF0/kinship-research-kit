@@ -171,6 +171,11 @@ def inventory(r, app, a, *, isolate=False, tree_diagnostics=None, biography=True
             ignored["unselected_case"] += 1
             continue
         kind = classification(path, tables, media, skip, controls)
+        if r.case_format["private_request"](key):
+            if kind=="document" and path.parts[-2:]==Path(r.case_format["REQUESTS"]).parts:
+                kind = "request_journal"
+            else:
+                kind = "private_or_reserved"
         if kind in {"private_or_reserved", "instructions"}:
             ignored[kind] += 1
             continue
@@ -226,7 +231,7 @@ def inventory(r, app, a, *, isolate=False, tree_diagnostics=None, biography=True
             if not reader.useful(key,raw,r.UNSAFE_CARD):
                 files[-1]["no_research_signal"] = True
         counts[kind] += 1
-        if kind=="document" and path.parts[-2:]==Path(r.case_format["REQUESTS"]).parts:
+        if kind=="request_journal":
             journals[key] = digest
         elif not existing and kind=="document" and path.suffix.casefold()==".csv":
             budget -= len(raw)
@@ -238,7 +243,8 @@ def inventory(r, app, a, *, isolate=False, tree_diagnostics=None, biography=True
                 except ValueError:
                     inactive.add(key)
                 else:
-                    if fields.intersection(x.split()[0] for x in r.boundary["FIELDS"].values()):
+                    if fields.intersection(x.split()[0] for k,x in r.boundary["FIELDS"].items()
+                                           if k!="requests"):
                         inactive.add(key)
                         if len(path.parts)==1:
                             loose[key] = raw

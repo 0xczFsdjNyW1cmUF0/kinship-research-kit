@@ -195,8 +195,11 @@ def historical_rows(r, files, group, baseline):
             remaining -= len(str(line))+1
             require(remaining>=0,"historical review file too large")
             unique[name,digest]["lines"].append(line)
-    unreadable = [name for name in group["invalid"] if files[name].removeprefix(b"\xef\xbb\xbf").strip()]
-    classification = ("partial" if unreadable else "empty" if not seen else
+    # Correspondence is preserved separately and never diffed into review excerpts.
+    # Do not call a group empty or redundant when the journal remains unexamined.
+    partial = "request_journal" in group or any(
+        files[name].removeprefix(b"\xef\xbb\xbf").strip() for name in group["invalid"])
+    classification = ("partial" if partial else "empty" if not seen else
                       "uncompared" if not baseline else "unique" if unique else "predecessor")
     report = dict(classification=classification,baseline=baseline["directory"] if baseline else None,
                   rows=seen,matched=shared if baseline else None,unique=len(unique) if baseline else None,
@@ -204,7 +207,7 @@ def historical_rows(r, files, group, baseline):
     return report,b"".join(encode(item)+b"\n" for item in unique.values())
 
 
-def derive(r, group, entries, files):
+def derive(r, group, entries, files, journal):
     details,outputs = {},{}
     if LOG in group["invalid"]:
         result = convert_search(r,files[LOG])
@@ -214,6 +217,8 @@ def derive(r, group, entries, files):
             if unparsed:
                 outputs["search-log.unparsed.jsonl"] = unparsed
             candidate = {**files,LOG:converted}
+            if journal is not None:
+                candidate[r.case_format["REQUESTS"]] = journal
             try:
                 if "action" in conversion["formats"] or not conversion["converted"] and unparsed:
                     raise ValueError("activity history or unparsed rows only")
@@ -476,7 +481,7 @@ def inspect(r, app, target, recheck, include, recover_from=None, *, include_arch
         if current:
             require(files == {k:v for k,v in active.items() if k in fmt["EXCHANGE"]},
                     "active registers differ from the store")
-        # Keep the optional journal out of legacy search conversions and historical row matches.
+        # A separate pin keeps private rows out of historical comparisons.
         files.pop(fmt["REQUESTS"],None)
         # No user-controlled output directory names. Even identical sets stay separate.
         folder = "group-%04d" % ordinal
@@ -493,7 +498,7 @@ def inspect(r, app, target, recheck, include, recover_from=None, *, include_arch
     boundaries = entries + [dict(directory=key,mode="excluded") for key in scan["held_groups"]]
     for group in entries:
         if not group["references_valid"]:
-            details,outputs = derive(r,group,boundaries,checked_files(r,group))
+            details,outputs = derive(r,group,boundaries,checked_files(r,group),read_journal(r,group))
             group.update(details)
             total += sum(map(len,outputs.values()))
             del outputs
@@ -548,11 +553,14 @@ def write_groups(r, app, parent, plan):
             for name, raw in files.items():
                 app.write_new(folder / (name + ".data"), raw)
             if group.get("derived"):
-                details,outputs = derive(r,group,plan["groups"],files)
+                details,outputs = derive(r,group,plan["groups"],files,journal)
                 require(details["derived"]==group["derived"])
                 if group.get("search_conversion",{}).get("importable"):
                     (folder/"converted").mkdir(mode=0o700)
                     app.check_folder(folder/"converted")
+                    if journal is not None:
+                        (folder/"converted"/"requests").mkdir(mode=0o700)
+                        app.check_folder(folder/"converted"/"requests")
                 for name,raw in outputs.items():
                     app.write_new(folder/name,raw)
                 del outputs
@@ -641,7 +649,14 @@ def seal(r, app, parent, plan, *, published):
             require(set(os.listdir(folder))==names_in_group)
             if "converted" in names_in_group:
                 app.check_folder(folder/"converted")
-                require(set(os.listdir(folder/"converted"))==set(group["files"]))
+                expected = set(group["files"])
+                if "request_journal" in group:
+                    expected.add("requests")
+                    nested = folder/"converted"/"requests"
+                    app.check_folder(nested)
+                    require(set(os.listdir(nested))=={"request-register.csv"})
+                    require(derived["converted/"+r.case_format["REQUESTS"]]==group["request_journal"]["sha256"])
+                require(set(os.listdir(folder/"converted"))==expected)
             for name,digest in derived.items():
                 require(r.sha(target.read(name,exact=True,limit=MAX_GROUP))==digest)
             for name, digest in group["files"].items():

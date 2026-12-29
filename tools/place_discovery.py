@@ -132,6 +132,7 @@ def file_filter(r,app,*,reviewed_copies=()):
         if (path.name.casefold() in r.boundary["POLICY_NAMES"] or path.stem.casefold() in move.CONTROL
                 or path.name.casefold() in {"start-here-agents.md","kit-updates.md"}
                 or path.name.casefold() in r.case_format["TABLES"]
+                or r.case_format["private_request"](key)
                 or r.boundary["RECOVERY_BUNDLE"].fullmatch(path.parts[0]) and key not in reviewed_copies):
             return False
         if any(part.casefold() in skip or part.startswith(".") for part in path.parts):
