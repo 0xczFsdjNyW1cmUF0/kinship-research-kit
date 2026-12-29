@@ -24,7 +24,7 @@ DB=HOME/'research.sqlite'
 ZIP=ARCH/'markdown-initial.zip'
 # Retired files are forbidden in fresh workspaces.
 ARCHIVE_SIGNATURE=hashlib.sha256(b"{}").hexdigest()
-# Set only by the CLI on a fresh module for one read-only search invocation.
+# Set by the CLI on a fresh module for one read-only search or MCP process.
 SEARCH_ARCHIVE = None
 def sha(b):
     return hashlib.sha256(b).hexdigest()
@@ -565,23 +565,31 @@ def verify_documents(db,retired,live=True,*,pending_artifacts=None):
             raise ValueError("unexpected repair predecessor")
         files[key]=new
     if live:
-        drift=[]
-        archived = ({row[0] for row in db.execute("select path from archived_paths")}
-                    if db.execute("select 1 from sqlite_master where type='table' and name='archived_paths'").fetchone()
-                    else set())
-        permitted=check_inert_paths(files,retired,archived)
-        live_keys = list(paths(files))
-        if len(set(live_keys))!=len(live_keys):
-            raise ValueError("duplicate live path")
-        allowed = [k for k in live_keys if k not in retired or k in permitted]
-        digests = verified_digests(allowed)
-        for k in live_keys:
-            if k not in digests or digests[k]!=files.pop(k,None):
-                drift.append(k)
-        missing=set(files)-retired
-        if drift or missing:
-            raise ValueError(f"drift total={len(drift)+len(missing)} paths omitted; use store drift --json")
+        verify_live_documents(files,retired,archived_paths(db))
     return files
+
+
+def archived_paths(db):
+    return ({row[0] for row in db.execute("select path from archived_paths")}
+            if db.execute("select 1 from sqlite_master where type='table' and name='archived_paths'").fetchone()
+            else set())
+
+
+def verify_live_documents(files,retired,archived):
+    """Consume one manifest, retaining only retired entries missing from disk."""
+    drift=[]
+    permitted=check_inert_paths(files,retired,archived)
+    live_keys = list(paths(files))
+    if len(set(live_keys))!=len(live_keys):
+        raise ValueError("duplicate live path")
+    allowed = [k for k in live_keys if k not in retired or k in permitted]
+    digests = verified_digests(allowed)
+    for k in live_keys:
+        if k not in digests or digests[k]!=files.pop(k,None):
+            drift.append(k)
+    missing=set(files)-retired
+    if drift or missing:
+        raise ValueError(f"drift total={len(drift)+len(missing)} paths omitted; use store drift --json")
 
 
 def init(*, original_relations=None):
@@ -1848,10 +1856,12 @@ def positive(value):
     if not 1 <= n < 2**63: raise argparse.ArgumentTypeError('positive signed 64-bit number required')
     return n
 
-def context_page(text, rev, budget, cursor, partial):
+def context_page(text, rev, budget, cursor, partial, *, scope=None):
     """Bound the complete UTF-8 envelope, including escapes, cursor and newline."""
     text = boundary["safe"](text)
     signature = sha(text.encode("utf-8"))
+    if scope is not None:
+        signature = sha(json.dumps([scope,signature],separators=(",",":")).encode())
     def token(position):
         checksum = sha(f"{rev}:{signature}:{position}".encode())
         return f"{checksum}:{position}"

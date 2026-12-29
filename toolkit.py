@@ -643,7 +643,7 @@ def main():
         return
     check_folder(root)
     archive_pin = None
-    if a.command=="lookup_session" or (a.command == "store" and a.args[:1] in (["search"], ["search-session"])):
+    if a.command in ("lookup_session","mcp") or (a.command == "store" and a.args[:1] in (["search"], ["search-session"])):
         baseline, archive_pin = verified_archive(r)
     else:
         baseline = manifest(r)
