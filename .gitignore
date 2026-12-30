@@ -188,3 +188,5 @@
 !/tools/migrate.py
 !/tools/test_migrate.py
 !/tools/test_shift.py
+!/tools/checkpoints.py
+!/tools/shift.py

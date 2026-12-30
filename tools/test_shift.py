@@ -1,4 +1,10 @@
 """Synthetic, independent shifts. Never open a user's project or contact a service."""
+from contextlib import redirect_stdout
+from types import SimpleNamespace
+import io
+import runpy
+import sys
+import hashlib
 import json
 import os
 import shutil
@@ -22,6 +28,17 @@ class ShiftCase(unittest.TestCase):
         fields = "people resource locator query variants period range".split()
         self.plan = {k:self.event[k] for k in fields}
 
+    def interleave(self,hook,args,data=None):
+        app=SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
+        r=app.load("research",self.work)
+        flow=app.load("project_flow",self.work)
+        hook(app,r)
+        buf=io.TextIOWrapper(io.BytesIO(json.dumps(data).encode()))
+        with patch.object(sys,"stdin",buf),redirect_stdout(io.StringIO()) as out,buf:
+            code=flow.main("research",[*args,"--json"],r,app,lambda:None)
+        self.assertEqual(code,2,out.getvalue())
+        return json.loads(out.getvalue())
+
     def call(self,*args,body=None,rc=0,profile=False):
         return json.loads(self.cli(*args,"--json",data=json.dumps(body) if body is not None else "",
                                    rc=rc,profile=profile))
@@ -35,6 +52,24 @@ class Preparation(ShiftCase):
         result=self.call(*args,body=dict(self.plan,people=["P3"]),rc=2)
         self.assertEqual(result["reason"],"subject_mismatch")
         self.assertNotIn("review_sha256",self.cli(*args,"--json",data=json.dumps(self.plan),rc=1))
+
+    def test_current_revision_after_mid_preparation_change(self):
+        path=self.work/"registers/claims-register.csv"
+        with path.open("ab") as stream:
+            stream.write(b"C2,P1,new,hypothesis,low,A1,\n")
+        self.cli(*self.manifest(self.report()))
+        for i,extra in enumerate(([],["--also","C2","--brief"])):
+            def hook(app,r):
+                load=app.load
+                def before_local(name,root):
+                    if name=="local_first":
+                        (self.work/f"late-{i}.md").write_text("late")
+                        self.cli(*self.manifest(self.report()))
+                    return load(name,root)
+                app.load=before_local
+            result=self.interleave(hook,["prepare","--claim","C1",*extra])
+            self.assertEqual(result["error"],"revision_changed")
+            self.assertEqual(result["revision"],self.report()["revision"])
 
     def test_scoped_reasons_before_archive_and_documents(self):
         # An unrelated unreadable input must not mask a bad question.
@@ -164,3 +199,132 @@ class QueryPages(ShiftCase):
         self.call(*args,"a")
         self.call(*args,"b",rc=1)
         self.call("store","scratch",temp,"--cleanup",pin,"--reader","a")
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def canonical(obj):
+    return json.dumps(obj,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()
+
+
+class Checkpoints(ShiftCase):
+    def setUp(self):
+        super().setUp()
+        self.scratch=self.home/"worker"
+        self.pin=self.call("store","scratch",self.scratch,"--reader","a")["cleanup_sha256"]
+        self.identity=dict(source="gwar",query={"last_name":"Учебная"},entities=["chelovek_donesenie"])
+
+    def snap(self,n,total):
+        time="2026-01-02T03:04:05+03:00"
+        return dict(self.identity,fingerprint=digest(canonical(self.identity)),total=total,next_offset=n,
+                    hits=[dict(_id=str(i),_type="report",_index="gwar",_source={"name":str(i)}) for i in range(n)],
+                    started_at=time,captured_at=time,updated_at=time,blocked=None,
+                    coverage=dict(complete=n==total,retrieved_records=n,reported_total=total,limit=n,
+                                  reason="limit-reached" if n<total else "",
+                                  scope="returned-source-records-not-population-census"))
+
+    def invoke(self,*args,body=None,reader="a",edition="v1",rc=0):
+        return self.call("research","checkpoint","--scratch",self.scratch,"--reader",reader,"--receipt",self.pin,
+                         "--edition",edition,"--revision",str(self.rev),*args,
+                         body=self.identity if body is None else body,rc=rc,profile=True)
+
+    def store(self,data,name="seed.json",rc=0):
+        raw=canonical(data)
+        (self.scratch/name).write_bytes(raw)
+        args=["--remember",name,digest(raw),"--author","coordinator"]
+        plan=self.invoke(*args,rc=rc)
+        if rc:
+            return plan
+        self.assertFalse(plan["written"])
+        done=self.invoke(*args,"--apply",plan["plan_sha256"])
+        self.assertTrue(done["written"])
+        self.rev=done["revision"]
+        return done
+
+    def test_scoped_extension_keeps_original_and_checks_each_prefix(self):
+        self.store(self.snap(3,8))
+        old=(self.scratch/"seed.json").read_bytes()
+        args=["--limit","8","--access","allowed"]
+        self.assertEqual(self.invoke("--limit","3")["state"],"repeat")
+        self.assertEqual(self.invoke("--limit","8","--access","blocked",rc=2)["error"],"source_hold")
+        for kw in (dict(reader="b"),dict(edition="v2"),dict(body=dict(self.identity,query={"last_name":"X"}))):
+            self.invoke(*args,**kw,rc=2)
+        self.invoke(*args,"--fresh-since","2026-02-01T10:00:00Z",rc=2)
+        plan=self.invoke(*args)
+        self.assertEqual((plan["next_offset"],plan["state"]),(3,"extend"))
+        done=self.invoke(*args,"--apply",plan["plan_sha256"])
+        name=done["copy"]
+        self.assertEqual((self.scratch/name).read_bytes(),old)
+        self.assertFalse(done["network_authorized"])
+        self.invoke(*args,"--apply",plan["plan_sha256"],rc=2)
+        self.assertTrue(self.invoke(*args,"--inspect-extension")["copy_verified"])
+        wrong=self.snap(8,8)
+        wrong["hits"][0]["_source"]["name"]="changed"
+        self.assertEqual(self.store(wrong,name,2)["error"],"checkpoint_prefix_changed")
+        extended=self.snap(8,8)
+        # Native collect refreshes captured_at after every additional page.
+        extended["captured_at"]=extended["updated_at"]="2026-01-02T03:04:17+03:00"
+        self.assertEqual(self.store(extended,name)["additional"],5)
+        self.assertEqual((self.scratch/"seed.json").read_bytes(),old)
+        self.assertEqual(self.invoke("--limit","9")["state"],"complete")
+        (self.scratch/name).write_bytes(b"bad")
+        self.invoke(*args,rc=2)
+
+    def test_created_copy_is_not_verified_after_late_revision_change(self):
+        self.store(self.snap(3,8))
+        args=["--limit","8","--access","allowed"]
+        self.invoke("--limit","3","--inspect-extension",rc=2)
+        self.invoke(*args,"--inspect-extension",rc=2)
+        self.invoke(*args,"--fresh-since","",rc=2)
+        pin=self.invoke(*args)["plan_sha256"]
+        def hook(app,r):
+            write=r.boundary["write_child"]
+            def late(*args):
+                result=write(*args)
+                self.cli("store","record","--author","late",data=canonical(self.card).decode())
+                return result
+            r.boundary["write_child"]=late
+        res=self.interleave(hook,["checkpoint","--scratch",str(self.scratch),"--reader","a","--receipt",self.pin,
+              "--edition","v1","--revision",str(self.rev),*args,"--apply",pin],self.identity)
+        self.assertTrue(res["copy_created"])
+        self.assertFalse(res["copy_verified"])
+        self.assertNotIn("copy_sha256",res)
+        self.assertEqual((self.scratch/res["unverified_copy"]).read_bytes(),(self.scratch/"seed.json").read_bytes())
+        self.rev=self.report()["revision"]
+        self.assertTrue(self.invoke(*args,"--inspect-extension")["copy_verified"])
+
+    def test_bad_checkpoint_does_not_authorize_reuse(self):
+        for key,val in (("coverage",{}),("next_offset",True),("total",2),("blocked",{"status":429}),
+                        ("fingerprint","0"*64),("builder","unknown"),("updated_at","2026-12-01")):
+            with self.subTest(key=key):
+                self.store(dict(self.snap(3,8),**{key:val}),rc=2)
+        bad=self.snap(3,8)
+        bad["hits"][2]["_id"]="0"
+        self.store(bad,rc=2)
+        for query,index in ((self.identity,"gwar"),(dict(source="gwar",builder="Documents",query={"fund":"1"},
+                                                          entities=["document"]),"gwar_document")):
+            self.identity=query
+            bad=self.snap(1,1)
+            bad["hits"][0].update(_id="  ",_index=index)
+            self.store(bad,rc=2)
+            bad["hits"][0].update(_id="1",_index="")
+            self.store(bad,rc=2)
+        self.assertEqual(self.report()["revision"],self.rev)
+
+    def test_five_offline_expansions(self):
+        retained=extra=0
+        for n,total in ((100,217),(300,1850),(300,419),(300,531),(300,2695)):
+            self.identity["query"]["last_name"]=f"Тест{total}"
+            self.store(self.snap(n,total),f"test{total}.json")
+            args=["--limit",str(total),"--access","allowed"]
+            pin=self.invoke(*args)["plan_sha256"]
+            name=self.invoke(*args,"--apply",pin)["copy"]
+            checkpoint=json.loads((self.scratch/name).read_bytes())
+            self.assertEqual(checkpoint["next_offset"],n)
+            retained+=n
+            data=self.snap(total,total)
+            self.assertEqual(checkpoint["hits"],data["hits"][:n])
+            extra+=self.store(data,name)["additional"]
+        self.assertEqual((retained,extra),(1300,4412))

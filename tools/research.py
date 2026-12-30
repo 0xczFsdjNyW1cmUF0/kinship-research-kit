@@ -820,7 +820,7 @@ def record(db,author,payload):
 
 
 def write_cards(db, author, cards, expected=None, recheck=None, *, dispatch=False, decision=False, scan=False,
-                search_once=False, migrate_log=False, question=False):
+                search_once=False, migrate_log=False, question=False, shift=False):
     check_author(author)
     batch = expected is not None
     if search_once and (not batch or not cards or len(cards)%2):
@@ -856,6 +856,7 @@ def write_cards(db, author, cards, expected=None, recheck=None, *, dispatch=Fals
                 if (key.startswith("@krk-dispatch-") != dispatch or
                         key.startswith("@krk-decision-") != decision or
                         key.startswith("@krk-question-") != question or
+                        key.startswith("@krk-shift-") != shift or
                         key.startswith("@krk-scan-") != scan):
                     raise events["Invalid"]("reserved_namespace")
                 if key in seen:
@@ -879,12 +880,12 @@ def write_cards(db, author, cards, expected=None, recheck=None, *, dispatch=Fals
             vid = add(db,key,data,author,payload["kind"],payload["branch"])
             records.append(dict(line=line,key=key,version=vid))
         check_fts(db,writing=True)
-        if dispatch or decision or scan or question:
+        if dispatch or decision or scan or question or shift:
             verify_documents(db,retired)
         if recheck is not None:
             recheck()
             db.check_paths()
-    if dispatch or decision or scan or question:
+    if dispatch or decision or scan or question or shift:
         return vid
     if batch:
         print(json.dumps(dict(schema=1,base=base,revision=vid,records=records)))

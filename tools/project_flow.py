@@ -53,7 +53,7 @@ def conflict(exc,*,private=False,commit=None):
     if reason=="registered outside case":
         return stopped("registered_outside_case")
     if reason in {"revision changed","changed plan revision","revision conflict","revision_conflict"}:
-        return stopped("revision_changed")
+        return stopped("revision_changed",getattr(exc,"revision",None))
     if (reason in {"reviewed inventory changed","registered inventory changed","inventory changed during batch",
                    "material changed during inventory","inventory and verified store disagree"}
             or reason.startswith("drift total=") or reason.startswith("drift in archived path ")):
@@ -90,7 +90,8 @@ def read_plan(r):
     return None,r.review["plan_problems"](plan,r.events,r.UNSAFE_CARD)
 
 
-RESEARCH_ACTIONS=("prepare","record","questions","migrate-log")
+SHIFT_ACTIONS=("checkpoint",)
+RESEARCH_ACTIONS=("prepare","record","questions","migrate-log",*SHIFT_ACTIONS)
 
 
 def main(command,args,r,app,recheck,*,plan=None):
@@ -154,6 +155,21 @@ def options(action,args,app):
             p.add_argument("--author",required=True)
             p.add_argument("--revision",type=int,required=True)
             p.add_argument("--apply",metavar="PLAN_SHA256")
+    elif action in SHIFT_ACTIONS:
+        p.add_argument("--author")
+        p.add_argument("--revision",type=int)
+        p.add_argument("--apply",metavar="PLAN_SHA256")
+        if action=="checkpoint":
+            p.add_argument("--scratch",required=True)
+            p.add_argument("--receipt",required=True,help="receipt of this reader's store scratch")
+            p.add_argument("--reader",required=True)
+            p.add_argument("--edition",required=True,help="reviewed external source version")
+            mode=p.add_mutually_exclusive_group(required=True)
+            mode.add_argument("--remember",nargs=2,metavar=("NAME","SHA256"))
+            mode.add_argument("--limit",type=int)
+            p.add_argument("--access",choices=("allowed","blocked","unknown"),default="unknown")
+            p.add_argument("--fresh-since")
+            p.add_argument("--inspect-extension",action="store_true",help="verify a previously created, unmodified working copy")
     elif action=="questions":
         mode=p.add_mutually_exclusive_group()
         mode.add_argument("--ask",action="store_true")
@@ -558,7 +574,7 @@ def lifecycle(action,args,r,app,recheck,*,plan=None):
         print(r.search_json(report,sort_keys=True))
         return code
     def recheck_policy():
-        if action in ("record","prepare","questions","migrate-log","close","open"):
+        if action in ("record","prepare","questions","migrate-log","close","open",*SHIFT_ACTIONS):
             app.load("agent_link",r.ROOT).recheck_instructions(r,app,policy["review_sha256"])
     def check():
         recheck()
@@ -675,6 +691,8 @@ def lifecycle(action,args,r,app,recheck,*,plan=None):
             check_questions(r,db,requests)
             db.check_paths()
     check()
+    if action in SHIFT_ACTIONS:
+        return app.load("shift",r.ROOT).run(action,a,r,app,check,report,finish,visit_pin)
     if shifted or action=="questions":
         module=app.load("research_session" if shifted else "research_questions",r.ROOT)
         return module.run(a,r,app,check,report,finish,policy["review_sha256"],plan)
