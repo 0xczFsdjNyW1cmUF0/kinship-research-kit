@@ -146,6 +146,221 @@ class Pace(unittest.TestCase):
         self.reset('STOP')
         self.assertRaises(ValueError,self.begin)
 
+    def legacy(self):
+        state = dict(mode="STOP", blocked=True, active=None, events=[
+            dict(actor="lead", browser="browser-use", action="open", start=1, end=2)])
+        self.path.write_bytes(json.dumps(state).encode() + b"\r\n")
+        return state
+
+    def correction(self, **kw):
+        return json.loads(update(self.folder, "correct-legacy-block", "-", now=10,
+                                 outside_scope=True, **kw))
+
+    def test_correct_legacy_block_retains_evidence_and_stays_idle(self):
+        import hashlib
+        state = self.legacy()
+        original = self.path.read_bytes()
+        plan = self.correction()
+        self.assertFalse(plan["written"])
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(set(p.name for p in self.folder.iterdir()), {"state.json", "lock"})
+        result = self.correction(owner_approved=True, apply=plan["plan_sha256"])
+        self.assertTrue(result["written"])
+        self.assertFalse(result["network_authorized"])
+        self.assertEqual(json.loads(self.path.read_bytes()), dict(state, blocked=False, legacy_unknown=False))
+        record = self.folder / "legacy-correction.json"
+        self.assertEqual(record.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(hashlib.sha256(record.read_bytes()).hexdigest(), result["receipt_sha256"])
+        review = json.loads(record.read_bytes())
+        self.assertEqual(review["journal"].encode(), original)
+        self.assertEqual(review["decision"], "outside_scope")
+        self.assertEqual(review["plan_sha256"], plan["plan_sha256"])
+        public = json.loads(update(self.folder, "incidents", "-"))
+        self.assertEqual(public["legacy_review"]["receipt_sha256"], result["receipt_sha256"])
+        self.assertNotIn("journal", public["legacy_review"])
+        self.assertEqual(update(self.folder, "status", "-"), "Mode STOP blocked False active False")
+        with self.assertRaises(ValueError):
+            self.begin("lead", 3)
+        with self.assertRaises(ValueError):
+            self.correction(owner_approved=True, apply=plan["plan_sha256"])
+        update(self.folder,"supervise","lead",now=11,owner_approved=True)
+        with self.assertRaises(ValueError):
+            self.begin("lead",12)
+        self.begin("lead",17)
+        update(self.folder,"block","lead",now=18)
+        update(self.folder,"end","lead",now=19)
+        with self.assertRaises(ValueError):
+            self.correction()
+        self.assertTrue(json.loads(self.path.read_bytes())["blocked"])
+
+    def test_correct_legacy_block_requires_exact_idle_review(self):
+        import os
+        state = self.legacy()
+        pin = self.correction()["plan_sha256"]
+        original = self.path.read_bytes()
+        for kwargs in (dict(owner_approved=True), dict(apply=pin),
+                       dict(owner_approved=True,apply="0"*64)):
+            with self.assertRaises(ValueError):
+                self.correction(**kwargs)
+            self.assertEqual(self.path.read_bytes(), original)
+        with self.assertRaises(ValueError):
+            update(self.folder, "correct-legacy-block", "-", owner_approved=True, apply=pin)
+        # An identical replacement between preview and approval is a new review.
+        other = self.folder / "new"
+        other.write_bytes(original)
+        os.replace(other, self.path)
+        with self.assertRaises(ValueError):
+            self.correction(owner_approved=True, apply=pin)
+        for edit in (dict(active=dict(actor="a",browser="Safari",action="open",start=1),events=[]),
+                     dict(blocked=False), dict(mode="SUPERVISED"), dict(session="lead"),
+                     dict(legacy_unknown=False), dict(legacy_unknown=True), dict(incidents=[]),
+                     dict(events=[{"start":-1}])):
+            self.path.write_text(json.dumps(dict(state, **edit)))
+            before = self.path.read_bytes()
+            with self.assertRaises(ValueError):
+                self.correction()
+            self.assertEqual(self.path.read_bytes(), before)
+        self.legacy()
+        update(self.folder, "block", "-", now=6)
+        with self.assertRaises(ValueError):
+            self.correction()
+
+    def test_correct_legacy_block_fails_closed_on_receipt_conflict(self):
+        self.legacy()
+        original = self.path.read_bytes()
+        pin = self.correction()["plan_sha256"]
+        record = self.folder / "legacy-correction.json"
+        record.write_bytes(b"prior")
+        with self.assertRaises((ValueError, OSError)):
+            self.correction(owner_approved=True,apply=pin)
+        self.assertEqual(record.read_bytes(),b"prior")
+        self.assertEqual(self.path.read_bytes(),original)
+        record.unlink()
+        record.symlink_to(self.path)
+        with self.assertRaises((ValueError, OSError)):
+            self.correction(owner_approved=True,apply=pin)
+        self.assertEqual(self.path.read_bytes(),original)
+
+    def test_correct_legacy_block_damaged_receipt_rolls_back(self):
+        from unittest.mock import patch
+        self.legacy()
+        original = self.path.read_bytes()
+        pin = self.correction()["plan_sha256"]
+        record = self.folder / "legacy-correction.json"
+        real_exchange = update.__globals__["exchange"]
+        def interrupt(*args):
+            real_exchange(*args)
+            if not json.loads(self.path.read_bytes())["blocked"]:
+                record.write_bytes(b"damaged")
+        with patch.dict(update.__globals__, exchange=interrupt), self.assertRaises(ValueError):
+            self.correction(owner_approved=True, apply=pin)
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(record.read_bytes(), b"damaged")
+        with self.assertRaises(ValueError):
+            self.correction()
+
+    def test_correct_legacy_block_interrupted_before_publish(self):
+        from unittest.mock import patch
+        self.legacy()
+        original = self.path.read_bytes()
+        pin = self.correction()["plan_sha256"]
+        with patch("os.fsync", side_effect=OSError), self.assertRaises(OSError):
+            self.correction(owner_approved=True, apply=pin)
+        self.assertEqual(self.path.read_bytes(), original)
+        with self.assertRaises(ValueError):
+            self.correction()
+
+    def test_correct_legacy_block_changed_directory(self):
+        from unittest.mock import patch
+        self.legacy()
+        original = self.path.read_bytes()
+        pin = self.correction()["plan_sha256"]
+        save = update.__globals__["save_review"]
+        def changed(*args):
+            receipt = save(*args)
+            self.folder.chmod(0o755)
+            return receipt
+        try:
+            with patch.dict(update.__globals__, save_review=changed), self.assertRaises(ValueError):
+                self.correction(owner_approved=True,apply=pin)
+            self.assertEqual(self.path.read_bytes(),original)
+        finally:
+            self.folder.chmod(0o700)
+
+    def test_correct_legacy_block_new_incident_wins(self):
+        self.legacy()
+        pin = self.correction()["plan_sha256"]
+        update(self.folder,"block","lead",now=9)
+        blocked = self.path.read_bytes()
+        with self.assertRaises(ValueError):
+            self.correction(owner_approved=True, apply=pin)
+        self.assertEqual(self.path.read_bytes(),blocked)
+        self.assertFalse((self.folder/"legacy-correction.json").exists())
+
+    def test_correct_legacy_block_preserves_window(self):
+        state = self.legacy()
+        state["events"] = [dict(state["events"][0],start=16*i,end=16*i+1) for i in range(20)]
+        self.path.write_text(json.dumps(state))
+        def correct(**kw):
+            return json.loads(update(self.folder,"correct-legacy-block","-",now=350,
+                                     outside_scope=True,**kw))
+        correct(owner_approved=True, apply=correct()["plan_sha256"])
+        update(self.folder,"supervise","lead",now=351,owner_approved=True)
+        with self.assertRaisesRegex(ValueError,"window"):
+            self.begin("lead",352)
+        self.begin("lead",600)
+
+    def test_correct_legacy_block_missing_or_damaged_proof(self):
+        self.legacy()
+        self.correction(owner_approved=True,apply=self.correction()["plan_sha256"])
+        record = self.folder/"legacy-correction.json"
+        original = record.read_bytes()
+        record.write_bytes(original.replace(b'outside_scope', b'other_decision'))
+        with self.assertRaises(ValueError):
+            update(self.folder,"supervise","lead",owner_approved=True)
+        record.write_bytes(original)
+        update(self.folder,"supervise","lead",owner_approved=True)
+        record.unlink()
+        with self.assertRaises((ValueError,OSError)):
+            self.begin("lead",20)
+        update(self.folder,"stop","lead")
+        with self.assertRaises((ValueError,OSError)):
+            update(self.folder,"supervise","lead",owner_approved=True)
+        update(self.folder,"block","lead")
+        self.assertTrue(json.loads(self.path.read_bytes())["blocked"])
+        record.write_bytes(b"damaged")
+        report = json.loads(update(self.folder,"incidents","-"))
+        self.assertTrue(report["blocked"])
+        self.assertFalse(report["legacy_review"]["verified"])
+        self.assertEqual(len(report["incidents"]),1)
+
+    def test_correct_legacy_block_cli(self):
+        import contextlib, io, sys
+        from unittest.mock import patch
+        self.legacy()
+        home = self.folder
+        self.folder = home / ".research-ui-guard"
+        self.folder.mkdir(mode=0o700)
+        self.path = self.path.rename(self.folder / "state.json")
+        def invoke(*args):
+            buf = io.StringIO()
+            with patch.object(sys, "argv", ["pace", *args]), contextlib.redirect_stdout(buf), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                runpy.run_path(str(ROOT / "tools/sector_pace.py"),
+                               init_globals={"WORKSPACE": home}, run_name="__main__")
+            return buf.getvalue()
+        command = ("correct-legacy-block", "--outside-scope")
+        pin = json.loads(invoke(*command))["plan_sha256"]
+        for args in (("stop", "--outside-scope"), ("status", "--apply", pin),
+                     (*command,"--owner-approved"), (*command,"--apply",pin),
+                     (*command, "--incident", "1"), ("correct-legacy-block", "lead", "--outside-scope")):
+            with self.assertRaises(SystemExit) as exc:
+                invoke(*args)
+            self.assertNotEqual(exc.exception.code, 0)
+            self.assertTrue(json.loads(self.path.read_bytes())["blocked"])
+        self.assertTrue(json.loads(invoke(*command, "--apply",pin,"--owner-approved"))["written"])
+        self.assertEqual(invoke("status").strip(), "Mode STOP blocked False active False")
+
     def test_missing_or_damaged(self):
         self.path.rename(self.folder/'old')
         self.assertRaises(FileNotFoundError,self.begin)

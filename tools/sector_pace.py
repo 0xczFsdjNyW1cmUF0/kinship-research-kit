@@ -3,6 +3,7 @@ import argparse
 import contextlib
 import datetime
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -137,7 +138,96 @@ def check_regular(path,expected=None):
         raise ValueError('unsafe shared state')
     return info
 
-def update(folder, operation, actor, browser=None, action=None, now=None, *, owner_approved=False, incident=None, reason=None, source_class=None):
+CORRECTION = "correct-legacy-block"
+RECEIPT = "legacy-correction.json"
+
+
+def correction_plan(data, original_text, directory, original):
+    # Only the pre-incident format can represent this particular operator error.
+    # Unknown or partially populated modern records are never eligible.
+    if (set(data) != {"mode", "active", "events", "blocked"} or data["mode"] != "STOP"
+            or data["active"] is not None or data["blocked"] is not True):
+        raise ValueError("idle legacy block without recorded incidents required")
+    binding = [CORRECTION, "outside_scope", directory.st_dev, directory.st_ino,
+               original.st_dev, original.st_ino, original.st_ctime_ns, original.st_mtime_ns,
+               original.st_size, hashlib.sha256(original_text.encode()).hexdigest()]
+    pin = hashlib.sha256(json.dumps(binding, separators=(",", ":")).encode()).hexdigest()
+    return dict(schema=1, decision="outside_scope", plan_sha256=pin, mode="STOP",
+                events=len(data["events"]), active=False, blocked=True, written=False,
+                network_authorized=False)
+
+
+def save_review(dir_fd, plan, original_text, clock):
+    # Record the approval before publication. This is not a success marker.
+    review = dict(schema=1, decision=plan["decision"], plan_sha256=plan["plan_sha256"],
+                  owner_approved=True, network_authorized=False, journal=original_text,
+                  **stamps(clock))
+    review["review_sha256"] = hashlib.sha256(json.dumps(review, sort_keys=True).encode()).hexdigest()
+    payload = json.dumps(review, sort_keys=True).encode()
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    with os.fdopen(os.open(RECEIPT, flags, 0o600, dir_fd=dir_fd), "wb") as stream:
+        stream.write(payload)
+        stream.flush()
+        os.fsync(stream.fileno())
+        info = os.fstat(stream.fileno())
+    os.fsync(dir_fd)
+    return info, payload
+
+
+def verify_review(folder, dir_fd, info, payload):
+    check_regular(folder / RECEIPT, info)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(RECEIPT, flags, dir_fd=dir_fd), "rb") as stream:
+        if (not os.path.samestat(info, os.fstat(stream.fileno()))
+                or stream.read(len(payload) + 1) != payload):
+            raise ValueError("changed review receipt")
+    if check_regular(folder / RECEIPT, info).st_ctime_ns != info.st_ctime_ns:
+        raise ValueError("changed review receipt")
+
+
+def prior_review(folder, dir_fd, data, clock):
+    # Older readers accept an explicit legacy_unknown=False. No prior writer
+    # emitted that flag without an incidents list. Keep the state readable by
+    # those readers and keep the original journal out of diagnostic output.
+    required = data.get("legacy_unknown") is False and "incidents" not in data
+    if not required and not os.path.lexists(folder / RECEIPT):
+        return None, None
+    info = check_regular(folder / RECEIPT)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(RECEIPT, flags, dir_fd=dir_fd), "rb") as stream:
+        if not os.path.samestat(info, os.fstat(stream.fileno())):
+            raise ValueError("changed review receipt")
+        payload = stream.read()
+    verify_review(folder, dir_fd, info, payload)
+    review = json.loads(payload, object_pairs_hook=unique_keys)
+    if not isinstance(review, dict) or set(review) != {
+            "schema", "decision", "plan_sha256", "owner_approved", "network_authorized",
+            "utc", "local", "journal", "review_sha256"}:
+        raise ValueError("invalid legacy review")
+    digest = review.pop("review_sha256")
+    if (digest != hashlib.sha256(json.dumps(review,sort_keys=True).encode()).hexdigest()
+            or review["schema"] != 1 or review["decision"] != "outside_scope"
+            or review["owner_approved"] is not True or review["network_authorized"] is not False
+            or not re.fullmatch("[a-f0-9]{64}",review["plan_sha256"])):
+        raise ValueError("damaged legacy review")
+    before = json.loads(review.pop("journal"), object_pairs_hook=unique_keys)
+    validate_timeline(before, clock)
+    if (not before["blocked"] or before["mode"] != "STOP" or before["active"] is not None
+            or set(before) != {"mode", "active", "events", "blocked"}
+            or before["events"] != data["events"][:len(before["events"])]):
+        raise ValueError("inconsistent legacy review")
+    review["receipt_sha256"] = hashlib.sha256(payload).hexdigest()
+    return (info, payload), review
+
+
+def update(folder, operation, actor, browser=None, action=None, now=None, *, owner_approved=False,
+           incident=None, reason=None, source_class=None, outside_scope=False, apply=None):
+    if operation == CORRECTION:
+        if (outside_scope is not True or owner_approved is not (apply is not None)
+                or actor != "-" or any(x is not None for x in (browser, action, incident, reason, source_class))):
+            raise ValueError("outside-scope review and separate approval required")
+    elif outside_scope is not False or apply is not None:
+        raise ValueError("unexpected legacy correction options")
     if not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', actor):
         raise ValueError('Use an anonymous actor ID')
     directory=folder.lstat()
@@ -147,11 +237,12 @@ def update(folder, operation, actor, browser=None, action=None, now=None, *, own
     try:
         if not os.path.samestat(directory,os.fstat(dir_fd)):
             raise ValueError('state directory changed')
-        return _locked_update(folder,operation,actor,browser,action,now,directory,dir_fd,owner_approved,incident,reason,source_class)
+        return _locked_update(folder,operation,actor,browser,action,now,directory,dir_fd,
+                              owner_approved,incident,reason,source_class,apply)
     finally:
         os.close(dir_fd)
 
-def _locked_update(folder,operation,actor,browser,action,now,directory,dir_fd,owner_approved,incident,reason,source_class):
+def _locked_update(folder,operation,actor,browser,action,now,directory,dir_fd,owner_approved,incident,reason,source_class,apply):
     lock_path=folder/'lock'
     with contextlib.suppress(FileNotFoundError):
         check_regular(lock_path)
@@ -169,12 +260,16 @@ def _locked_update(folder,operation,actor,browser,action,now,directory,dir_fd,ow
         clock = time.time() if now is None else now
         path = folder/'state.json'
         original=check_regular(path)
-        with os.fdopen(os.open('state.json',os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=dir_fd),'r') as src:
+        receipt = None
+        with os.fdopen(os.open('state.json',os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=dir_fd),
+                       'r', encoding="utf-8", newline="") as src:
             check_regular(path,os.fstat(src.fileno()))
             original_text=src.read()
             data=json.loads(original_text,object_pairs_hook=unique_keys)
         def unchanged(expected):
-            if not os.path.samestat(directory,folder.lstat()):
+            current_dir = folder.lstat()
+            if (not os.path.samestat(directory, current_dir) or current_dir.st_uid != directory.st_uid
+                    or current_dir.st_mode != directory.st_mode):
                 raise ValueError('state directory changed')
             check_regular(lock_path,lock_info)
             current=check_regular(path,expected)
@@ -182,6 +277,8 @@ def _locked_update(folder,operation,actor,browser,action,now,directory,dir_fd,ow
                 raise ValueError('state changed')
             if expected is original and current.st_ctime_ns!=original.st_ctime_ns:
                 raise ValueError('concurrent state update')
+            if receipt is not None:
+                verify_review(folder, dir_fd, *receipt)
         unchanged(original)
         if not isinstance(data['events'], list) or not isinstance(data['blocked'], bool):
             raise ValueError('Invalid journal')
@@ -190,9 +287,38 @@ def _locked_update(folder,operation,actor,browser,action,now,directory,dir_fd,ow
             validate_timeline(data,clock)
         if operation == 'status':
             return 'Mode %s blocked %s active %s' % (data['mode'], data['blocked'], bool(active))
+        if operation in ("supervise", "begin"):
+            receipt, review = prior_review(folder, dir_fd, data, clock)
+            unchanged(original)
         if operation == "incidents":
-            return json.dumps(incident_report(data, clock),sort_keys=True)
-        if operation == 'block':
+            report = incident_report(data, clock)
+            # A damaged approval must not hide a later real incident.
+            try:
+                receipt, review = prior_review(folder, dir_fd, data, clock)
+            except (OSError, ValueError, TypeError, KeyError, OverflowError):
+                if not report["blocked"]:
+                    raise
+                review = {"verified": False}
+            unchanged(original)
+            if review is not None:
+                report["legacy_review"] = review
+            return json.dumps(report,sort_keys=True)
+        if operation == CORRECTION:
+            plan = correction_plan(data, original_text, directory, original)
+            if os.path.lexists(folder / RECEIPT):
+                raise ValueError("prior legacy review requires manual inspection")
+            if apply is None:
+                unchanged(original)
+                return json.dumps(plan, sort_keys=True)
+            if apply != plan["plan_sha256"]:
+                raise ValueError("legacy review does not match the current journal")
+            unchanged(original)
+            receipt = save_review(dir_fd, plan, original_text, clock)
+            unchanged(original)
+            data["blocked"] = False
+            data["legacy_unknown"] = False
+            validate_timeline(data, clock)
+        elif operation == 'block':
             data["mode"] = "STOP"
             data.pop("session",None)
             entries = data.setdefault("incidents",[])
@@ -262,12 +388,14 @@ def _locked_update(folder,operation,actor,browser,action,now,directory,dir_fd,ow
                         displaced=os.stat(candidate,dir_fd=dir_fd,follow_symlinks=False)
                         if not os.path.samestat(displaced,previous) or displaced.st_nlink!=1:
                             raise ValueError('concurrent state replacement')
-                        with os.fdopen(os.open(candidate,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=dir_fd),'r') as prior:
-                            if not os.path.samestat(os.fstat(prior.fileno()),previous) or prior.read()!=original_text:
+                        with os.fdopen(os.open(candidate,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=dir_fd),'rb') as prior:
+                            if not os.path.samestat(os.fstat(prior.fileno()),previous) or prior.read()!=original_text.encode():
                                 raise ValueError('concurrent state edit')
                         tmp.seek(0)
                         if tmp.read()!=payload:
                             raise ValueError('invalid published state')
+                        if receipt is not None:
+                            os.fsync(dir_fd)
                         unchanged(published)
                     except BaseException:
                         # Never undo a STOP written into the published inode.
@@ -278,8 +406,8 @@ def _locked_update(folder,operation,actor,browser,action,now,directory,dir_fd,ow
                         else:
                             displaced=os.stat(candidate,dir_fd=dir_fd,follow_symlinks=False)
                             if os.path.samestat(displaced,previous) and displaced.st_nlink==1:
-                                with os.fdopen(os.open(candidate,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=dir_fd),'r') as prior:
-                                    if os.path.samestat(os.fstat(prior.fileno()),previous) and prior.read()==original_text:
+                                with os.fdopen(os.open(candidate,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=dir_fd),'rb') as prior:
+                                    if os.path.samestat(os.fstat(prior.fileno()),previous) and prior.read()==original_text.encode():
                                         os.unlink(candidate,dir_fd=dir_fd)
                         raise
                     if not os.path.samestat(os.stat(candidate,dir_fd=dir_fd,follow_symlinks=False),previous):
@@ -291,6 +419,9 @@ def _locked_update(folder,operation,actor,browser,action,now,directory,dir_fd,ow
                             os.unlink(candidate,dir_fd=dir_fd)
         publish(data,original)
         os.fsync(dir_fd)
+        if operation == CORRECTION:
+            plan.update(written=True, blocked=False, receipt_sha256=hashlib.sha256(receipt[1]).hexdigest())
+            return json.dumps(plan, sort_keys=True)
         if operation == "block":
             try:
                 validate_timeline(data,clock)
@@ -310,7 +441,7 @@ class PrivateParser(argparse.ArgumentParser):
 
 if __name__ == '__main__':
     parser = PrivateParser(description=__doc__,allow_abbrev=False)
-    parser.add_argument('operation', choices=['status','begin','end','block','stop','supervise','incidents','review-block'])
+    parser.add_argument('operation', choices=['status','begin','end','block','stop','supervise','incidents','review-block',CORRECTION])
     parser.add_argument('actor', nargs='?', default='-')
     parser.add_argument('browser', nargs='?', choices=BROWSERS)
     parser.add_argument('action', nargs='?', choices=ACTIONS)
@@ -318,12 +449,14 @@ if __name__ == '__main__':
     parser.add_argument("--incident",type=int)
     parser.add_argument("--reason",choices=REASONS)
     parser.add_argument("--source-class",choices=CLASSES)
+    parser.add_argument("--outside-scope",action="store_true")
+    parser.add_argument("--apply",metavar="PLAN_SHA256")
     args = parser.parse_args()
     if args.operation != "review-block" and any(v is not None for v in (args.incident,args.reason,args.source_class)):
         parser.error("details are only valid for review-block")
     if args.operation=='supervise' and (not args.owner_approved or args.actor=='-'):
         parser.error('Owner approval and ID required')
-    if args.owner_approved and args.operation not in ('supervise','review-block'):
+    if args.owner_approved and args.operation not in ('supervise','review-block',CORRECTION):
         parser.error('Invalid option')
     if args.operation in ('begin','end') and args.actor == '-':
         parser.error('Unique session ID required')
