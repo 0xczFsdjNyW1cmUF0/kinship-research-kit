@@ -1363,7 +1363,46 @@ def search_json(value,*,compact=True,sort_keys=False):
     return boundary["safe"](text,json_output=True).replace("\u2028","\\u2028").replace("\u2029","\\u2029")
 
 
+def page_cursors(db,q,revision):
+    """Bind each unseen suffix to a single term, reader, workspace and content snapshot."""
+    reader=getattr(q,"reader",None)
+    if reader is None:
+        return None
+    content=hashlib.sha256()
+    for vid,digest in db.execute("select v.id,v.digest from current c join versions v using(id) order by v.id"):
+        content.update(f"{vid}:{digest}\n".encode())
+    guard=["stored-lines-v1",workspace_id(),revision,content.hexdigest(),reader,
+           q.literal,q.unordered,q.path,q.person]
+    def pin(term,offset):
+        return sha(search_json([guard,term,offset]).encode())
+    if q.continuation is not None and q.continuation!=pin(q.term,q.offset):
+        raise ValueError("search continuation changed; review the current scope")
+    return pin
+
+
+def remaining_pages(q,result,pin):
+    pending=[]
+    for i,(term,page) in enumerate(zip((q.term,*q.also),result.get("pages",[result]),strict=True)):
+        if page["next_offset"] is not None:
+            pending.append(i)
+            if pin:
+                page["continuation"]=pin(term,page["next_offset"])
+        else:
+            page.pop("continuation",None)
+    if pending or pin or "unfinished" in result:
+        result["unfinished"]=pending
+    return result
+
+
 def search_options(q):
+    reader=getattr(q,"reader",None)
+    cursor=getattr(q,"continuation",None)
+    if reader is not None and (not isinstance(reader,str) or not re.fullmatch(r"[\w.-]{1,64}",reader)
+                               or not getattr(q,"json",True) or q.offset and cursor is None):
+        raise ValueError("reader requires JSON and a continuation for later pages")
+    if cursor is not None and (not reader or q.also or not isinstance(cursor,str)
+                               or not re.fullmatch("[a-f0-9]{64}",cursor)):
+        raise ValueError("continue a single query with its original reader")
     budget = getattr(q,"reply_bytes",None)
     locators = getattr(q,"locators",False)
     if type(locators) is not bool or locators and not q.brief:
@@ -1398,6 +1437,7 @@ def excerpt(text,term):
 def brief_search(db,q,header,retired):
     """Share exact line locators and optional excerpts across query pages."""
     budget = q.reply_bytes or 4096
+    pin=page_cursors(db,q,header["revision"])
     # Cap the SQL window too. The wire envelope cannot fit more hit objects.
     query = argparse.Namespace(**{**vars(q),"limit":min(q.limit,budget//40,256)})
     pages = structured_batch(db,query,header["revision"],retired)["pages"]
@@ -1415,13 +1455,14 @@ def brief_search(db,q,header,retired):
     for ref in refs:
         ref["next_offset"] = max(1000,q.offset+query.limit)
     result["incomplete"] = False
+    remaining_pages(q,result,pin)
     remaining = budget-size(result)-len(os.linesep)
     def render():
         for page,ref in zip(pages,refs):
             used = len(ref["hits"])
             ref["next_offset"] = q.offset+used if used<len(page["rows"]) else page["next_offset"]
         result["incomplete"] = any(ref["next_offset"] is not None for ref in refs)
-        return search_json(result)
+        return search_json(remaining_pages(q,result,pin))
     # Round-robin allocation keeps common terms from hiding rare ones.
     stopped = set()
     for n in range(max(len(p["rows"]) for p in pages)):
@@ -1558,7 +1599,8 @@ def session_query(line, *, brief=False):
         if obj.keys()-{"read","offset","reply_bytes"}:
             raise ValueError("expected line locator only")
         return argparse.Namespace(**({"offset":0,"reply_bytes":4096}|obj))
-    fields = dict(term=None, also=(), path=None, person=None, literal=False, unordered=False, limit=8, offset=0, brief=brief, reply_bytes=None, locators=False)
+    fields = dict(term=None, also=(), path=None, person=None, literal=False, unordered=False, limit=8, offset=0, brief=brief, reply_bytes=None, locators=False,
+                  reader=None, continuation=None)
     if not isinstance(obj,dict) or obj.keys()-fields.keys():
         raise ValueError("expected search fields only")
     q = argparse.Namespace(**(fields | obj))
@@ -1738,9 +1780,10 @@ def search_session(source, recheck, requests, *, max_scratch_mib=SESSION_SHARED_
             elif q.brief:
                 text = brief_search(copy,q,header,retired)
             else:
+                pin=page_cursors(copy,q,rev)
                 page = (structured_batch(copy,q,rev,retired) if q.also else
                         structured_search(copy,q,rev,retired,batch=True))
-                text = search_json(dict(**header, **page),compact=False)
+                text = search_json(remaining_pages(q,dict(**header, **page),pin),compact=False)
             recheck()
             if session_stamp(source) != initial:
                 raise ValueError("source changed during search")
@@ -1865,12 +1908,15 @@ def output(db,a):
             print(brief_search(db,a,header,retired))
             return
         if getattr(a,"person",None) is not None or any(getattr(a,k,False) for k in ("json","unordered")):
-            if len(terms)!=1:
-                if not a.json:
-                    raise ValueError("multiple structured queries require --json")
-                print(search_json(dict(schema=1,revision=rev,scope="current stored lines",
-                                       **structured_batch(db,a,rev,retired))))
+            if a.json:
+                pin=page_cursors(db,a,rev)
+                data=(structured_batch(db,a,rev,retired) if len(terms)!=1
+                      else structured_search(db,a,rev,retired,batch=True))
+                result=dict(schema=1,revision=rev,scope="current stored lines",**data)
+                print(search_json(remaining_pages(a,result,pin)))
                 return
+            if len(terms)!=1:
+                raise ValueError("multiple structured queries require --json")
             return structured_search(db,a,rev,retired)
         # Keep the entire batch private until every page has been verified.
         with io.StringIO() as pending:
@@ -2087,6 +2133,8 @@ def main(scan=None, *, recheck=None, app=None):
         if cmd=='locate':p.add_argument('term')
         if cmd=='search':
             p.add_argument('term')
+            p.add_argument("--reader",help="bind continuations to this reader and the current snapshot")
+            p.add_argument("--continuation",help="resume one term with its next offset")
             p.add_argument('--also',action='append',default=[],metavar='TERM',
                            help='repeat search on the same verified snapshot, in order')
             matching = p.add_mutually_exclusive_group()

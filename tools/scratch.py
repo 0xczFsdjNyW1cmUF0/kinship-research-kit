@@ -23,6 +23,7 @@ def options(parser):
                          help="stage one reviewed case document in an empty scratch directory")
     actions.add_argument("--inspect",action="store_true",help="review space, snapshot hashes and disposal")
     actions.add_argument("--discard",metavar="SHA256",help="approve the exact reviewed copy disposal")
+    parser.add_argument("--reader",help="bind a new private directory to one reader label")
     parser.add_argument("--receipt",metavar="SHA256",help="directory or staged copy receipt")
     parser.add_argument("--snapshot-sha256",action="append",default=[],metavar="SHA256",
                         help="independently retained snapshot digest for --inspect, repeatable")
@@ -398,6 +399,9 @@ def operate(a, r, app, recheck):
     if creating:
         require(not os.path.lexists(path),"new_scratch_required")
         require(shutil.disk_usage(path.parent).free>3*1024**3,"disk_reserve")
+    reader = getattr(a,"reader",None)
+    require(reader is None or re.fullmatch(r"[\w.-]{1,64}",reader),"invalid_reader")
+    binding = "" if reader is None else "-"+r.sha(reader.encode())
     workspace = r.workspace_id()
 
     def guard():
@@ -422,12 +426,13 @@ def operate(a, r, app, recheck):
                     raise Refused("scratch_busy") from None
             if creating:
                 require(not os.listdir(folder))
-                name = MARKER+secrets.token_hex(16)
+                name = MARKER+secrets.token_hex(16)+binding
                 marker = create(folder,name)
             else:
-                markers = [key for key in os.listdir(folder) if re.fullmatch(MARKER+"[0-9a-f]{32}",key)]
+                markers = [key for key in os.listdir(folder) if key.startswith(MARKER)]
                 require(len(markers)==1,"scratch_marker_required")
                 name = markers[0]
+                require(re.fullmatch(MARKER+"[0-9a-f]{32}"+binding,name),"scratch_reader_mismatch")
                 marker = child(folder,name)
             require(marker.st_dev==target.st_dev and stat.S_ISDIR(marker.st_mode))
             with pinned(path/name,marker,windows) as seal:

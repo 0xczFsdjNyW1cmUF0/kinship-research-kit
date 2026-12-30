@@ -394,6 +394,8 @@ def lookup(argv):
     p.add_argument("--registered",action="store_true",help="check only the selected claims' explicit file pins as well")
     p.add_argument("--reply-bytes")
     p.add_argument("--offset")
+    p.add_argument("--reader")
+    p.add_argument("--continuation")
     p.add_argument("--limit")
     p.add_argument("--json",action="store_true",help="JSON is the default")
     a = p.parse_args(argv)
@@ -403,7 +405,7 @@ def lookup(argv):
         p.error("--registered requires --claim")
     if a.terms and (a.person is not None or a.claim or a.file or a.event or a.follow):
         p.error("keep text terms separate from typed lookups")
-    if not a.terms and (a.literal or a.locators or any(v is not None for v in (a.reply_bytes,a.offset,a.limit))):
+    if not a.terms and (a.literal or a.locators or any(v is not None for v in (a.reply_bytes,a.offset,a.limit,a.reader,a.continuation))):
         p.error("text options require terms; for follow-ups supply them in each request")
     brief = ["--json","--brief"]
     if a.claim:
@@ -431,7 +433,7 @@ def lookup(argv):
         args.append("--literal")
     if a.locators:
         args.append("--locators")
-    for key in ("reply_bytes","offset","limit"):
+    for key in ("reply_bytes","offset","limit","reader","continuation"):
         if getattr(a,key) is not None:
             args.extend(["--"+key.replace("_","-"),getattr(a,key)])
     return "store",args

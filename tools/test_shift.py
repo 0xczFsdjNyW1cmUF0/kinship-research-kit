@@ -114,3 +114,53 @@ class Preparation(ShiftCase):
         (self.work/"late.md").write_text("late")
         self.cli(*self.manifest(self.report()))
         self.assertEqual(json.loads(self.cli(*page,rc=2))["error"],"revision_changed")
+
+
+class QueryPages(ShiftCase):
+    def test_related_terms_keep_their_own_reader_and_cursor(self):
+        terms=[f"term{i:03}" for i in range(37)]
+        (self.work/"batch.md").write_text(" ".join(terms)+"\n"+" ".join(terms))
+        self.cli(*self.manifest(self.report()))
+        pins=[]
+        for start,end in ((0,13),(13,29),(29,37)):
+            got=self.call("lookup",*terms[start:end],"--reader","a","--limit","1","--locators")
+            self.assertEqual(got["unfinished"],list(range(end-start)))
+            for p in got["pages"]:
+                self.assertEqual(p["next_offset"],1)
+                pins.append(p["continuation"])
+        self.assertEqual(len(set(pins)),37)
+        def page(reader="a",term=terms[13],offset="1",rc=1,*opts):
+            return self.cli("store","search",term,"--offset",offset,"--reader",reader,"--json",
+                            "--continuation",pins[13],*opts,profile=True,rc=rc)
+        row=json.loads(page(rc=0))
+        self.assertEqual(row["unfinished"],[])
+        self.assertEqual([x["line"] for x in row["rows"]],[2])
+        for bad in (dict(reader="b"),dict(term=terms[12]),dict(offset="0")):
+            self.assertEqual(page(**bad),"")
+        self.assertEqual(page("a",terms[13],"1",1,"--literal"),"")
+        (self.work/"later.md").write_text("changed")
+        self.cli(*self.manifest(self.report()))
+        self.assertEqual(page(),"")
+        self.assertIn("continuation",self.stderr)
+
+    def test_budget_and_jsonl_do_not_drop_unseen_terms(self):
+        (self.work/"batch.md").write_text("one two three\n"*10)
+        self.cli(*self.manifest(self.report()))
+        data=json.dumps(dict(term="one",also=["two","three"],reader="a",reply_bytes=1024))
+        raw=self.cli("lookup","--follow",data=data+"\n")
+        got=json.loads(raw)
+        self.assertLessEqual(len(raw.encode()),1024)
+        self.assertEqual(got["unfinished"],[0,1,2])
+        self.assertTrue(all(p["continuation"] for p in got["pages"]))
+        p=got["pages"][2]
+        data=json.dumps(dict(term="three",reader="a",offset=p["next_offset"],continuation=p["continuation"]))
+        self.assertEqual(json.loads(self.cli("lookup","--follow",data=data+"\n"))["hits"][0]["line"],p["next_offset"]+1)
+        self.cli("lookup","one","--reader","a","--offset","1",rc=2)
+
+    def test_scratch_is_scoped_to_reader(self):
+        temp=self.home/"first"
+        pin=self.call("store","scratch",temp,"--reader","a")["cleanup_sha256"]
+        args=["store","scratch",temp,"--inspect","--receipt",pin,"--reader"]
+        self.call(*args,"a")
+        self.call(*args,"b",rc=1)
+        self.call("store","scratch",temp,"--cleanup",pin,"--reader","a")
