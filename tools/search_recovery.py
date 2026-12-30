@@ -196,7 +196,9 @@ def process(v,s):
             s.require(event.get("method") and WHEN.findall(text)==[event["timestamp"]] and ACTIVITY.search(text),
                       "review_method_and_exact_event_time")
             words=set(re.findall(r"[\w.-]+",XREF.sub(" ",text)))
-            s.require(event["resource"] in words and event["query"] in text and set(event["people"])<=words,
+            query=re.escape(event["query"])
+            s.require(event["resource"] in words and re.search(r"(?<![\w-])"+query+r"(?![\w-])",text)
+                      and set(event["people"])<=words,
                       "review_subjects_query_and_resource")
             if event["coverage"]=="complete":
                 target=event["range"]

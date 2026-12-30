@@ -76,7 +76,8 @@ def main(args,r,app):
             for group in groups:
                 if group["task"]:
                     require(group["task"] in rows)
-                    rows[group["task"]].update(questions=group["questions"],related_media=group["media"])
+                    rows[group["task"]].update(questions=group["questions"],related_media=group["media"],
+                                               superseded_media=group.get("superseded_media",[]))
             readings=app.load("material_reading",r.ROOT).queue(db,r,app,retired=retired)
             result = dict(schema=1,revision=revision,legacy_collisions=legacy,identity_authenticated=False,
                           material_readings=readings,original_requests=[x for x in groups if not x["task"]],

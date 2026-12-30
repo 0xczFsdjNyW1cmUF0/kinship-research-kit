@@ -101,7 +101,7 @@ def main(command,args,r,app,recheck,*,plan=None):
                "For a batch preview use research record --batch --help. "
                "Use research questions --json to list unlinked tasks.")
     parser = argparse.ArgumentParser(prog=command,allow_abbrev=False,epilog=help_text if command=="research" else None)
-    actions = ("open","close","link","relink","repair","reconcile","migrate","places","compat","resume","recover","helpers") if command=="project" else RESEARCH_ACTIONS
+    actions = ("open","close","handoff","link","relink","repair","reconcile","migrate","places","compat","resume","recover","helpers") if command=="project" else RESEARCH_ACTIONS
     parser.add_argument("action",choices=actions)
     parser.add_argument("args",nargs=argparse.REMAINDER)
     a = parser.parse_args(args)
@@ -214,9 +214,15 @@ def options(action,args,app):
         p.add_argument("--history-only-line",type=int,action="append",default=[],metavar="N",
                        help="review a blocked or unread CSV row as history only, without creating an access hold")
         p.add_argument("--apply",metavar="PLAN_SHA256")
-    elif action=="close":
-        p.add_argument("--revision",type=int)
-        p.add_argument("--export",type=app.checked_path)
+    elif action in ("close","handoff"):
+        p.add_argument("--since",type=int,help="exclusive shift base revision")
+        p.add_argument("--shift-stdin",action="store_true",help="review tasks, pages and scratch from a private JSON manifest")
+        if action=="close":
+            p.add_argument("--revision",type=int)
+            p.add_argument("--export",type=app.checked_path)
+            p.add_argument("--review-shift",metavar="SHA256")
+        else:
+            p.add_argument("--closed-with",metavar="RECEIPT_SHA256")
     elif action=="resume":
         p.add_argument("--receipt",nargs=3,required=True,metavar=("FILE","SHA256","DESTINATION"))
     else:
@@ -235,6 +241,8 @@ def options(action,args,app):
             p.add_argument("--author",required=True)
             p.add_argument("--review",required=True)
     opt = p.parse_args(args)
+    if action in ("close","handoff") and opt.since is None and (opt.shift_stdin or getattr(opt,"review_shift",None)):
+        p.error("specify --since when reviewing a shift")
     if action=="open" and ((opt.group or opt.tree or opt.registered or opt.defer_excluded_tree) and not opt.into or
             opt.into and (opt.snapshot or opt.snapshot_dir or opt.catalog)):
         p.error("use group/tree only with --into and snapshots only for an active case")
@@ -518,6 +526,16 @@ def research(a,action,r,app,guard,report,finish,policy_sha256):
 
 
 def close_project(a,r,app,report,rev,pending,check,finish):
+    handoff=app.load("shift_handoff",r.ROOT)
+    details=digest=last_check=None
+    if a.since is not None:
+        try:
+            details,digest,last_check=handoff.collect(a,r,app,check,a.shift_policy,expected=rev)
+        except (ValueError,OSError,sqlite3.Error,RecursionError,KeyError,TypeError):
+            return finish("review_shift_inputs",2)
+        if a.revision is not None and digest!=a.review_shift:
+            return finish("review_changed_handoff",2)
+        report.update(handoff=details,handoff_sha256=digest,research_complete=False)
     def stable():
         check()
         with closing(r.connect(r.DB)) as db:
@@ -527,6 +545,8 @@ def close_project(a,r,app,report,rev,pending,check,finish):
         return finish("standalone_documents_use_store_backup",2)
     if a.revision is None:
         report["append_argv"] = ["--revision",str(rev)]
+        if digest:
+            report["append_argv"].extend(["--review-shift",digest])
         return finish("review_close",0)
     if a.revision!=rev:
         return stopped("revision_changed",rev)
@@ -535,8 +555,8 @@ def close_project(a,r,app,report,rev,pending,check,finish):
     stable()
     r.private(r.ARCH)
     with closing(r.connect(r.DB)) as db, redirect_stdout(io.StringIO()):
-        path,digest = r.backup(db)
-    report.update(backup_verified=r.sha(path.read_bytes())==digest,backup_sha256=digest,
+        path,backup_digest = r.backup(db)
+    report.update(backup_verified=r.sha(path.read_bytes())==backup_digest,backup_sha256=backup_digest,
                   external_materials_included=False)
     if not a.brief:
         report["backup"] = str(path)
@@ -557,6 +577,13 @@ def close_project(a,r,app,report,rev,pending,check,finish):
                                   "export_to_new_directory","review_and_reconcile_csv",
                                   "rebuild_skill_snapshot","reopen_with_verified_snapshot"]
     report.update(ready=not pending,closed=not pending)
+    if details and not pending:
+        try:
+            handoff.publish(a,r,app,report,path,details,digest,last_check)
+        except (OSError,ValueError,sqlite3.Error):
+            report.pop("handoff",None)
+            report.update(ready=False,closed=False)
+            return finish("review_changed_handoff",2)
     return finish("reconcile_export" if pending else "closed",2 if pending else 0)
 
 
@@ -589,7 +616,7 @@ def lifecycle(action,args,r,app,recheck,*,plan=None):
         print(r.search_json(report,sort_keys=True))
         return code
     def recheck_policy():
-        if action in ("record","prepare","questions","migrate-log","close","open","append",*SHIFT_ACTIONS):
+        if action in ("record","prepare","questions","migrate-log","close","open","handoff","append",*SHIFT_ACTIONS):
             app.load("agent_link",r.ROOT).recheck_instructions(r,app,policy["review_sha256"])
     def check():
         recheck()
@@ -706,6 +733,10 @@ def lifecycle(action,args,r,app,recheck,*,plan=None):
             check_questions(r,db,requests)
             db.check_paths()
     check()
+    if action=="handoff":
+        return app.load("shift_handoff",r.ROOT).run(a,r,app,check,visit_pin,report,finish)
+    if action=="close":
+        a.shift_policy=visit_pin
     if action in (*SHIFT_ACTIONS,"append"):
         return app.load("shift",r.ROOT).run(action,a,r,app,check,report,finish,visit_pin)
     if shifted or action=="questions":

@@ -9,7 +9,7 @@ def process(v,s):
     wanted=set()
     for note in notes:
         fields={"worker","question","origin","resource","locator","range"}
-        s.require(type(note) is dict and fields<=note.keys()<=fields|{"media"})
+        s.require(type(note) is dict and fields<=note.keys()<=fields|{"media","supersedes"})
         for key in fields:
             r.events["text"](note[key],r.UNSAFE_CARD)
         for key in ("worker","resource"):
@@ -39,12 +39,27 @@ def process(v,s):
                 s.require(all(prior[k]==val for k,val in scope.items()),"frame_identity_changed")
                 frame=json.loads(s.encode(prior))
             frames[name]=(version,prior,frame)
-        _,_,frame=frames[name]
+        _,prior,frame=frames[name]
+        if "supersedes" in note:
+            old=note["supersedes"]
+            replacement=note.get("media")
+            s.require(prior and type(old) is dict and old.get("kind") in ("screenshot","crop","copy")
+                      and type(replacement) is dict and replacement.get("kind")=="original"
+                      and replacement.get("sha256")!=old.get("sha256"),"check_superseded_derivative")
+            retired=frame.setdefault("superseded_media",[])
+            if old in prior["media"] and old in frame["media"]:
+                # Preserve the old reference and every question, even if the
+                # derivative was lost. Never credit those bytes as an original.
+                frame["media"].remove(old)
+                retired.append(old)
+            else:
+                s.require(old in retired and replacement in frame["media"],"check_superseded_derivative")
         ref={k:row[k] for k in ("key","version","line","sha256","origin")}
         question=dict(text=note["question"],worker=note["worker"],source=ref)
         if question not in frame["questions"]:
             frame["questions"].append(question)
         if "media" in note and note["media"] not in frame["media"]:
+            s.require(note["media"] not in frame.get("superseded_media",[]),"review_superseded_media")
             verify(note["media"])
             frame["media"].append(note["media"])
         mapping.append(dict(input=i,frame="@"+name,question=frame["questions"].index(question)+1))
@@ -83,7 +98,8 @@ def process(v,s):
         if frame!=prior:
             cards.append(s.control(name,version,frame,"linked" if frame["task"] else "needs_original",
                                    "Use scan-review queue" if frame["task"] else "Locate the original"))
-        result.append(dict(frame="@"+name,task=frame["task"],status=state,questions=len(frame["questions"])))
+        result.append(dict(frame="@"+name,task=frame["task"],status=state,questions=len(frame["questions"]),
+                           superseded_media=frame.get("superseded_media",[])))
     v.report.update(mapping=mapping,frames=result,changes=len(cards),external_files_backed_up=False)
     if not cards:
         s.require(a.apply is None,"already_recorded")

@@ -73,7 +73,7 @@ class Scratch:
         v.extra.append(self.verify)
 
     def verify(self):
-        value,code=self.module.operate(self.args,self.v.r,self.v.app,self.v.check)
+        value,code=self.module.operate(self.args,self.v.r,self.v.app,self.v.check,directory_only=True)
         require(not code and value["state"]=="inspected" and "discard_sha256" in value
                 and value["discard_sha256"] is None and os.path.samestat(self.path.lstat(),self.folder),
                 "check_scratch_receipt")

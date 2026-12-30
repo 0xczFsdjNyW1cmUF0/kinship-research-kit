@@ -29,6 +29,7 @@ tools/shift.py
 tools/search_recovery.py
 tools/readings.py
 tools/append_log.py
+tools/shift_handoff.py
 tools/checkpoints.py
 tools/research_session.py
 tools/research_questions.py

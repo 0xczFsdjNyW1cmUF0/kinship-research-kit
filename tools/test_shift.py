@@ -28,14 +28,14 @@ class ShiftCase(unittest.TestCase):
         fields = "people resource locator query variants period range".split()
         self.plan = {k:self.event[k] for k in fields}
 
-    def interleave(self,hook,args,data=None):
+    def interleave(self,hook,args,data=None,command="research"):
         app=SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
         r=app.load("research",self.work)
         flow=app.load("project_flow",self.work)
         hook(app,r)
         buf=io.TextIOWrapper(io.BytesIO(json.dumps(data).encode()))
         with patch.object(sys,"stdin",buf),redirect_stdout(io.StringIO()) as out,buf:
-            code=flow.main("research",[*args,"--json"],r,app,lambda:None)
+            code=flow.main(command,[*args,"--json"],r,app,lambda:None)
         self.assertEqual(code,2,out.getvalue())
         return json.loads(out.getvalue())
 
@@ -414,13 +414,13 @@ class Recovery(ShiftCase):
     def test_no_borrowed_timestamp_or_subrange(self):
         self.seed()
         bad=[self.note(1).replace("1-20","11-20"), self.note(2).replace(self.event["timestamp"],""),
-             "Organized folders "+self.event["timestamp"]]
+             "Organized folders "+self.event["timestamp"],self.note(3).replace("Иванов","Иванович")]
         (self.work/"notes.md").write_text("\n".join(bad))
         self.cli(*self.manifest(self.report()))
         report=self.call(*self.args)
         self.rev=report["revision"]
         pins=[x["origin"] for x in report["rows"] if x["key"]=="notes.md"]
-        for selected in (pins[:1],pins[1:],[report["rows"][0]["origin"],pins[2]]):
+        for selected in (pins[:1],pins[1:3],pins[3:],[report["rows"][0]["origin"],pins[2]]):
             self.confirm(selected,rc=2)
         self.assertEqual(self.call(*self.args)["counts"],report["counts"])
 
@@ -536,6 +536,26 @@ class Readings(ShiftCase):
         (self.work/second).write_bytes(self.raw+b"changed")
         self.collect(rc=2)
         self.assertIn("stale",[v["status"] for v in self.call("scan-review","queue")["pending"]])
+
+    def test_lost_derivative_can_be_retired_only_with_a_verified_original(self):
+        self.items=self.items[4:]
+        self.commit_items()
+        prior=self.items[1]["media"]
+        (self.work/self.image).unlink()
+        alt="images/new.png"
+        (self.work/alt).write_bytes(self.raw+b"-new")
+        original=dict(kind="original",file=alt,sha256=digest(self.raw+b"-new"))
+        question=dict(self.items[-1],media=original)
+        self.collect([question],rc=2)
+        self.collect([dict(question,supersedes=dict(prior,kind="original"))],rc=2)
+        self.collect([dict(question,supersedes=prior,media=dict(original,kind="copy"))],rc=2)
+        self.items=[dict(question,supersedes=prior)]
+        self.commit_items()
+        info,=self.call("scan-review","queue")["pending"]
+        self.assertEqual(len(info["questions"]),4)
+        self.assertEqual(info["related_media"],[original])
+        self.assertEqual(info["superseded_media"],[prior])
+        self.assertEqual(self.collect()["changes"],0)
 
     def test_reject_stale_reports_invented_questions_and_lost_original(self):
         plan=self.collect()
@@ -721,3 +741,181 @@ class Journal(ShiftCase):
         self.assertFalse((self.work/plan["key"]).exists())
         self.preview("","--cancel",plan["plan_sha256"])
         self.assertEqual(self.report()["revision"],self.rev)
+
+
+class Handoff(ShiftCase):
+    def setUp(self):
+        super().setUp()
+        self.since=self.rev
+        self.task=dict(id="task1",reader="reader",claim="C1",status="quota",reason="reader limit",
+                       events=[],planned_at="2025-01-02T00:00:00+02:00")
+        self.request_set=dict(schema=1,tasks=[self.task],pages=[],scratch=[],planned_end="2025-02-01T00:00:00Z")
+
+    def shift(self,*args,action="handoff",rc=0):
+        return self.call("project",action,"--since",str(self.since),"--shift-stdin",*args,
+                         body=self.request_set,rc=rc,profile=True)
+
+    def test_interrupted_tasks_pages_and_late_record(self):
+        with (self.work/"WORKLOG.md").open("a") as out:
+            out.write("Поиск demo P1 без подтверждения\n"*2)
+        self.cli(*self.manifest(self.report()))
+        page=self.call("lookup","demo","--reader","reader","--limit","1")["pages"][0]
+        self.request_set["pages"]=[dict(reader="reader",term="demo",offset=1,continuation=page["continuation"])]
+        state=self.shift()
+        details=state["handoff"]
+        self.assertFalse(details["complete"])
+        self.assertEqual(details["journal_only"],2)
+        self.assertEqual(details["tasks"][0]["status"],"quota")
+        self.assertEqual(details["events"],[])
+        self.assertEqual(details["pages"][0]["state"],"pending")
+        self.assertEqual(details["pending_search_exports"],0)
+        self.assertFalse(state.get("backup_verified",False))
+        self.assertIsNone(state.get("close_receipt"))
+        preview=self.shift(action="close")
+        self.assertFalse(preview.get("closed",False))
+        self.assertEqual(preview["handoff_sha256"],state["handoff_sha256"])
+        self.request_set["tasks"][0]["reason"]="corrected"
+        self.shift(*preview["append_argv"],action="close",rc=2)
+        self.request_set["tasks"][0]["reason"]="reader limit"
+        closed=self.shift(*preview["append_argv"],action="close")
+        self.assertTrue(closed["backup_verified"] and closed["index_verified"] and closed["closed"])
+        pin=closed["close_receipt"]
+        original=self.call("project","handoff","--closed-with",pin)
+        self.assertTrue(original["current"])
+        self.assertFalse(original["research_complete"])
+        self.assertEqual(original["handoff"]["tasks"],details["tasks"])
+        self.assertEqual(preview["handoff_sha256"],closed["handoff_sha256"])
+        self.assertEqual(original["handoff_sha256"],preview["handoff_sha256"])
+        self.assertEqual(self.call("project","handoff","--closed-with",pin),original)
+        note=dict(id="later",branch="journal",base=0,kind="check",status="active",summary="late report",
+                  source="demo",next="review")
+        self.cli("store","record","--author","late",data=canonical(note).decode())
+        changed=self.call("project","handoff","--closed-with",pin,rc=2)
+        self.assertFalse(changed["current"])
+        self.assertTrue(changed["historical_close"])
+        self.assertEqual(changed["error"],"stale_close")
+        self.assertNotIn("handoff",changed)
+        latest=self.shift()["handoff"]
+        self.assertEqual(latest["pages"][0]["state"],"restart")
+        self.assertEqual(latest["unique_cards"],1)
+        self.assertEqual(latest["versions"],2)
+        self.assertEqual(latest["late_versions"],2)
+
+    def test_receipt_is_not_an_assertion_of_complete_research(self):
+        plan=self.call("research","prepare","--claim","C1","--plan-stdin",body=self.plan)
+        done=self.call("research","record","--claim","C1","--review",plan["review_sha256"],
+                       "--author","writer",body=self.request)
+        self.task.update(status="reported",events=[self.event["id"]])
+        info=self.shift()["handoff"]
+        self.assertEqual(info["tasks"][0]["receipt_state"],"recorded")
+        self.assertEqual(info["events"][0]["occurred_at"],self.event["timestamp"])
+        self.assertIn("+00:00",info["events"][0]["stored_at"])
+        self.assertEqual(info["pending_search_exports"],1)
+        self.assertFalse(info["complete"])
+        self.assertEqual(self.report()["revision"],done["revision"])
+        pending=self.shift(action="close")
+        attempt=self.shift(*pending["append_argv"],action="close",rc=2)
+        self.assertFalse(attempt["closed"])
+        self.assertNotIn("close_receipt",attempt)
+        self.request_set["tasks"].append(dict(self.task,id="task2"))
+        duplicate=self.shift()["handoff"]
+        self.assertEqual(duplicate["task_gaps"],2)
+        self.assertEqual([x["receipt_state"] for x in duplicate["tasks"]],["ambiguous"]*2)
+        self.assertEqual(duplicate["unassigned_events"],[self.event["id"]])
+        self.request_set["tasks"].pop()
+        self.task["claim"]="C99"
+        self.assertEqual(self.shift()["handoff"]["tasks"][0]["receipt_state"],"unmatched")
+        self.task["claim"]="C1"
+        self.task["reader"]="other"
+        self.assertEqual(self.shift()["handoff"]["tasks"][0]["receipt_state"],"unmatched")
+
+    def test_policy_applies_to_page_metadata_even_for_restart(self):
+        for key in ("term","person","path"):
+            item=dict(reader="reader",term="test",offset=1,continuation="0"*64)
+            item[key]="token=synthetic"
+            self.request_set["pages"]=[item]
+            self.assertNotIn("synthetic",json.dumps(self.shift(rc=2)))
+            self.assertNotIn("handoff",self.shift(action="close",rc=2))
+
+    def test_stale_question_remains_visible(self):
+        import test_research_questions
+        helpers=test_research_questions.Questions
+        self.invoke=helpers.invoke.__get__(self)
+        query=helpers.request_data(self)
+        key=helpers.apply(self,"--ask",body=query)["question_id"]
+        self.assertEqual(self.shift()["handoff"]["unlinked_questions"][0]["status"],"pending")
+        helpers.apply(self,"--link",key,"--claim","C1")
+        self.assertFalse(self.shift()["handoff"]["unlinked_questions"])
+        source=self.work/"registers/claims-register.csv"
+        source.write_bytes(source.read_bytes().replace(b"Test",b"Revised"))
+        self.cli(*self.manifest(self.report()))
+        row,=self.shift()["handoff"]["unlinked_questions"]
+        self.assertEqual((row["key"],row["status"]),("@"+key,"stale"))
+
+    def test_card_arriving_during_last_inventory_invalidates_snapshot(self):
+        def hook(app,r):
+            load=app.load
+            def race(name,root):
+                mod=load(name,root)
+                if name=="shift_handoff":
+                    original=mod.scratch_state
+                    calls=0
+                    def late(*args):
+                        nonlocal calls
+                        result=original(*args)
+                        calls+=1
+                        if calls==2:
+                            self.cli("store","record","--author","late",data=canonical(self.card).decode())
+                        return result
+                    mod.collect.__globals__["scratch_state"]=late
+                return mod
+            app.load=race
+        result=self.interleave(hook,["handoff","--since",str(self.rev)],command="project")
+        self.assertNotIn("handoff",result)
+        self.assertEqual(result["error"],"revision_changed")
+
+    def test_wrong_scratch_or_replaced_unclassified_file_changes_handoff(self):
+        def entry(root):
+            pin=self.call("store","scratch",root,"--reader","reader")["cleanup_sha256"]
+            (root/"unnamed.bin").write_bytes(b"first")
+            return dict(reader="reader",path=str(root),receipt=pin)
+        a,b=[entry(self.home/name) for name in ("alpha","beta")]
+        self.request_set["scratch"]=[a]
+        preview=self.shift(action="close")
+        self.request_set["scratch"]=[b]
+        self.shift(*preview["append_argv"],action="close",rc=2)
+        self.request_set["scratch"]=[a]
+        (self.home/"alpha"/"unnamed.bin").write_bytes(b"other entry")
+        self.shift(*preview["append_argv"],action="close",rc=2)
+
+    def test_scratch_preserves_unregistered_materials(self):
+        root=self.home/"first"
+        pin=self.call("store","scratch",root,"--reader","reader")["cleanup_sha256"]
+        self.request_set["scratch"]=[dict(reader="reader",path=str(root),receipt=pin)]
+        raw=b"\x89PNG\r\n\x1a\noriginal"
+        (root/"unregistered.png").write_bytes(raw)
+        (self.work/"source.png").write_bytes(raw+b"2")
+        (root/"copy.png").write_bytes((self.work/"source.png").read_bytes())
+        result=self.call("store","scratch",root,"--reader","reader","--receipt",pin,"--inspect","--review-media")
+        self.assertEqual((result["media"]["unregistered"],result["media"]["matching_bytes"]),(1,1))
+        state=self.shift()
+        self.assertNotIn(str(root),json.dumps(state))
+        self.assertEqual(state["handoff"]["scratch"][0]["unregistered"],1)
+        self.assertFalse(state["handoff"]["complete"])
+        preview=self.shift(action="close")
+        (root/"second.png").write_bytes(raw)
+        self.shift(*preview["append_argv"],action="close",rc=2)
+        self.assertEqual((root/"unregistered.png").read_bytes(),raw)
+
+    def test_damaged_close_receipt_and_backup_never_pass(self):
+        state=self.shift(action="close")
+        closed=self.shift(*state["append_argv"],action="close")
+        pin=closed["close_receipt"]
+        self.call("project","handoff","--closed-with","0"*64,rc=2)
+        path=self.work/".research-archive"/("shift-"+pin+".json")
+        data=path.read_bytes()
+        path.write_bytes(data+b" ")
+        self.call("project","handoff","--closed-with",pin,rc=2)
+        path.write_bytes(data)
+        (self.work/".research-archive"/json.loads(data)["backup"]["file"]).write_bytes(b"bad")
+        self.call("project","handoff","--closed-with",pin,rc=2)

@@ -23,6 +23,7 @@ def options(parser):
                          help="stage one reviewed case document in an empty scratch directory")
     actions.add_argument("--inspect",action="store_true",help="review space, snapshot hashes and disposal")
     actions.add_argument("--discard",metavar="SHA256",help="approve the exact reviewed copy disposal")
+    parser.add_argument("--review-media",action="store_true",help="inspect candidate file hashes before disposal")
     parser.add_argument("--reader",help="bind a new private directory to one reader label")
     parser.add_argument("--receipt",metavar="SHA256",help="directory or staged copy receipt")
     parser.add_argument("--snapshot-sha256",action="append",default=[],metavar="SHA256",
@@ -374,11 +375,49 @@ def review_copy(a, r, app, path, folder, marker, directory_pin, guard):
                 physical_bytes_freed=None),0
 
 
-def operate(a, r, app, recheck):
+def media_review(path,observed,r,app,*,catalog=None):
+    """Match reviewed bytes only. No path, filename or extension can authorize disposal."""
+    load=app.load("intake",r.ROOT).catalog
+    live=load(r,app) if catalog is None else catalog
+    known=set(live["documents"].values())|set(live["trees"].values())
+    extensions=app.load("dispatch",r.ROOT).MEDIA | {".ged",".txt",".md",".csv",".tsv",".docx",
+        ".odt",".rtf",".xml",".json",".jsonl",".log",".zip",".xlsx",".djvu",".heic",".html"}
+    items=[]
+    for name,pin in sorted(observed.items()):
+        if not stat.S_ISREG(pin[2]) or name.suffix.casefold() not in extensions:
+            continue
+        rel=name.relative_to(path)
+        # Reopen each component without following a symlink.
+        with ExitStack() as stack:
+            folder=path
+            handle=stack.enter_context(pinned(path,path.lstat(),r.boundary["windows"]))
+            for part in rel.parts[:-1]:
+                folder=folder/part
+                info=child(handle,part)
+                require(stamp(info)==observed[folder])
+                handle=stack.enter_context(pinned(folder,info,r.boundary["windows"]))
+            info=child(handle,rel.name)
+            require(stamp(info)==pin)
+            with checked_file(r,handle,rel.name,info) as stream:
+                digest=hashlib.file_digest(stream,"sha256").hexdigest()
+        items.append(dict(relative_path=rel.as_posix(),sha256=digest,bytes=info.st_size,
+                          status="matching_bytes" if digest in known else "unregistered"))
+    if catalog is None:
+        require(live==load(r,app),"catalog_changed")
+    matching=sum(row["status"]=="matching_bytes" for row in items)
+    entries=[(key.relative_to(path).as_posix(),pin) for key,pin in sorted(observed.items())]
+    return dict(items=items,matching_bytes=matching,unregistered=len(items)-matching,
+                deletion_allowed=False,backed_up=False,
+                inventory_sha256=r.sha(json.dumps([entries,items],sort_keys=True).encode()))
+
+
+def operate(a, r, app, recheck, *, directory_only=False, catalog=None):
     inspect = getattr(a,"inspect",False)
     copying = getattr(a,"stage_copy",None) is not None
     discarding = getattr(a,"discard",None) is not None
     managed = inspect or copying or discarding
+    media=getattr(a,"review_media",False)
+    require(not media or inspect,"media_review_requires_inspection")
     receipt = getattr(a,"receipt",None)
     require(not getattr(a,"snapshot_sha256",None) or inspect,"snapshot_pins_require_inspection")
     require((managed and re.fullmatch(HASH,receipt or "")) or (not managed and receipt is None),
@@ -454,12 +493,14 @@ def operate(a, r, app, recheck):
                     if inspect and receipt==digest:
                         before, after = {}, {}
                         files, size = inventory(path,folder,names-{name},target.st_dev,windows,before)
-                        report = snapshots(r,a.snapshot_sha256)
+                        report = None if directory_only else snapshots(r,a.snapshot_sha256)
+                        extra={"media":media_review(path,before,r,app,catalog=catalog)} if media else {}
                         check_scratch()
                         inventory(path,folder,names-{name},target.st_dev,windows,after)
                         require(set(os.listdir(folder))==names and before==after)
                         return dict(state="inspected",files=files,bytes=size,discard_sha256=None,
-                                    measurement="logical_bytes",snapshots=report,independent_backup=False),0
+                                    measurement="logical_bytes",snapshots=report,independent_backup=False,**extra),0
+                    require(not directory_only and not media,"check_scratch_receipt")
                     require(not windows,"scratch_copy_platform_unavailable")
                     if copying:
                         return stage(a,r,app,path,folder,name,digest,check_scratch)
