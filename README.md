@@ -58,17 +58,17 @@ Use Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-u
 <details>
 <summary>Reproduce the file search comparison on 1,000 to 50,000 documents</summary>
 
-We tested Kit RC.5 with skill 1.91.0 on a shared Debian x86-64 VM. We ran two known terms in a single pass and five questions in sequence. The first three columns after the file count show response tokens including the same skill output. Times are median milliseconds over two runs, including startup and Kit verification. Each method returned the same matches. Index creation is excluded.
+We tested a local build based on Kit RC.5 with skill 1.91.0 on a shared Debian x86-64 VM. We ran two known terms in a single pass and five questions in sequence. The first three columns after the file count show response tokens including the same skill output. Times are median milliseconds over two runs, including startup and Kit verification. Each method returned the same matches. Index creation is excluded.
 
 | Files | Full files | Lines | Kit | Scan | Kit batch | 5 scans | Kit session |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 123 | 841 | 486 | 879 |
-| 10000 | 5071 | 717 | 889 | 596 | 2388 | 2576 | 2825 |
-| 50000 | 5071 | 717 | 889 | 2714 | 7737 | 12755 | 9587 |
+| 1000 | 4951 | 711 | 877 | 63 | 292 | 383 | 438 |
+| 10000 | 5071 | 717 | 889 | 397 | 1597 | 2100 | 1580 |
+| 50000 | 5071 | 717 | 889 | 1903 | 5655 | 9141 | 6567 |
 
 <!-- KRK benchmark 0.1.0-rc.5 -->
 
-At 50,000 files, a verified Kit session answered five questions in **9.59 s versus 12.76 s for five direct scans**, saving 24.8% of the time. Direct scans were faster at 1,000 and 10,000 files. For two known terms, a single direct scan won at every size. Kit used **about 82% fewer response tokens** than sending whole matching files. Returning only matching lines cost even fewer tokens. Kit also reports the revision and checks whether each matching file has changed. Results depend on the machine, load and archive. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
+For five follow-up questions across 50,000 files, a verified Kit session took **6.57 s versus 9.14 s** for direct scans, saving 28.2% of the time. At 10,000 files it saved 24.8%. Direct scans won at 1,000 files and for two terms known in advance at every size. Kit used **about 82% fewer response tokens** than sending whole matching files. Returning only matching lines cost even fewer tokens. Kit also reports the revision and checks whether each matching file has changed. Results depend on the machine, load and archive. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
 
 </details>
 
