@@ -235,6 +235,8 @@ def compare(plan, old, aliases=(), *, planned=False):
         return "candidate",old["coverage_conflict"],[]
     if not people or people != previous or old["link"] != "confirmed" or plan.get("link","confirmed") != "confirmed":
         return "candidate","uncertain_participants",[]
+    if old["result"] not in ("blocked","unread") and (old.get("method","pages")!="pages" or old.get("gaps")):
+        return "candidate","limited_reading_method",[]
     covered = parse(old["range"] if old["coverage"] == "complete" else old["reviewed"] or "")
     def gap(i,j):
         if parse is folios:

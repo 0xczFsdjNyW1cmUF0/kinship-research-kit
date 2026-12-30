@@ -276,7 +276,17 @@ class History:
             scope = set(event) & {"filters","resource_version","fonds","inventory"}
             for k in scope:
                 text(event[k],unsafe)
-            fields({k:v for k,v in event.items() if k not in scope and k != "timestamp"}, "id people link resource locator query variants period range reviewed "
+            observation=set(event)&{"method","gaps","sampling_step"}
+            if observation:
+                method=event.get("method")
+                require(method in ("pages","sample","index","ocr","transcript","unknown"),"invalid_method")
+                gaps=strings(event.get("gaps",[]),unsafe)
+                if method=="sample":
+                    require(type(event.get("sampling_step")) is int and event["sampling_step"]>1,"invalid_sample_step")
+                else:
+                    require("sampling_step" not in event,"unexpected_sampling_step")
+                require(event.get("coverage")!="complete" or method=="pages" and not gaps,"incomplete_page_review")
+            fields({k:v for k,v in event.items() if k not in scope|observation and k != "timestamp"}, "id people link resource locator query variants period range reviewed "
                           "coverage date operator shift result evidence repeat_reason")
             eid = identifier(event["id"], unsafe)
             require(eid not in seen and self.events.setdefault(eid,owner) == owner, "event_conflict")

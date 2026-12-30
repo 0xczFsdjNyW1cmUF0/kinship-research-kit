@@ -393,7 +393,7 @@ def prepare_pairs(r,app,db,rows,packets):
                   if m["decision"].startswith("repeat_")]
         require(not previous or any(ref in event.get("evidence",[]) for ref in previous),
                 "repeat_reference_required","reference_a_reviewed_event_version",item=i)
-        proof=once.receipt(r,card,meta)
+        proof=once.receipt(r,card,meta,once.claim_binding(db,r,payload["claim"],payload["reader"]))
         cards.extend((card,proof))
         incoming.add("@"+proof["id"])
         events.append((card,event))

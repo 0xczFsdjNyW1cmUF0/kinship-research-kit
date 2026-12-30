@@ -172,7 +172,7 @@ def run(action,a,r,app,check,report,finish,policy):
         with closing(r.connect(r.DB,a.apply is not None)) as db, r._sqlite_guard["directory_lock"](r.ROOT/"evidence-v1",root):
             require(os.path.samestat(root,r.ROOT.lstat()),"workspace_changed")
             visit=Visit(a,r,app,check,report,db)
-            module=app.load({"checkpoint":"checkpoints"}[action],r.ROOT)
+            module=app.load({"checkpoint":"checkpoints","recover":"search_recovery"}[action],r.ROOT)
             step=module.process(visit,SimpleNamespace(**globals()))
             if not report["written"]:
                 visit.guard()

@@ -90,7 +90,7 @@ def read_plan(r):
     return None,r.review["plan_problems"](plan,r.events,r.UNSAFE_CARD)
 
 
-SHIFT_ACTIONS=("checkpoint",)
+SHIFT_ACTIONS=("checkpoint","recover")
 RESEARCH_ACTIONS=("prepare","record","questions","migrate-log",*SHIFT_ACTIONS)
 
 
@@ -107,7 +107,7 @@ def main(command,args,r,app,recheck,*,plan=None):
     a = parser.parse_args(args)
     if a.action=="helpers":
         return app.load("helper_skills",r.ROOT).main(a.args,r,app,recheck)
-    if a.action=="recover":
+    if command=="project" and a.action=="recover":
         return app.load("migration_recovery",r.ROOT).main(a.args,r,app,recheck)
     if a.action in ("reconcile","places","migrate"):
         return app.load(a.action,r.ROOT).main(a.args,r,app,recheck)
@@ -159,6 +159,12 @@ def options(action,args,app):
         p.add_argument("--author")
         p.add_argument("--revision",type=int)
         p.add_argument("--apply",metavar="PLAN_SHA256")
+        if action=="recover":
+            p.add_argument("--since",required=True,type=int,help="exclusive base revision")
+            p.add_argument("--limit",type=int,default=50)
+            p.add_argument("--offset",type=int,default=0)
+            p.add_argument("--continuation")
+            p.add_argument("--decisions-stdin",action="store_true",help="review selected origins before committing event pairs")
         if action=="checkpoint":
             p.add_argument("--scratch",required=True)
             p.add_argument("--receipt",required=True,help="receipt of this reader's store scratch")
@@ -497,7 +503,7 @@ def research(a,action,r,app,guard,report,finish,policy_sha256):
             return finish("justify_repeat",2)
     check()
     _,written = capture(app.load("search_once",r.ROOT).main,
-        ["--json","--revision",str(revision),"--author",a.author],r,app,revalidate,request)
+        ["--json","--revision",str(revision),"--author",a.author],r,app,revalidate,request,a.claim)
     report.update(revision=written["revision"],recorded=True,live_csv_changed=False)
     return finish("export_and_reconcile",0)
 

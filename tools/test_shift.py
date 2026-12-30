@@ -328,3 +328,102 @@ class Checkpoints(ShiftCase):
             self.assertEqual(checkpoint["hits"],data["hits"][:n])
             extra+=self.store(data,name)["additional"]
         self.assertEqual((retained,extra),(1300,4412))
+
+
+class Recovery(ShiftCase):
+    def note(self,i):
+        return f"Поиск demo P1 Пётр Иванов 1-20 {self.event['timestamp']} страниц проверено без результата, журнал {i}"
+
+    def seed(self,count=2):
+        cards=[dict(id=f"old-{i}",kind="check",branch="journal",base=0,status="active",
+                    summary=self.note(i) if i%2==0 else f"Искал P1 @I{i}@ по фонду, время неизвестно",
+                    source="Archive",next="Review") for i in range(count)]
+        test_search_once.test_review.Review.batch(self,cards)
+        self.since=self.rev
+        self.rev=self.report()["revision"]
+        self.event.update(method="pages",gaps=[])
+        self.args=["research","recover","--since",str(self.since)]
+
+    def confirm(self,origins,request=None,claim="C1",rc=0,apply=None):
+        data=[dict(origins=origins,claim=claim,request=self.request if request is None else request)]
+        return self.call(*self.args,"--revision",str(self.rev),"--author","writer","--decisions-stdin",
+                         *(["--apply",apply] if apply else []),body=data,rc=rc,profile=True)
+
+    def test_account_for_cards_and_only_new_log_lines(self):
+        self.seed(20)
+        path=self.work/"WORKLOG.md"
+        for i in range(13):
+            with path.open("ab") as stream:
+                stream.write(((self.note(i) if not i%2 else f"Organized folders {i}")+"\n").encode())
+            self.cli(*self.manifest(self.report()))
+        self.rev=self.report()["revision"]
+        report=self.call(*self.args,"--limit","17")
+        self.assertEqual(report["inputs"],33)
+        next_page=report["next_page_argv"]
+        other=json.loads(self.cli(*next_page))
+        rows=report["rows"]+other["rows"]
+        self.assertEqual(len({entry["origin"] for entry in rows}),33)
+        self.assertEqual(report["counts"],dict(ready_for_review=17,needs_review=10,no_search=6))
+        self.assertEqual(rows[1]["xref"],["@I1@"])
+        self.assertEqual(rows[1]["people"],["P1"])
+        ids=[x["origin"] for x in rows if x["group"]==rows[0]["group"]]
+        self.assertEqual(len(ids),2)
+        old=path.read_bytes()
+        plan=self.confirm(ids)
+        self.assertEqual(plan["events"][0]["id"],self.event["id"])
+        self.assertEqual(plan["events"][0]["covered_inputs"],2)
+        self.assertFalse(plan["written"])
+        done=self.confirm(ids,apply=plan["plan_sha256"])
+        self.assertTrue(done["backup"]["verified"])
+        self.assertEqual(done["revision"],self.rev+2)
+        self.assertEqual(done["recorded"],1)
+        self.assertEqual(self.call(*self.args)["counts"]["already_recorded"],2)
+        self.assertEqual(path.read_bytes(),old)
+        self.assertEqual(self.confirm(ids,apply=plan["plan_sha256"],rc=2)["error"],"revision_changed")
+        self.assertEqual(json.loads(self.cli(*next_page,rc=2))["error"],"revision_changed")
+        self.rev=done["revision"]
+        self.assertEqual(self.confirm(ids,rc=2)["error"],"already_recorded")
+        self.assertEqual(self.report()["revision"],self.rev)
+        self.cli("store","verify","--live")
+        out=self.home/"export"
+        self.call("search-once","--revision",str(self.rev),"--export",out)
+        self.assertIn(b'pages',(out/"search-log.csv").read_bytes())
+
+    def test_no_invented_times_people_or_page_coverage(self):
+        self.seed()
+        rows=self.call(*self.args)["rows"]
+        ids=[x["origin"] for x in rows]
+        self.confirm(ids[:1],claim="missing",rc=2)
+        self.confirm(ids[1:],rc=2)
+        self.event["people"]=["P3"]
+        self.confirm(ids[:1],rc=2)
+        self.event["people"]=["P1"]
+        for unsafe in (dict(method="sample",sampling_step=2),dict(method="index"),dict(method="ocr"),
+                       dict(method="pages",gaps=["5-7"])):
+            self.event.update(unsafe)
+            self.confirm(ids[:1],rc=2)
+            self.event.pop("sampling_step",None)
+        self.event.update(method="sample",sampling_step=3,coverage="partial",reviewed="1,4,7",
+                          result="partial",gaps=["2-3","5-6","8-20"])
+        plan=self.confirm(ids[:1])
+        self.assertEqual(plan["events"][0]["method"],"sample")
+        completed=self.confirm(ids[:1],apply=plan["plan_sha256"])
+        self.assertEqual(completed["recorded"],1)
+        self.assertEqual(self.call(*self.args)["counts"]["needs_review"],1)
+
+    def test_batch_is_atomic_and_blockers_remain_visible(self):
+        self.seed(3)
+        rows=self.call(*self.args)["rows"]
+        ids=[x["origin"] for x in rows]
+        self.event.update(method="index",coverage="none",reviewed=None,result="blocked",gaps=[])
+        self.request.update(blocker="source unavailable")
+        plan=self.confirm(ids[:1])
+        args=[*self.args,"--revision",str(self.rev),"--author","writer","--decisions-stdin"]
+        payload=[dict(origins=[item],claim="C1",request=self.request) for item in ids[::2]]
+        self.call(*args,body=payload,rc=2)
+        self.confirm(ids[:1],apply="0"*64,rc=2)
+        self.assertEqual(self.rev,self.report()["revision"])
+        done=self.confirm(ids[:1],apply=plan["plan_sha256"])
+        self.assertEqual(done["recorded"],1)
+        result=self.call("research","prepare","--claim","C1","--plan-stdin",body=self.plan,rc=2)
+        self.assertEqual(result["next_action"],"review_restrictions")

@@ -23,7 +23,7 @@ def require(ok, code="invalid_search_receipt"):
 
 def event_scope(event):
     return {k:event[k] for k in ("filters","fonds","inventory","locator","period","variants",
-            "range","reviewed","coverage","resource_version","repeat_reason") if k in event}
+            "range","reviewed","coverage","resource_version","repeat_reason","method","gaps","sampling_step") if k in event}
 
 
 def row_for(r, card, meta, *, historical=False):
@@ -65,8 +65,18 @@ def row_for(r, card, meta, *, historical=False):
                 captcha_attempts="",next_step=card["next"])
 
 
-def receipt(r, card, meta):
+def claim_binding(db,r,claim,reader=None):
+    if claim is None:
+        return None
+    key="registers/claims-register.csv"
+    vid,digest=r.head(db,key)
+    return dict(schema=1,claim=claim,key=key,version=vid,sha256=digest,reader=reader,origins=[])
+
+
+def receipt(r, card, meta,binding=None):
     payload = dict(key="@"+card["id"],digest=r.sha(json.dumps(card,sort_keys=True).encode()),meta=meta)
+    if binding is not None:
+        payload["binding"]=binding
     return dict(id=PREFIX+r.sha(card["id"].encode()),branch=card["branch"],kind="handoff",
                 base=0,status="recorded",source=payload["key"],next="Review CSV exchange",
                 summary=json.dumps(payload,ensure_ascii=False,sort_keys=True))
@@ -91,7 +101,14 @@ def project(db,r,files,*,new=None,prior=None):
         head = r.head(db,payload["key"])
         require(head and head[0]==vid-1,"stale_search_receipt")
         card = json.loads(db.execute("select body from versions where id=?",(vid-1,)).fetchone()[0])
-        require(doc==receipt(r,card,payload["meta"]))
+        binding=payload.get("binding")
+        if binding is not None:
+            require(isinstance(binding,dict) and binding.get("schema")==1,"invalid_search_binding")
+            for ref in (binding,*binding["origins"]):
+                saved=db.execute("select digest from versions where id=? and path=? and id<?",
+                                 (ref["version"],ref["key"],vid-1)).fetchone()
+                require(saved and saved[0]==ref["sha256"],"invalid_search_binding")
+        require(doc==receipt(r,card,payload["meta"],binding))
         row = row_for(r,card,payload["meta"],historical=key not in incoming)
         event, = card["searches"]
         if event["coverage"]=="complete":
@@ -141,7 +158,7 @@ def export(target,data,r,app,recheck):
         r.case_format["publish"](stage,target)
 
 
-def main(args,r,app,recheck,request=None):
+def main(args,r,app,recheck,request=None,claim=None):
     parser = argparse.ArgumentParser(prog="search-once",allow_abbrev=False)
     parser.add_argument("--json",required=True,action="store_true")
     parser.add_argument("--revision",type=int,required=True)
@@ -156,7 +173,6 @@ def main(args,r,app,recheck,request=None):
         card = meta.pop("card")
         r.validate_payload(card,True)
         require(card.get("schema")==2 and card["base"]==0 and not card["id"].startswith(PREFIX))
-        proof = receipt(r,card,meta)
     with closing(r.connect(r.DB,writing)) as db:
         db.execute("begin")
         with redirect_stdout(io.StringIO()):
@@ -165,6 +181,7 @@ def main(args,r,app,recheck,request=None):
         require(r.revision(db)==a.revision,"revision_conflict")
         files = r.case_format["stored"](db)
         if writing:
+            proof = receipt(r,card,meta,claim_binding(db,r,claim))
             db.rollback()
             def validate():
                 r.verify_documents(db,retired)

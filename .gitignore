@@ -190,3 +190,4 @@
 !/tools/test_shift.py
 !/tools/checkpoints.py
 !/tools/shift.py
+!/tools/search_recovery.py
