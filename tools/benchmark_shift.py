@@ -31,7 +31,11 @@ PHASES={"verified_documents":("research.py","verify_documents"),"workspace":("bo
         "discovery":("register_sync.py","discover"),"inventory":("local_first.py","inventory_snapshot"),
         "index":("onboard_check.py","index_status"),"links":("relink.py","inspect"),
         "plan":("project_flow.py","review_plan"),"verified_files":("research.py","verified_digests"),
-        "skill":("skill_changes.py","inspect")}
+        "skill":("skill_changes.py","inspect"),"archive_members":("toolkit.py","archive_manifest"),
+        "archive_pin":("research.py","check_search_archive"),"sqlite":("research.py","_validate_contents"),
+        "index_rows":("research.py","check_rows"),"fts":("research.py","native_fts"),
+        "write":("research.py","ingest"),"backup":("research.py","backup"),
+        "refresh":("project_flow.py","refresh_index"),"close":("project_flow.py","close_project")}
 
 
 def encode(x):
@@ -153,6 +157,29 @@ class Fixture:
         return dict(dataset_sha256=dataset.hexdigest(),revision=self.revision,setup_s=round(prep,6),
                     first_index_s=round(index,6),files=self.options.documents,notes=self.options.notes,counts=counts)
 
+    def write_cycle(self,turn):
+        """One synthetic append, import, independent live check, preview and confirmed close."""
+        steps={}
+        def step(name,*args):
+            result,stats=self.call(*args,label=f"write-{turn}-{name}")
+            require(not stats["exit"],"write measurement failed: "+name+" "+str(stats.get("stop")))
+            steps[name]=stats
+            return result
+        target=self.work/"WORKLOG.md"
+        data=target.read_bytes()+f"Fictional search note {turn}.\n".encode()
+        target.write_bytes(data)
+        step("import","store","import","--base",str(self.revision),"--author","coordinator",
+             "--file","WORKLOG.md",sha256(data).hexdigest())
+        step("verify","store","verify","--live")
+        preview=step("preview","project","close","--json")
+        self.revision+=1
+        require(preview.get("revision")==self.revision and not preview.get("closed"),"stale close preview")
+        receipt=step("close","project","close","--json","--revision",str(self.revision))
+        require(receipt.get("closed") and receipt.get("revision")==self.revision and receipt.get("index_verified")
+                and receipt.get("backup_verified") and target.read_bytes()==data,"incomplete close")
+        return dict(steps=steps,all_s=round(sum(x["seconds"] for x in steps.values()),6),
+                    verified=True,revision=self.revision)
+
     def question(self,reader):
         return dict(reader=f"reader-{reader}",claim="C1",registered=True,
                     plan=dict(people=["P1"],resource="demo",locator="Volume 2",query=f"Question {reader}",
@@ -244,6 +271,7 @@ def main():
     p.add_argument("--documents",type=int,default=1862)
     p.add_argument("--notes",type=int,default=618)
     p.add_argument("--rounds",type=int,default=1)
+    p.add_argument("--write-cycle",action="store_true",help="measure import, verify, close preview and confirmation separately")
     p.add_argument("--readers",type=int,nargs="+",default=[1,3])
     p.add_argument("--profile",action="store_true",help="select the test case by its private profile")
     p.add_argument("--mode",choices=("separate","session","both"),default="both")
@@ -258,6 +286,11 @@ def main():
     with tempfile.TemporaryDirectory() as name:
         fixture=Fixture(Path(name).resolve(),opts)
         report.update(fixture.setup())
+        if opts.write_cycle:
+            report["writes"]=[fixture.write_cycle(turn) for turn in range(opts.rounds)]
+            require(runtime()==report["runtime_sha256"],"software changed during measurement")
+            print(json.dumps(report,indent=2))
+            return
         for turn in range(opts.rounds):
             for readers in opts.readers:
                 modes=["separate","session"] if opts.mode=="both" else [opts.mode]
