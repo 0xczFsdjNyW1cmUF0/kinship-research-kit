@@ -25,7 +25,9 @@ finally:
     # Keep distinct module loads. Flattening stats by filename can lose duplicate code objects.
     with open(report,"x",encoding="utf-8") as f:
         json.dump([(os.path.basename(x.code.co_filename),x.code.co_name,x.callcount-x.reccallcount,x.totaltime)
-                   for x in prof.getstats() if hasattr(x.code,"co_name")],f)
+                   for x in prof.getstats() if hasattr(x.code,"co_name")] +
+                  [("builtin",x.code,x.callcount-x.reccallcount,x.totaltime)
+                   for x in prof.getstats() if isinstance(x.code,str)],f)
 """
 PHASES={"verified_documents":("research.py","verify_documents"),"workspace":("boundary.py","workspace"),"store":("research.py","verify_snapshot"),
         "discovery":("register_sync.py","discover"),"inventory":("local_first.py","inventory_snapshot"),
@@ -35,7 +37,11 @@ PHASES={"verified_documents":("research.py","verify_documents"),"workspace":("bo
         "archive_pin":("research.py","check_search_archive"),"sqlite":("research.py","_validate_contents"),
         "index_rows":("research.py","check_rows"),"fts":("research.py","native_fts"),
         "write":("research.py","ingest"),"backup":("research.py","backup"),
-        "refresh":("project_flow.py","refresh_index"),"close":("project_flow.py","close_project")}
+        "refresh":("project_flow.py","refresh_index"),"close":("project_flow.py","close_project"),
+        "indexes":("local_index.py","inventory"),"read_index":("local_index.py","read"),
+        "load":("toolkit.py","load"),"compile":("builtin","<built-in method builtins.compile>"),
+        "paths":("private_sqlite.py","check_family"),
+        "member_lookup":("builtin","<built-in method posix.listdir>")}
 
 
 def encode(x):
@@ -261,6 +267,31 @@ class Fixture:
                     steps=steps)
 
 
+def summarize(report):
+    """Cold means the first cycle, never an OS cache flush. Times include process startup."""
+    import statistics
+    import math
+    def aggregate(runs):
+        values=[x["all_s"] for x in runs]
+        groups=[x["steps"] for x in runs]
+        rows=[list(g.values()) if type(g) is dict else g for g in groups]
+        return dict(rounds=len(values),first_run_s=values[0],
+                    median_repeat_s=statistics.median(values[1:]) if len(values)>1 else None,
+                    median_s=statistics.median(values),p95_s=sorted(values)[math.ceil(.95*len(values))-1],
+                    calls=sum(map(len,rows)),
+                    response_bytes=sum(step["response_bytes"] for group in rows for step in group))
+    if "writes" in report:
+        report["summary"]={"writes":aggregate(report["writes"])}
+    else:
+        report["summary"]={f"{m}-{n}":aggregate([row for row in report["runs"]
+                               if (row["mode"],row["readers"])==(m,n)])
+                           for m,n in sorted({(x["mode"],x["readers"]) for x in report["runs"]})}
+    if sys.platform in ("linux","darwin"):
+        import resource
+        peak=resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+        report["peak_child_kib_including_setup"]=peak//1024 if sys.platform=="darwin" else peak
+
+
 def main():
     os.umask(0o077)
     def offline(event,args):
@@ -289,6 +320,7 @@ def main():
         if opts.write_cycle:
             report["writes"]=[fixture.write_cycle(turn) for turn in range(opts.rounds)]
             require(runtime()==report["runtime_sha256"],"software changed during measurement")
+            summarize(report)
             print(json.dumps(report,indent=2))
             return
         for turn in range(opts.rounds):
@@ -304,6 +336,7 @@ def main():
             signatures={r["evidence_sha256"] for r in report["runs"] if r["readers"]==n and r["completed"]==n}
             require(len(signatures)<=1,"different evidence returned")
         require(runtime()==report["runtime_sha256"],"software changed during measurement")
+        summarize(report)
         print(json.dumps(report,indent=2))
     if any(r["readers"]!=r["completed"] or r["refusals"] for r in report["runs"]):
         raise SystemExit(2)
