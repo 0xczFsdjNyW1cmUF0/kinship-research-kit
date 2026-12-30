@@ -1132,3 +1132,48 @@ class SameVisit(ShiftCase):
         self.assertIsNot(app._program("source.py",b"x=1"),app._program("source.py",b"x=2"))
         with self.assertRaises(ValueError):
             app.load("../outside",self.work)
+
+
+class ExitCodes(unittest.TestCase):
+    def test_published_example_preserves_each_exit_and_both_streams(self):
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        def program(guide):
+            raw=(test_case.CODE/guide).read_text(encoding="utf-8").split("<!-- checked-json -->\n"+"\x60"*3+"python\n")
+            self.assertEqual(len(raw),2)
+            return raw[1].split("\n"+"\x60"*3,1)[0]
+        snippet=program("GUIDE.en.md")
+        self.assertEqual(snippet,program("GUIDE.md"))
+        self.assertEqual(digest(snippet.encode()),"265112469373c093f0f845ba94b3a3c202922e08e05ef9a90f2a631754ae74de")
+        ns={}
+        exec(compile(snippet,"checked-json example","exec"),ns)
+        ok=b'{"schema":1,"ready":true}'
+        def request(root,rc,out,err):
+            def run(args,**kw):
+                self.assertIs(kw["shell"],False)
+                self.assertEqual(args[:5],[sys.executable,"-IB","-X","utf8","trusted.py"])
+                kw["stdout"].write(out)
+                kw["stderr"].write(err)
+                return subprocess.CompletedProcess(args,rc)
+            with patch.object(subprocess,"run",run):
+                return ns["checked_json"]("trusted.py",["project","open","--json"],root,lambda r:r["ready"])
+        for rc,out,err in ((2,ok,b"hold"),(1,ok,b""),(0,ok,b"STOP: busy\n"),
+                           (0,b"STOP: incomplete",b""),(0,ok,b"progress\n STOP\n"),
+                           (0,b'{"schema":1,"ready":true,"state":"STOP"}',b""),
+                           (0,b'{"schema":1,"ready":true,"error":"unknown"}',b""),
+                           (0,b'{"schema":1,"ready":false,"ready":true}',b""),
+                           (0,b'{"schema":1,"ready":false}',b""),(0,ok[:-2],b""),
+                           (0,b'{"ready":true}',b""),(0,b"",b""),(0,b'[]',b"")):
+            with self.subTest(rc=rc,out=out),tempfile.TemporaryDirectory() as root:
+                with self.assertRaises(SystemExit) as exc:
+                    request(root,rc,out,err)
+                self.assertEqual(exc.exception.code,rc or 1)
+                target,=Path(root).iterdir()
+                self.assertEqual((target/"stderr").read_bytes(),err)
+                self.assertEqual((target/"stdout").read_bytes(),out)
+                self.assertEqual((target/"exit-code").read_text(),str(rc))
+                if os.name=="posix":
+                    self.assertTrue(all(not path.stat().st_mode & 0o077 for path in (target,*target.iterdir())))
+        with tempfile.TemporaryDirectory() as root:
+            self.assertTrue(request(root,0,ok,b"")["ready"])

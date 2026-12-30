@@ -158,6 +158,92 @@ Read `plans` even on exit 2. A `repeat` covers the proposed interval, `open` sti
 
 **No matching claim yet?** Preview `research questions --ask --revision REV --author writer --json` with `kind`, `subject` and the same `plan` on stdin. Use `person` and one known ID, `place` and a name, or `fonds` and its number. A place or fonds may use `people: []`. Check repeat candidates and any place cards. Confirm an authorized change with `--apply PLAN_SHA256`. List the queue with `research questions --json`. Preview `--link QUESTION --claim C1 --person P1 --revision REV --author writer` on that command. Check `proposed_link` and the supporting or opposing source, then confirm separately. `--show QUESTION` supplies a fresh plan for a valid link. Review stale links again. These steps never count as a search or replace preparation.
 
+## A shift from assignment to handoff
+
+The coordinator opens the case once and retains its starting revision `N`. The current revision `R` changes after each confirmed write. Assign a unique reader label and a separate private folder outside every case to each worker. Keep the coordinator’s own files separate. Run the following examples from the trusted installation. Each line is a separate step. Inspect its exit and full reply before the next step.
+
+```sh
+python3 -IB -X utf8 toolkit.py --profile "$P" store scratch "$D" --reader r1 --json
+python3 -IB -X utf8 toolkit.py --profile "$P" lookup "Тестов" "Тестова" "P1" --reader r1 --limit 5 --json
+python3 -IB -X utf8 toolkit.py --profile "$P" store search "Тестов" --also "Тестова" --also "P1" --reader r1 --json
+python3 -IB -X utf8 toolkit.py --profile "$P" store delta "$N" --limit 25 --json
+```
+
+Choose one search form. `lookup` is compact. Repeat `--also` for known terms, use `search-session` for dependent questions and reserve plain `search` for one lookup. Read `unfinished` as zero-based positions in the input list. Resume just the affected term with the same reader and filters, its `--offset NEXT_OFFSET --continuation PIN` and JSON output. Offset zero can mean a page never fit. A changed scope requires a fresh review. For delta and recovery, use each `next_page_argv` with the original profile until it is null. A revision gap counts versions, including corrections and receipts.
+
+**Before dispatch.** Use `research prepare` with the existing claim and plan. For `subject_mismatch`, `unknown_claim` or `unknown_person`, inspect `item`, `person_positions` and the register. Split mixed questions. Use `research questions` for a person, place or fonds that has no suitable claim. A checked store can coexist with an unreadable new file. Only the owner should request `project open --private-diagnostics --json` in a private channel. Preserve the file and coordinate with its writer.
+
+**Continue a saved search.** Save `cleanup_sha256` from scratch creation as `S`. For the reviewed skill’s GWAR collector, send the original identity on stdin, for example `{"source":"gwar","query":{"last_name":"Учебная"},"entities":["chelovek_donesenie"]}`. Keep it unchanged. The source edition is a separate identifier.
+
+```sh
+python3 -IB -X utf8 toolkit.py --profile "$P" research checkpoint --reader r1 --scratch "$D" --receipt "$S" --edition e1 --revision "$R" --author coordinator --remember first.json "$H" --json < identity.json
+```
+
+`H` is the actual SHA-256 of the checkpoint in that folder. Review the preview and repeat that call with `--apply PLAN_SHA256`. At the new revision, replace `--remember first.json "$H"` with `--limit 300`. Add `--access allowed` only after a separate access decision. Supply `--fresh-since` with an offset-aware timestamp when required. Reuse an existing page or confirm the extension preview. Only a verified working copy may go to the separately approved collector. Check `checkpoint_adapter` first. Retain the original, record the new checkpoint with `--remember` and its actual hash. `--inspect-extension` checks an untouched copy after interruption. Never join different editions. Kit runs no network client.
+
+**Account for work.** For new events use `research record` or its reviewed batch. Keep the time of the search with its UTC offset distinct from the recording time. Record `method` as `pages`, `sample`, `index`, `ocr`, `transcript` or `unknown`, the actual `gaps` and, for sampling, `sampling_step`. Only continuous page review can establish complete page coverage. Legacy entries remain readable.
+
+- Run `research recover --since N --json` for historical notes and cards. Read the original lines behind each proposal. A decision is a JSON array item with `origins` (the selected `origin` hashes), either `claim` or `question`, and `request` (the full search-once object). Preview at `--revision R --author coordinator --decisions-stdin`. Keep missing times or unclear searches open. Only confirmed items create event and receipt pairs. CSV export and reconciliation remain separate.
+- Submit a JSON list to `research readings --revision R --author coordinator --json`. Each item carries `worker`, the exact `question`, the proposal’s `origin`, `resource`, `locator` and `range`. Optional `media` has `kind` (original, copy, screenshot or crop), `file` and `sha256`. Use `supersedes` with an exact former derivative object only when replacing it with a verified original. Review every question in `scan-review queue --json`. Preserve unresolved readings for a human. An unclear answer keeps the question open.
+- For either preview, confirm unchanged input with `--apply PLAN_SHA256`. Recheck the revision and the receipt before any retry. Append reviewed UTF-8 lines to WORKLOG via `store append --author coordinator --json` on macOS or Linux. For one report add `--scratch DIR --reader r1 --receipt S --report NAME.md SHA256` instead of stdin. Review `confirm_argv`. After interruption use the saved operation hash with `--resume` and the same author, adding the original scratch for a report. `--cancel` is available only before publication. Never replace the journal manually.
+
+**Reconcile the shift.** Provide the coordinator’s actual manifest to `project handoff --since N --shift-stdin --json`. A minimal interrupted shift looks like this.
+
+```json
+{"schema":1,"planned_end":"2026-01-02T18:00:00+03:00","tasks":[{"id":"T1","reader":"r1","claim":"C1","status":"quota","events":[],"reason":"reader limit"}],"pages":[],"scratch":[]}
+```
+
+Use one of `assigned`, `reported`, `partial`, `blocked`, `quota`, `cancelled` or `interrupted`. Retain a reason for every non-reported task. Include actual event IDs, optional `planned_at`, and exactly one claim or question. Supply outstanding page objects with `term`, `reader`, next `offset`, `continuation` and any original filters. List scratch objects with `path`, `reader`, `receipt`. Check `store scratch DIR --reader r1 --receipt S --inspect --review-media --json` privately before releasing any files. Matching bytes alone never approve deletion. A database backup excludes scans, external reports, checkpoints and trees.
+
+Preview `project close --since N --shift-stdin --json` with the same manifest, inspect gaps, then add its exact `append_argv` to confirm. Reconcile pending CSV exports before claiming closure. Preserve `close_receipt` separately. Verify it via `project handoff --closed-with SHA256 --json`. This checks the case, backup and index. Scratch counts describe the earlier inspection. Check active reader folders separately. A verified close can still have open questions.
+
+### Reuse a host tree check
+
+The host runs the reviewed analyzer on a working copy and keeps its output in reader scratch. For the original 29 exit codes, the schema 1 summary remains available. To compare a complete run, use `project helpers --tree-check gedcom-working/a.ged TREE_SHA --scratch DIR --reader r1 --receipt S --method-sha256 M --conditions-sha256 C --json`. Send a schema 2 JSON object with `tree_sha256`, `method_sha256`, `conditions_sha256`, `modules` (all exit codes), and `report` containing `name` and `sha256`. Compute M from the reviewed analyzer and procedure, C from the runtime, settings, dependencies and applicable rules. Retain `check_sha256` after reviewing the evidence. On the next visit supply the current inputs and `--reuse-check CHECK_SHA256`. Only use a successful match while the original host evidence is trusted. Kit checks equality and file integrity. It cannot authenticate the host, verify a family relationship or authorize edits.
+
+### Preserve command failures
+
+Use an already verified private scratch folder and an absolute trusted Kit path. This Python example works with a single schema 1 JSON object. The caller supplies an explicit success condition for that command, for example `lambda r: r["ready"] and r["local_ready"]` for a ready project. Keep output files private. Never pass secrets. Handle session JSONL line by line separately.
+
+<!-- checked-json -->
+```python
+from pathlib import Path
+import json, os, re, subprocess, sys, tempfile
+
+def checked_json(kit, args, scratch, accept, body=b""):
+    target = Path(tempfile.mkdtemp(dir=scratch))
+    def create(name):
+        return open(target/name, "xb", opener=lambda p, f: os.open(p, f, 0o600))
+    with create("stdout") as out, create("stderr") as err, create("exit-code") as code:
+        run = subprocess.run([sys.executable, "-IB", "-X", "utf8", kit, *args],
+                             input=body, stdout=out, stderr=err, shell=False)
+        code.write(str(run.returncode).encode())
+    if run.returncode:
+        raise SystemExit(run.returncode)
+    raw = (target/"stdout").read_bytes()
+    if any(re.search(rb"(?im)^\s*STOP\b", value)
+           for value in (raw, (target/"stderr").read_bytes())):
+        raise SystemExit(1)
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(pairs) != len(obj):
+            raise ValueError
+        return obj
+    def invalid(_):
+        raise ValueError
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=invalid)
+        if (type(data) is dict and type(data.get("schema")) is int and data["schema"] == 1
+                and not data.get("error") and data.get("state") not in ("STOP", "incomplete")
+                and accept(data) is True):
+            return data
+    except (ValueError, KeyError, TypeError, RecursionError):
+        pass
+    raise SystemExit(1)
+```
+
+In a shell, test the direct command immediately with `|| exit $?` inside a script. In PowerShell, check `$LASTEXITCODE` before invoking anything else. A successful formatter or a later command cannot certify an earlier failure. If evidence is truncated, stale or ambiguous, preserve it and stop dependent writes.
+
 ## Lost filenames and folders
 
 For a flat folder, `project open --json --into NEW` detects five CSV registers by headers and relationships. Kit proposes one consistent set when the choice is unambiguous. Review the plan and digest before writing and verify provenance afterwards. Original CSV and GEDCOM bytes are preserved.

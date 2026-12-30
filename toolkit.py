@@ -31,7 +31,7 @@ sys.addaudithook(offline)
 os.umask(0o077)
 CODE = Path(__file__).resolve().parent
 TOOLS = CODE / "tools"
-KIT_VERSION = "0.1.0-rc.5"
+KIT_VERSION = "0.1.0-rc.6"
 CASE_FORMATS = tuple(f"1.{minor}.0" for minor in range(79,92))
 RESEARCH_SKILL = "ex-ussr-kinship-research"
 boundary = {} if sys.argv[1:2] in (["doctor"], ["versions"]) else runpy.run_path(str(TOOLS / "boundary.py"))
@@ -332,7 +332,8 @@ def doctor(args):
                   kit_version=KIT_VERSION,case_format=RESEARCH_SKILL+"@"+CASE_FORMATS[-1], experimental=windows,
                   network_authorized=False, skill_reviewed=False, problems=problems,
                   self_test="not-run", ocr=load("print_ocr",CODE).probe())
-    skill = load("skill_changes",CODE).inspect(None,load("research",CODE),sys.modules[__name__])
+    contracts=load("skill_changes",CODE)
+    skill = contracts.inspect(None,load("research",CODE),sys.modules[__name__])
     report["skill_contract"] = {key:skill[key] for key in ("version","baseline","version_relation",
         "required_revision","required_tag","mode","full_integration","next_action","update_required",
         "compatibility_basis","observed_sha256","agent_action") if key in skill}
@@ -353,6 +354,13 @@ def doctor(args):
     report["commands"] = [] if problems else available
     if "store" in report["commands"]:
         report["scratch"] = ["store","scratch","NEW_DIRECTORY","--json"]
+        report["checkpoint_adapter"]=contracts.checkpoint_adapter(skill)
+        report["shift"] = dict(schema=1,scratch_reader="--reader",search_continuation="--continuation",
+            delta=["store","delta","REV","--json"],handoff=["project","handoff","--since","REV","--json"],
+            close_check=["project","handoff","--closed-with","SHA256","--json"],
+            recover=["research","recover","--since","REV","--json"],readings="research readings",
+            journal_append=sys.platform in ("darwin","linux"),tree_check="project helpers --tree-check",
+            local_checks_only=True,coverage_inferred=False)
         report["migration"] = dict(preview=["project","migrate","--json","--brief"],
                                    selection="artifact_id", apply=sys.platform in ("darwin","linux"),
                                    rollback="project repair --rollback", network=False)
