@@ -114,7 +114,7 @@ def tree_check(a,r,app,recheck):
         evidence=data["report"]
         s.require(type(evidence) is dict and evidence.keys()=={"name","sha256"})
         r.events["text"](path,r.UNSAFE_CARD)
-        s.require(path.startswith("gedcom-working/") and path.lower().endswith((".ged",".gedcom")))
+        s.require(path.startswith("gedcom-working/") and path.lower().endswith(".ged"))
         policy=app.load("agent_link",r.ROOT)
         skill=app.load("skill_changes",r.ROOT)
         context=skill.inspect(None,r,app)

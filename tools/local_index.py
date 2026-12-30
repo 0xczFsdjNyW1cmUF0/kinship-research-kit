@@ -134,13 +134,15 @@ def inventory(start=None,*,include_markdown=False,markers=None):
         dirs[:] = [x for x in dirs if not x.startswith('.') and x.casefold() not in INDEX_SKIP
                    and not boundary["RECOVERY_BUNDLE"].fullmatch(x)
                    and not (p/x).is_symlink() and (p/x).stat().st_dev==device]
+        # Resolve the shared prefix once. Still lstat every eligible entry
+        # on each pass, even if its directory and the DB revision are unchanged.
+        prefix = "" if p==ROOT else p.relative_to(ROOT).as_posix()+"/"
         for x in files:
-            path = p/x
-            if x.startswith('.') or path.suffix.lower() not in extensions or '.bak-' in x or x.casefold() in INDEX_SKIP:
+            if x.startswith('.') or os.path.splitext(x)[1].lower() not in extensions or '.bak-' in x or x.casefold() in INDEX_SKIP:
                 continue
-            s = path.lstat()
+            s = os.lstat(os.path.join(root,x))
             if stat.S_ISREG(s.st_mode) and s.st_dev==device and s.st_nlink==1:
-                yield path.relative_to(ROOT).as_posix(),fingerprint(s)
+                yield prefix+x,fingerprint(s)
 
 def clean(text):
     text = re.sub(r'(?i)\b(?:https?|file|codex)://\S+','[link]',text)

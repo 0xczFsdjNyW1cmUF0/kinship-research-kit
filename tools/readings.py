@@ -71,6 +71,9 @@ def process(v,s):
             verify(media)
             v.extra.append(lambda media=media:verify(media))
         originals=[m for m in frame["media"] if m["kind"]=="original"]
+        derivatives={m["sha256"] for m in frame["media"]+frame.get("superseded_media",[])
+                     if m["kind"] in ("screenshot","crop")}
+        s.require(not any(m["sha256"] in derivatives for m in originals),"review_derivative_identity")
         s.require(len({m["sha256"] for m in originals})<=1,"review_frame_identity")
         state="needs_original"
         if originals:

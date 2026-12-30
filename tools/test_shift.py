@@ -537,6 +537,17 @@ class Readings(ShiftCase):
         self.collect(rc=2)
         self.assertIn("stale",[v["status"] for v in self.call("scan-review","queue")["pending"]])
 
+    def test_renaming_a_screenshot_does_not_make_an_original(self):
+        self.items=self.items[4:]
+        self.commit_items()
+        derivative=self.items[1]["media"]
+        fake=dict(derivative,kind="original")
+        for path in (self.image,"images/renamed.png"):
+            (self.work/path).write_bytes(self.raw)
+            self.collect([dict(self.items[-1],media=dict(fake,file=path))],rc=2)
+        self.assertEqual(self.report()["revision"],self.rev)
+        self.assertEqual(len(self.call("scan-review","queue")["original_requests"]),1)
+
     def test_lost_derivative_can_be_retired_only_with_a_verified_original(self):
         self.items=self.items[4:]
         self.commit_items()
@@ -874,6 +885,64 @@ class Handoff(ShiftCase):
         self.assertNotIn("handoff",result)
         self.assertEqual(result["error"],"revision_changed")
 
+    def test_live_documents_are_rechecked_after_scratch_and_index(self):
+        def changed():
+            (self.work/"WORKLOG.md").write_bytes(b"changed")
+        def late_hook(module,method,after):
+            def hook(app,r):
+                load=app.load
+                def race(name,root):
+                    mod=load(name,root)
+                    if name==module:
+                        fn=getattr(mod,method)
+                        calls=0
+                        def late(*args,**kw):
+                            nonlocal calls
+                            result=fn(*args,**kw)
+                            calls+=1
+                            if calls==after:
+                                changed()
+                            return result
+                        fn.__globals__[method]=late
+                        setattr(mod,method,late)
+                    return mod
+                app.load=race
+            return hook
+        path=self.work/"WORKLOG.md"
+        data=path.read_bytes()
+        reply=self.interleave(late_hook("shift_handoff","scratch_state",2),
+                              ["handoff","--since",str(self.rev)],command="project")
+        self.assertNotIn("handoff",reply)
+        path.write_bytes(data)
+        preview=self.shift(action="close")
+        closed=self.shift(*preview["append_argv"],action="close")
+        reply=self.interleave(late_hook("onboard_check","index_status",1),
+                              ["handoff","--closed-with",closed["close_receipt"]],command="project")
+        self.assertFalse(reply.get("current",False))
+        self.assertNotIn("handoff",reply)
+
+    def test_lost_backup_while_refreshing_does_not_close(self):
+        preview=self.shift(action="close")
+        app=SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
+        r=app.load("research",self.work)
+        flow=app.load("project_flow",self.work)
+        original=flow.refresh_index
+        prior=set(r.ARCH.glob("snapshot-*.sqlite"))
+        def lose(*args,**kw):
+            ok=original(*args,**kw)
+            recent,=set(r.ARCH.glob("snapshot-*.sqlite"))-prior
+            recent.unlink()
+            return ok
+        buf=io.TextIOWrapper(io.BytesIO(json.dumps(self.request_set).encode()))
+        args=["close","--since",str(self.since),"--shift-stdin","--json",*preview["append_argv"]]
+        with patch.object(sys,"stdin",buf),redirect_stdout(io.StringIO()) as out,buf, \
+                patch.object(flow,"refresh_index",lose):
+            code=flow.main("project",args,r,app,lambda:None)
+        state=json.loads(out.getvalue())
+        self.assertEqual(code,2)
+        self.assertFalse(state.get("closed",False) or state.get("backup_verified",False))
+        self.assertNotIn("close_receipt",state)
+
     def test_wrong_scratch_or_replaced_unclassified_file_changes_handoff(self):
         def entry(root):
             pin=self.call("store","scratch",root,"--reader","reader")["cleanup_sha256"]
@@ -972,3 +1041,94 @@ class Contracts(ShiftCase):
         state=run(*check,rc=2)
         self.assertFalse(state["reused"])
         self.assertNotIn(path,json.dumps(state))
+
+
+class SameVisit(ShiftCase):
+    def preview(self,after_drift=None,action="close"):
+        app=SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
+        r=app.load("research",self.work)
+        flow=app.load("project_flow",self.work)
+        original=r.drift
+        def drift(*args):
+            result=original(*args)
+            if after_drift:
+                after_drift()
+            return result
+        r.drift=drift
+        with patch.object(r,"verify_snapshot",wraps=r.verify_snapshot) as verified, \
+                redirect_stdout(io.StringIO()) as out:
+            code=flow.main("project",[action,"--json"],r,app,lambda:None)
+        return code,json.loads(out.getvalue()),verified.call_count
+
+    def test_share_only_one_clean_sqlite_transaction_for_close_preview(self):
+        code,state,count=self.preview()
+        self.assertEqual((code,state["revision"],count),(0,self.rev,1))
+        self.assertFalse(state.get("closed",False))
+
+    def test_close_rechecks_bytes_membership_and_other_writer_in_same_visit(self):
+        def changed(path):
+            def write():
+                path.write_bytes(b"edited")
+            return write
+        worklog=self.work/"WORKLOG.md"
+        archive=self.work/".research-archive"/"markdown-initial.zip"
+        import zipfile
+        for path in (worklog,self.work/"new.md",archive):
+            raw=path.read_bytes() if path.exists() else None
+            try:
+                code,state,_=self.preview(changed(path))
+                self.assertNotEqual(code,0)
+                self.assertNotIn("append_argv",state)
+            except zipfile.BadZipFile:
+                self.assertEqual(path,archive)
+            finally:
+                path.unlink() if raw is None else path.write_bytes(raw)
+        for action in ("close","open"):
+            def record():
+                note=dict(id="late-"+action,branch="journal",base=0,kind="check",status="active",
+                          summary="late report",source="demo",next="review")
+                self.cli("store","record","--author","late",data=canonical(note).decode())
+            code,state,_=self.preview(record,action)
+            self.assertEqual((code,state["revision"]),(2,self.report()["revision"]))
+            self.assertEqual(state["error" if action=="close" else "next_action"],"revision_changed")
+            self.assertNotIn("append_argv",state)
+
+    def test_catalog_keeps_exact_path_filters_and_full_walks(self):
+        app=SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
+        idx=app.load("local_index",self.work)
+        folder=self.work/"source files"
+        folder.mkdir()
+        names=[".hidden.txt","one.bak-123.txt","note.TXT","a..md","Отчёт.MARKDOWN","other.exe"]
+        for name in names:
+            (folder/name).write_bytes(b"good")
+        def see(**kw):
+            return {k for k,_ in idx.inventory(start=folder,**kw) if k.startswith("source files/")}
+        self.assertEqual(see(),{"source files/note.TXT","source files/a..md"})
+        self.assertEqual(see(include_markdown=True),see()|{"source files/Отчёт.MARKDOWN"})
+        (folder/"note.TXT").unlink()
+        self.assertEqual(see(),{"source files/a..md"})
+
+    def test_changed_archive_and_marker_cannot_replace_the_database_baseline(self):
+        import zipfile
+        def change():
+            app=SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
+            r=app.load("research",self.work)
+            with zipfile.ZipFile(r.ZIP,"w") as archive:
+                archive.writestr("WORKLOG.md",b"different baseline")
+            (self.work/app.MARK).write_bytes(app.manifest(r))
+        code,state,_=self.preview(change)
+        self.assertEqual((code,state["error"]),(2,"inventory_changed"))
+        self.assertNotIn("append_argv",state)
+
+    def test_only_exact_source_bytes_can_share_compilation(self):
+        app=SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
+        first=app.load("local_index",self.work)
+        first.DOCS["private"]="private"
+        second=app.load("local_index",self.home)
+        self.assertNotIn("private",second.DOCS)
+        self.assertEqual(second.ROOT,self.home)
+        self.assertIsNot(first,second)
+        self.assertIs(first.inventory.__code__,second.inventory.__code__)
+        self.assertIsNot(app._program("source.py",b"x=1"),app._program("source.py",b"x=2"))
+        with self.assertRaises(ValueError):
+            app.load("../outside",self.work)

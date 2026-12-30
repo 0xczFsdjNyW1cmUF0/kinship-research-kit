@@ -4,6 +4,8 @@ from contextlib import closing, redirect_stderr
 from types import SimpleNamespace
 import hashlib
 import io
+from functools import lru_cache
+import importlib.machinery
 import importlib.util
 import json
 import os
@@ -37,8 +39,24 @@ MARK = ".toolkit-v1"
 GUARD = ".research-ui-guard"
 
 
+@lru_cache(maxsize=24)
+def _program(path,source):
+    # No module globals, case bytes or decisions are shared. Re-read the
+    # trusted source itself on every load instead of trusting pyc metadata.
+    return compile(source,path,"exec",dont_inherit=True)
+
+
+class ToolLoader(importlib.machinery.SourceFileLoader):
+    def get_code(self,fullname):
+        path=self.get_filename(fullname)
+        return _program(path,self.get_data(path))
+
+
 def load(name, root):
-    spec = importlib.util.spec_from_file_location(name, TOOLS / (name + ".py"))
+    if not name.isidentifier():
+        raise ValueError("invalid toolkit module")
+    path=TOOLS / (name + ".py")
+    spec = importlib.util.spec_from_file_location(name,path,loader=ToolLoader(name,str(path)))
     module = importlib.util.module_from_spec(spec)
     module.WORKSPACE = root
     spec.loader.exec_module(module)

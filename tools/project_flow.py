@@ -556,7 +556,7 @@ def close_project(a,r,app,report,rev,pending,check,finish):
     r.private(r.ARCH)
     with closing(r.connect(r.DB)) as db, redirect_stdout(io.StringIO()):
         path,backup_digest = r.backup(db)
-    report.update(backup_verified=r.sha(path.read_bytes())==backup_digest,backup_sha256=backup_digest,
+    report.update(backup_verified=handoff.backup_matches(r,app,path.name,backup_digest),backup_sha256=backup_digest,
                   external_materials_included=False)
     if not a.brief:
         report["backup"] = str(path)
@@ -572,6 +572,10 @@ def close_project(a,r,app,report,rev,pending,check,finish):
             r.case_format["run"](["export",str(a.export)],r,app,recheck=stable)
         stable()
         report["export_created"] = True
+    report["backup_verified"]=handoff.backup_matches(r,app,path.name,backup_digest)
+    if not report["backup_verified"]:
+        report.update(closed=False,ready=False)
+        return finish("check_backup",2)
     if pending:
         report["export_steps"] = ["verify_new_export_against_skill_registers" if a.export else
                                   "export_to_new_directory","review_and_reconcile_csv",
@@ -618,14 +622,17 @@ def lifecycle(action,args,r,app,recheck,*,plan=None):
     def recheck_policy():
         if action in ("record","prepare","questions","migrate-log","close","open","handoff","append",*SHIFT_ACTIONS):
             app.load("agent_link",r.ROOT).recheck_instructions(r,app,policy["review_sha256"])
-    def check():
+    def check(*,expected_archive=None):
         recheck()
         if action=="migrate-log":
             isolated_log()
         recheck_policy()
         if info!=compat.inspect(a.skill_root,r,app):
             raise ValueError("skill changed during operation")
-        if r.read(app.MARK,exact=True)!=app.manifest(r):
+        actual=app.manifest(r)
+        if expected_archive is not None and actual!=expected_archive:
+            raise ValueError("reviewed inventory changed")
+        if r.read(app.MARK,exact=True)!=actual:
             raise ValueError("baseline changed")
     if action=="resume":
         state = app.load("onboard_check",r.ROOT).check(r,app,*a.receipt)
@@ -776,38 +783,15 @@ def lifecycle(action,args,r,app,recheck,*,plan=None):
     sync_args = ["--group","registers","--json"]
     if action=="open" and a.apply:
         sync_args.extend(["--apply",a.apply])
-    discovery = (scan,existing,groups) if action=="open" and not a.apply else None
-    code,state = capture(sync.main,sync_args,r,app,check,visit_pin if action=="open" else None,discovery)
-    if state["written"]:
-        report.update(written=True,revision=state["revision"])
-        if "index_verified" in state:
-            report["index_verified"] = state["index_verified"]
-    if code or not state["ready"]:
-        if action=="close" and state["next_action"] in {
-                "review_store_drift","review_then_apply","review_store_import_loss"}:
-            return stopped("inventory_changed",state.get("revision"),sync_next_action=state["next_action"],
-                           drift=state.get("drift",{}))
-        report["sync"] = {k:state[k] for k in ("next_action","plan_sha256","revision","drift") if k in state}
-        if state["plan_sha256"] and not code:
-            report["append_argv"] = ["--apply",state["plan_sha256"]]
-        return finish(state["next_action"],2)
-    if state["written"]:
-        code,state = capture(sync.main,["--group","registers","--json"],r,app,check)
-        if code or not state["ready"]:
-            return finish("check_reconciliation",2)
-    rev = state["revision"]
-    pending = state["pending_search_exports"]
-    report.update(revision=rev,pending_search_exports=pending,cards_v2=state["cards_v2"])
-    with closing(r.connect(r.DB)) as db:
-        db.execute("begin")
-        with redirect_stdout(io.StringIO()):
-            r.verify_snapshot(db,True)
-        if r.revision(db)!=rev:
-            if action=="close":
-                return stopped("revision_changed",r.revision(db))
-            return finish("revision_changed",2)
-        if action=="open" and state["cards_v2"]:
-            files = r.case_format["stored"](db)
+    def verified_case(db,files,rev):
+        # The drift check verified SQLite, FTS and the archive in this exact
+        # transaction. Independently enumerate and hash live documents again.
+        r.check_pending_repair(db)
+        baseline=sorted(db.execute("select b.path,v.digest from baseline b join versions v using(id)"))
+        check(expected_archive=r.sha(json.dumps(baseline).encode()).encode())
+        retired=set(r.checked_retired_paths(db)) | r.check_document_paths(db,check_eligibility=True)
+        r.verify_documents(db,retired)
+        if action=="open":
             place_cards = app.load("place_cards",r.ROOT)
             places,invalid = place_cards.cards(db,r,scan)
             report["historical_places"] = dict(cards=len(places),invalid=invalid,person_required=False)
@@ -822,6 +806,36 @@ def lifecycle(action,args,r,app,recheck,*,plan=None):
                 report["history_rows"] = len(history)
                 report["history_preview_argv"] = ["research","migrate-log","--json","--brief",
                                                   "--revision",str(rev),"--author","LOCAL"]
+    discovery = None if action=="open" and a.apply else (scan,existing,groups)
+    code,state = capture(sync.main,sync_args,r,app,check,visit_pin if action=="open" else None,discovery,verified_case)
+    if state["written"]:
+        report.update(written=True,revision=state["revision"])
+        if "index_verified" in state:
+            report["index_verified"] = state["index_verified"]
+    if code or not state["ready"]:
+        if state["next_action"]=="revision_changed":
+            if action=="close":
+                return stopped("revision_changed",state["revision"])
+            report.update(revision=state["revision"])
+            return finish("revision_changed",2)
+        if action=="close" and state["next_action"] in {
+                "review_store_drift","review_then_apply","review_store_import_loss"}:
+            return stopped("inventory_changed",state.get("revision"),sync_next_action=state["next_action"],
+                           drift=state.get("drift",{}))
+        report["sync"] = {k:state[k] for k in ("next_action","plan_sha256","revision","drift") if k in state}
+        if state["plan_sha256"] and not code:
+            report["append_argv"] = ["--apply",state["plan_sha256"]]
+        return finish(state["next_action"],2)
+    if state["written"]:
+        code,state = capture(sync.main,["--group","registers","--json"],r,app,check,None,None,verified_case)
+        if code or not state["ready"]:
+            if state["next_action"]=="revision_changed":
+                report.update(current_revision=state["revision"])
+                return finish("revision_changed",2)
+            return finish("check_reconciliation",2)
+    rev = state["revision"]
+    pending = state["pending_search_exports"]
+    report.update(revision=rev,pending_search_exports=pending,cards_v2=state["cards_v2"])
     if action=="close":
         report.update(local_ready=True)
         return close_project(a,r,app,report,rev,pending,check,finish)

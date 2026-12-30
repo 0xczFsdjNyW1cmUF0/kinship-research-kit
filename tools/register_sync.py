@@ -86,7 +86,7 @@ def groups_from_scan(r,scan):
     return groups
 
 
-def main(args, r, app, recheck, policy_sha256=None, discovery=None):
+def main(args, r, app, recheck, policy_sha256=None, discovery=None, verified_case=None):
     parser = argparse.ArgumentParser(prog="sync-registers", allow_abbrev=False)
     parser.add_argument("--json", action="store_true", required=True)
     parser.add_argument("--group")
@@ -143,6 +143,7 @@ def main(args, r, app, recheck, policy_sha256=None, discovery=None):
             return finish("use_backup_to_preserve_history")
         r.check_author(opt.author)
         with closing(r.connect(r.DB)) as db:
+            snapshot = r.session_stamp(db) if verified_case else None
             drift = r.drift(db, scan)
             report.update(cards_v2=r.extended_format(db), revision=drift["revision"], drift=drift["counts"], author=opt.author)
             if drift["state"] == "clean":
@@ -154,6 +155,17 @@ def main(args, r, app, recheck, policy_sha256=None, discovery=None):
                 report["registers_ready"] = True
                 if not report["cards_v2"]:
                     return finish("backup_then_restore_cards_v2")
+                if verified_case and opt.apply is None:
+                    # Only this still-open, clean transaction may be shared. A
+                    # concurrent commit, file swap or sidecar change invalidates it.
+                    if not db.in_transaction or r.revision(db)!=report["revision"]:
+                        raise ValueError("revision changed")
+                    verified_case(db,stored,report["revision"])
+                    db.check_paths()
+                    db.rollback()
+                    if snapshot!=r.session_stamp(db):
+                        report["revision"]=r.revision(db)
+                        return finish("revision_changed")
                 report["ready"] = True
                 return finish("case_audit", 0) if opt.apply is None else finish("stale_plan")
             eligible = {"registers/"+n for n in fmt["TABLES"]} | {fmt["REQUESTS"]}

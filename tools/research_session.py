@@ -128,11 +128,12 @@ def inventory(r,app,pins,retired):
     intake=app.load("intake",r.ROOT)
     scan=intake._scan(r)
     union=[row for values in pins.values() for row in values]
-    base,verified=intake.catalog_and_pins(r,app,union,scan=scan,case_only=True)
+    allowed=intake.catalog_filter(r,app)
+    base,verified=intake.catalog_and_pins(r,app,union,scan=scan,case_only=True,allowed=allowed)
     app.load("local_first",r.ROOT).include_captures(r,app,base)
     pinned={}
     for claim,rows in pins.items():
-        wanted=intake._pinned(r,app,scan,rows,None,None)
+        wanted=intake._pinned(r,app,scan,rows,None,None,allowed=allowed)
         pinned[claim]={k:verified[k] for k in wanted if k not in retired}
     return base,pinned
 

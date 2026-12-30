@@ -135,6 +135,34 @@ def event_rows(db,r,proofs,since,stale):
     return records
 
 
+def final_store(r,s,workspace,rev,dbpin,retired):
+    # The catalog deliberately omits WORKLOG, registers and retired files.
+    # Check those against the active heads after slow, independent I/O.
+    s.require(r.workspace_id()==workspace,"workspace_changed")
+    with closing(r.connect(r.DB)) as db:
+        initial=r.session_stamp(db)
+        db.execute("begin")
+        r.check_pending_repair(db)
+        s.require(r.revision(db)==rev and database(db,r,s)==dbpin,"revision_changed")
+        r.verify_documents(db,retired)
+        db.check_paths()
+        db.rollback()
+        s.require(r.session_stamp(db)==initial,"revision_changed")
+
+
+def backup_matches(r,app,name,expected):
+    scratch=app.load("scratch",r.ROOT)
+    try:
+        if not re.fullmatch(r"snapshot-[0-9T+.-]+\.sqlite",name):
+            return False
+        with scratch.pinned(r.ARCH,r.ARCH.lstat(),r.boundary["windows"]) as folder:
+            info=scratch.child(folder,name)
+            with scratch.checked_file(r,folder,name,info) as stream:
+                return hashlib.file_digest(stream,"sha256").hexdigest()==expected
+    except (OSError,ValueError):
+        return False
+
+
 def collect(a,r,app,check,policy,*,expected=None,guards=None):
     s=guards or app.load("shift",r.ROOT)
     data=read_tasks(a,r,s) or {}
@@ -218,7 +246,7 @@ def collect(a,r,app,check,policy,*,expected=None,guards=None):
         s.require(intake.catalog(r,app)==catalog,"inventory_changed")
         s.require(scratch_state(data,r,app,s,catalog,check)==scratch,"reader_files_changed")
         check()
-        current_store()
+        final_store(r,s,workspace,rev,dbpin,retired)
     stable()
     result=dict(schema=1,since=a.since,revision=rev,unique_cards=len(cards),versions=len(delta),
                 current_research_cards=summary["research_cards"],late_versions=late,
@@ -252,6 +280,8 @@ def publish(a,r,app,report,path,summary,pin,stable):
     stable()
     r.boundary["write_child"](r.ARCH,r.ARCH.lstat(),"shift-"+receipt+".json",raw)
     stable()
+    report["backup_verified"]=backup_matches(r,app,path.name,report["backup_sha256"])
+    s.require(report["backup_verified"],"check_close_backup")
     report.update(close_receipt=receipt,research_complete=False,
                   check_close_argv=["project","handoff","--closed-with",receipt,"--json"])
 
@@ -269,17 +299,11 @@ def read_receipt(a,r,app,check,policy,report,s):
               and summary["store_sha256"]==item["store_sha256"]
               and item["handoff_sha256"]==r.sha(s.encode(
                   ["handoff-v1",item["workspace"],item["policy"],summary]).encode()),"check_close_receipt")
-    scratch=app.load("scratch",r.ROOT)
     backup=item["backup"]
-    s.require(re.fullmatch(r"snapshot-[0-9T+.-]+\.sqlite",backup["file"]),"check_close_backup")
-    with scratch.pinned(r.ARCH,r.ARCH.lstat(),r.boundary["windows"]) as folder:
-        info=scratch.child(folder,backup["file"])
-        with scratch.checked_file(r,folder,backup["file"],info) as stream:
-            s.require(hashlib.file_digest(stream,"sha256").hexdigest()==backup["sha256"],"check_close_backup")
     with closing(r.connect(r.DB)) as db:
         db.execute("begin")
         with redirect_stdout(io.StringIO()):
-            r.verify_snapshot(db,True)
+            _,retired=r.verify_snapshot(db,True)
         rev=r.revision(db)
         current=item["revision"]==rev and item["policy"]==policy and item["store_sha256"]==database(db,r,s)
         db.check_paths()
@@ -287,13 +311,11 @@ def read_receipt(a,r,app,check,policy,report,s):
         catalog=app.load("intake",r.ROOT).catalog(r,app)
         current=r.sha(s.encode(catalog).encode())==summary["catalog_sha256"]
     index=app.load("onboard_check",r.ROOT).index_status(r,app)
+    s.require(backup_matches(r,app,backup["file"],backup["sha256"]),"check_close_backup")
     check()
-    with closing(r.connect(r.DB)) as latest:
-        latest.execute("begin")
-        r.check_pending_repair(latest)
-        current=bool(current and index["verified"] and index==item["index"] and rev==r.revision(latest)
-                     and item["store_sha256"]==database(latest,r,s) and item["workspace"]==r.workspace_id())
-        latest.check_paths()
+    current=bool(current and index["verified"] and index==item["index"])
+    if current:
+        final_store(r,s,item["workspace"],rev,item["store_sha256"],retired)
     report.update(historical_close=True,closed_revision=item["revision"],revision=rev,
                   backup_verified=True,index_verified=index["verified"],current=current,
                   closed=bool(current and item["closed"]),research_complete=False,external_materials_included=False)

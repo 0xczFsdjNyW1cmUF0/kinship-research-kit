@@ -76,10 +76,14 @@ def _scan(r):
     return scan
 
 
-def _pinned(r,app,scan,rows,tree,compare):
+def catalog_filter(r,app):
+    """Fixed policy for one inventory pass. Holds no permissions, paths or hashes."""
+    return document_filter(r,app,app.load("local_index",r.ROOT),app.load("onboard_move",r.ROOT))
+
+
+def _pinned(r,app,scan,rows,tree,compare,*,allowed=None):
     """Match only explicitly pinned files, never expand a sibling case."""
-    index = app.load("local_index",r.ROOT)
-    allowed = document_filter(r,app,index,app.load("onboard_move",r.ROOT))
+    allowed = allowed or catalog_filter(r,app)
     pins = set()
     for _,row in rows:
         pins.update(artifact_pins(r,row))
@@ -111,10 +115,8 @@ def registered(r,app,rows,tree=None,compare=None):
     return _select(r.verified_digests(wanted),wanted,tree)
 
 
-def scope(r,app,*,scan=None,reviewed_copies=()):
+def scope(r,app,*,scan=None,reviewed_copies=(),allowed=None):
     """Hash only local regular files from the protected inventory, never locators."""
-    index = app.load("local_index",r.ROOT)
-    move = app.load("onboard_move",r.ROOT)
     sync = app.load("register_sync",r.ROOT)
     if scan is None:
         scan = _scan(r)
@@ -127,7 +129,7 @@ def scope(r,app,*,scan=None,reviewed_copies=()):
         raise ValueError("ambiguous register layout")
     redacted = 0
     documents,trees = [],[]
-    allowed = document_filter(r,app,index,move)
+    allowed = allowed or catalog_filter(r,app)
     for key in scan["files"]:
         path = Path(key)
         if r.boundary["RECOVERY_BUNDLE"].fullmatch(path.parts[0]) and key not in reviewed_copies:
@@ -150,7 +152,7 @@ def catalog(r,app):
     return catalog_and_pins(r,app,[])[0]
 
 
-def catalog_and_pins(r,app,rows,tree=None,compare=None,*,scan=None,case_only=False):
+def catalog_and_pins(r,app,rows,tree=None,compare=None,*,scan=None,case_only=False,allowed=None):
     """Share one scan and one byte check inside a single inventory pass.
 
     Explicit and registered files do not expand the active case's catalog.
@@ -166,8 +168,9 @@ def catalog_and_pins(r,app,rows,tree=None,compare=None,*,scan=None,case_only=Fal
                 if key and r.boundary["RECOVERY_BUNDLE"].fullmatch(key.partition("/")[0]) and (
                         re.fullmatch("[a-f0-9]{64}",digest)):
                     recovered.add(key)
-    selection = scope(r,app,scan=scan,reviewed_copies=recovered)
-    wanted = _pinned(r,app,scan,rows,tree,compare) if rows or tree or compare else set()
+    allowed = allowed or catalog_filter(r,app)
+    selection = scope(r,app,scan=scan,reviewed_copies=recovered,allowed=allowed)
+    wanted = _pinned(r,app,scan,rows,tree,compare,allowed=allowed) if rows or tree or compare else set()
     # Research packets may never grant access to another case. Only the
     # separate material recovery flow can review an explicitly pinned copy.
     if case_only and wanted and selection["foreign_cases"]:
