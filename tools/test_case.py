@@ -963,6 +963,10 @@ class RequestJournal(unittest.TestCase):
             args.extend(["--file",keys[-1],sha256(path.read_bytes()).hexdigest()])
         self.cli(*args)
         self.cli("store","verify","--live")
+        recovery=json.loads(self.cli("research","recover","--since","0","--json","--limit","250"))
+        self.assertIn(keys[0],json.dumps(recovery))
+        for private in keys[1:]:
+            self.assertNotIn(private,json.dumps(recovery))
         for extra in ((),("--literal",),("--unordered",)):
             reply = json.loads(self.cli("store","search","PrivateDistrict","--limit","1","--json",*extra))
             self.assertEqual([x["key"] for x in reply["rows"]],keys[:1])

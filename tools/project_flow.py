@@ -90,7 +90,7 @@ def read_plan(r):
     return None,r.review["plan_problems"](plan,r.events,r.UNSAFE_CARD)
 
 
-SHIFT_ACTIONS=("checkpoint","recover")
+SHIFT_ACTIONS=("checkpoint","recover","readings")
 RESEARCH_ACTIONS=("prepare","record","questions","migrate-log",*SHIFT_ACTIONS)
 
 
@@ -155,10 +155,19 @@ def options(action,args,app):
             p.add_argument("--author",required=True)
             p.add_argument("--revision",type=int,required=True)
             p.add_argument("--apply",metavar="PLAN_SHA256")
-    elif action in SHIFT_ACTIONS:
-        p.add_argument("--author")
+    elif action in (*SHIFT_ACTIONS,"append"):
+        p.add_argument("--author",required=action=="append")
         p.add_argument("--revision",type=int)
         p.add_argument("--apply",metavar="PLAN_SHA256")
+        if action=="append":
+            recovery=p.add_mutually_exclusive_group()
+            recovery.add_argument("--resume",metavar="OPERATION_SHA256")
+            recovery.add_argument("--cancel",metavar="OPERATION_SHA256",help="cancel an unpublished stage only")
+            p.add_argument("--reader")
+            p.add_argument("--scratch")
+            p.add_argument("--receipt")
+            p.add_argument("--report",nargs=2,metavar=("NAME","SHA256"),
+                           help="copy one checked private Markdown report instead of appending stdin")
         if action=="recover":
             p.add_argument("--since",required=True,type=int,help="exclusive base revision")
             p.add_argument("--limit",type=int,default=50)
@@ -580,7 +589,7 @@ def lifecycle(action,args,r,app,recheck,*,plan=None):
         print(r.search_json(report,sort_keys=True))
         return code
     def recheck_policy():
-        if action in ("record","prepare","questions","migrate-log","close","open",*SHIFT_ACTIONS):
+        if action in ("record","prepare","questions","migrate-log","close","open","append",*SHIFT_ACTIONS):
             app.load("agent_link",r.ROOT).recheck_instructions(r,app,policy["review_sha256"])
     def check():
         recheck()
@@ -697,7 +706,7 @@ def lifecycle(action,args,r,app,recheck,*,plan=None):
             check_questions(r,db,requests)
             db.check_paths()
     check()
-    if action in SHIFT_ACTIONS:
+    if action in (*SHIFT_ACTIONS,"append"):
         return app.load("shift",r.ROOT).run(action,a,r,app,check,report,finish,visit_pin)
     if shifted or action=="questions":
         module=app.load("research_session" if shifted else "research_questions",r.ROOT)

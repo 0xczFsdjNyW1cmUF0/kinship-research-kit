@@ -45,7 +45,7 @@ def stdin(r,limit=4*1024*1024):
 
 def control(name,base,body,state,step):
     return dict(id=name,base=base,kind="handoff",branch="shift",status=state,
-                summary=encode(body),source="Local shift record",next=step)
+                summary=json.dumps(body,sort_keys=True,ensure_ascii=False,allow_nan=False),source="Local shift record",next=step)
 
 
 def current(db,r,key):
@@ -107,7 +107,7 @@ class Visit:
         self.workspace=r.workspace_id()
         db.execute("begin")
         with redirect_stdout(io.StringIO()):
-            self.files,self.retired=r.verify_snapshot(db,True)
+            self.files,self.retired=r.verify_snapshot(db,not (getattr(a,"resume",None) or getattr(a,"cancel",None)))
         self.rev=r.revision(db)
         report.update(revision=self.rev,written=False)
         require(a.revision is None or a.revision==self.rev,"revision_changed")
@@ -169,12 +169,12 @@ def run(action,a,r,app,check,report,finish,policy):
     a.policy=policy
     root=r.ROOT.lstat()
     try:
-        with closing(r.connect(r.DB,a.apply is not None)) as db, r._sqlite_guard["directory_lock"](r.ROOT/"evidence-v1",root):
+        with closing(r.connect(r.DB,a.apply is not None or bool(getattr(a,"resume",None) or getattr(a,"cancel",None)))) as db, r._sqlite_guard["directory_lock"](r.ROOT/"evidence-v1",root):
             require(os.path.samestat(root,r.ROOT.lstat()),"workspace_changed")
             visit=Visit(a,r,app,check,report,db)
-            module=app.load({"checkpoint":"checkpoints","recover":"search_recovery"}[action],r.ROOT)
+            module=app.load({"checkpoint":"checkpoints","recover":"search_recovery","readings":"readings","append":"append_log"}[action],r.ROOT)
             step=module.process(visit,SimpleNamespace(**globals()))
-            if not report["written"]:
+            if not report["written"] and not report.get("cancelled"):
                 visit.guard()
             if "copy" in report:
                 report.update(copy_verified=True)
@@ -184,9 +184,22 @@ def run(action,a,r,app,check,report,finish,policy):
         error=str(exc) if isinstance(exc,Refused) else "check_shift_inputs"
         if str(exc)=="revision_conflict":
             error="revision_changed"
-        for field in ("copy","copy_sha256","plan_sha256"):
-            report.pop(field,None)
+        # A failed last guard invalidates the entire private page. Only disclose
+        # fixed diagnostics and side effects which actually took place.
+        for field in list(report):
+            if field not in {"schema","ready","local_ready","network_authorized","kinship_verified",
+                             "coverage_complete","written","backup","revision","copy_created","copy_verified",
+                             "unverified_copy","operation_sha256","recovery_required"}:
+                del report[field]
         report.update(error=error,ready=False,local_ready=False)
+        if action=="append":
+            if report.get("recovery_required"):
+                return finish("review_interrupted_append_then_resume",2)
+            if error=="revision_changed" and a.revision is not None:
+                report["review_argv"]=["store","delta",str(a.revision),"--json"]
+            else:
+                report["review_argv"]=["store","drift","--json"]
+            return finish("reconcile_with_current_writer",2)
         if report.get("copy_created") or error=="review_existing_extension":
             return finish("inspect_existing_extension_without_apply",2)
         return finish("review_current_revision" if error=="revision_changed" else "inspect_inputs_privately",2)

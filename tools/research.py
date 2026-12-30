@@ -680,6 +680,8 @@ def init(*, original_relations=None):
 def check_pending_repair(db):
     """Keep the original revision available after an interrupted file exchange."""
     from types import SimpleNamespace
+    if any(ARCH.glob("append-pending-*.json")):
+        raise ValueError("review and resume the interrupted append first")
     if any(ARCH.glob("repair-*")):
         interrupted = runpy.run_path(str(Path(__file__).with_name("link_repair.py")))["interrupted"]
         if interrupted(SimpleNamespace(**globals()), db):
@@ -853,11 +855,12 @@ def write_cards(db, author, cards, expected=None, recheck=None, *, dispatch=Fals
                     raise events["Invalid"]("reserved_namespace")
                 if payload["base"] and head(db,receipt+sha(payload["id"].encode())):
                     raise events["Invalid"]("immutable_search_receipt")
+                paired_scan=shift and key.startswith("@krk-scan-") and payload["status"]=="pending"
                 if (key.startswith("@krk-dispatch-") != dispatch or
                         key.startswith("@krk-decision-") != decision or
                         key.startswith("@krk-question-") != question or
-                        key.startswith("@krk-shift-") != shift or
-                        key.startswith("@krk-scan-") != scan):
+                        key.startswith("@krk-shift-") != (shift and not paired_scan) or
+                        key.startswith("@krk-scan-") != (scan or paired_scan)):
                     raise events["Invalid"]("reserved_namespace")
                 if key in seen:
                     raise events["Invalid"]("duplicate_card")
@@ -2046,6 +2049,7 @@ def main(scan=None, *, recheck=None, app=None):
     os.umask(0o077)
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest='cmd',required=True)
+    sub.add_parser("append",help="preview a journal append or a reviewed report transfer")
     scratch = sub.add_parser("scratch",allow_abbrev=False,
                              help="create a private external directory or remove it only when empty")
     scratch.add_argument("path")

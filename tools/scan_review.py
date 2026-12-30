@@ -29,8 +29,19 @@ def verify(item,r,app):
     require(r.sha(raw)==item["sha256"] and app.load("capture",r.ROOT).suffix(raw)==expected)
 
 
+def task_id(r,item):
+    return "@krk-scan-"+r.sha(json.dumps(item,sort_keys=True).encode())
+
+
+def flag_card(item,key,base):
+    return dict(id=key[1:],branch="scan-review",kind="handoff",base=base,
+                status="pending",source=json.dumps(item,sort_keys=True,ensure_ascii=False),
+                summary=item["reason"],next="Request human reading of original")
+
+
 def main(args,r,app):
-    parser = argparse.ArgumentParser(prog="scan-review",allow_abbrev=False)
+    parser = argparse.ArgumentParser(prog="scan-review",allow_abbrev=False,
+                 epilog="Use research readings --json to collect questions or request missing originals.")
     sub = parser.add_subparsers(dest="action",required=True)
     for action in ("queue","flag","resolve"):
         p = sub.add_parser(action,allow_abbrev=False)
@@ -60,10 +71,15 @@ def main(args,r,app):
         revision = r.revision(db)
         legacy = []
         rows = {x["key"]:x for x in r.review["scan_rows"](db,legacy)}
+        groups=list(r.review["reading_groups"](db))
         if not writing:
+            for group in groups:
+                if group["task"]:
+                    require(group["task"] in rows)
+                    rows[group["task"]].update(questions=group["questions"],related_media=group["media"])
             readings=app.load("material_reading",r.ROOT).queue(db,r,app,retired=retired)
             result = dict(schema=1,revision=revision,legacy_collisions=legacy,identity_authenticated=False,
-                          material_readings=readings,
+                          material_readings=readings,original_requests=[x for x in groups if not x["task"]],
                           better_copy=[v["artifact_id"] for v in readings if v["status"] in {"unclear","unreadable"}],
                           inspect_changed=[v["artifact_id"] for v in readings if v["status"] in {"stale_reading","invalid_review_record"}],
                           pending=[x for x in rows.values() if x["status"] in ("pending","unclear","stale")],
@@ -80,7 +96,7 @@ def main(args,r,app):
             r.check_author(author)
             item = dict(schema=1,file=a.file,sha256=a.sha256,resource=a.resource,
                         locator=a.locator,range=a.range,reason=message,author=author)
-            key = "@krk-scan-"+r.sha(json.dumps(item,sort_keys=True).encode())
+            key = task_id(r,item)
             require(key not in rows)
             status,base = "pending",0
         else:
@@ -90,6 +106,8 @@ def main(args,r,app):
             author = a.reviewer
             r.check_author(author)
             require(author.casefold()!=item["author"].casefold())
+            require(all(q["worker"].casefold()!=author.casefold() for g in groups if g["task"]==key
+                        for q in g["questions"]))
             item.update(reviewer=author,reading=message,human=True,original_read=True)
             status,base = a.verdict,a.version
         verify(item,r,app)
@@ -100,6 +118,8 @@ def main(args,r,app):
                     status=status,source=json.dumps(item,sort_keys=True,ensure_ascii=False),
                     summary=message,next="Request human reading of original" if status in ("pending","unclear","stale")
                     else "Check source and identity before updating search coverage")
+        if a.action=="flag":
+            card=flag_card(item,key,base)
         db.rollback()
         version = r.write_cards(db,author,[card],expected=revision,recheck=recheck,scan=True)
         print(json.dumps(dict(schema=1,key=key,version=version,status=status,

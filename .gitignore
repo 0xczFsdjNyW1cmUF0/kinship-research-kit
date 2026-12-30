@@ -191,3 +191,5 @@
 !/tools/checkpoints.py
 !/tools/shift.py
 !/tools/search_recovery.py
+!/tools/readings.py
+!/tools/append_log.py

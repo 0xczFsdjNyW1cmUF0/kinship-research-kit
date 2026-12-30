@@ -1,5 +1,6 @@
 """Read-only projections over a verified, case-local revision."""
 from collections import Counter
+from itertools import chain
 import hashlib
 import json
 import re
@@ -302,6 +303,19 @@ def scan_matches(path,digest):
         return False
 
 
+def reading_groups(db):
+    for name,vid,raw in db.execute("""select v.path,v.id,v.body from versions v join current c using(id)
+                                     where v.path glob '@krk-shift-frame-*' order by v.id"""):
+        card=json.loads(raw)
+        body=json.loads(card["summary"])
+        scope={k:body[k] for k in ("resource","locator","range")}
+        digest=hashlib.sha256(json.dumps(scope,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+        if (name!="@krk-shift-frame-"+digest or body.get("schema")!=1 or card.get("kind")!="handoff" or
+                card.get("branch")!="shift" or not body["questions"]):
+            raise ValueError("invalid original request")
+        yield dict(body,key=name,version=vid,status=card["status"])
+
+
 def scan_rows(db,legacy=None,*,observations=None):
     for key,vid,card,_ in cards(db):
         if not key.startswith("@krk-scan-"):
@@ -317,7 +331,9 @@ def scan_rows(db,legacy=None,*,observations=None):
                      and re.fullmatch("[0-9a-f]{64}",item["sha256"]))
             writer, = db.execute("select author from versions where id=?",(vid,)).fetchone()
             if status=="pending":
-                valid = valid and item==original and writer==item["author"] and card["base"]==0
+                valid = valid and item==original and writer==item["author"] and (card["base"]==0 or
+                    db.execute("select 1 from versions where id=? and path=? and id<?",
+                               (card["base"],key,vid)).fetchone())
             else:
                 valid = (valid and status in ("possible","unclear","excluded")
                          and set(item)==set(original)|{"human","original_read","reading","reviewer"}
@@ -331,7 +347,7 @@ def scan_rows(db,legacy=None,*,observations=None):
             if legacy is not None:
                 legacy.append(dict(key=key,version=vid))
             continue
-        if status in ("excluded","possible"):
+        if status in ("excluded","possible","pending","unclear"):
             current = scan_matches(item["file"],item["sha256"])
             if observations is not None:
                 # Bind both directions: loss of an original and restoration of a stale one.
@@ -343,7 +359,8 @@ def scan_rows(db,legacy=None,*,observations=None):
 
 
 def scan_holds(db,plan,rows=None,*,names=None):
-    for item in (scan_rows(db) if rows is None else rows):
+    missing=(item for item in reading_groups(db) if not item["task"])
+    for item in chain(scan_rows(db) if rows is None else rows,missing):
         if item["status"]=="excluded":
             continue
         if names is None:

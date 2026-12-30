@@ -1,0 +1,91 @@
+"""Group workers' exact questions by shelf mark. Only a verified original can enter scan-review."""
+import json
+
+
+def process(v,s):
+    r,a,db=v.r,v.a,v.db
+    notes=s.stdin(r)
+    s.require(isinstance(notes,list) and 1<=len(notes)<=256,"check_reading_batch")
+    wanted=set()
+    for note in notes:
+        fields={"worker","question","origin","resource","locator","range"}
+        s.require(type(note) is dict and fields<=note.keys()<=fields|{"media"})
+        for key in fields:
+            r.events["text"](note[key],r.UNSAFE_CARD)
+        for key in ("worker","resource"):
+            r.events["identifier"](note[key],r.UNSAFE_CARD)
+        s.require(all(note[k]==note[k].strip() for k in fields),"check_reading_fields")
+        wanted.add(note["origin"])
+    recovery=v.app.load("search_recovery",r.ROOT)
+    found={row["origin"]:(row,text) for row,text in recovery.sources(v,s,0) if row["origin"] in wanted}
+    s.require(wanted==found.keys(),"missing_reading_origin")
+    scan=v.app.load("scan_review",r.ROOT)
+    frames={}
+    mapping=[]
+    def verify(media):
+        s.require(type(media) is dict and set(media)=={"kind","file","sha256"}
+                  and media["kind"] in ("original","copy","screenshot","crop"),"check_media_kind")
+        r.events["text"](media["file"],r.UNSAFE_CARD)
+        scan.verify(media,r,v.app)
+    for i,note in enumerate(notes,1):
+        row,text=found[note["origin"]]
+        s.require(row["current"] and note["question"] in text,"recheck_reading_source")
+        scope={k:note[k] for k in ("resource","locator","range")}
+        name="krk-shift-frame-"+r.sha(s.encode(scope).encode())
+        if name not in frames:
+            version,prior=s.current(db,r,name)
+            frame=dict(schema=1,**scope,task=None,questions=[],media=[])
+            if prior:
+                s.require(all(prior[k]==val for k,val in scope.items()),"frame_identity_changed")
+                frame=json.loads(s.encode(prior))
+            frames[name]=(version,prior,frame)
+        _,_,frame=frames[name]
+        ref={k:row[k] for k in ("key","version","line","sha256","origin")}
+        question=dict(text=note["question"],worker=note["worker"],source=ref)
+        if question not in frame["questions"]:
+            frame["questions"].append(question)
+        if "media" in note and note["media"] not in frame["media"]:
+            verify(note["media"])
+            frame["media"].append(note["media"])
+        mapping.append(dict(input=i,frame="@"+name,question=frame["questions"].index(question)+1))
+    rows=list(r.review["scan_rows"](db))
+    cards=[]
+    result=[]
+    for name,(version,prior,frame) in sorted(frames.items()):
+        for media in frame["media"]:
+            verify(media)
+            v.extra.append(lambda media=media:verify(media))
+        originals=[m for m in frame["media"] if m["kind"]=="original"]
+        s.require(len({m["sha256"] for m in originals})<=1,"review_frame_identity")
+        state="needs_original"
+        if originals:
+            media=originals[0]
+            same=[x for x in rows if all(x[k]==frame[k] for k in ("resource","locator","range"))
+                  and x["sha256"]==media["sha256"]]
+            s.require(len(same)<=1,"review_existing_flags")
+            if same:
+                old=same[0]
+                s.require(old["status"]!="stale" and frame["task"] in (None,old["key"]),"review_changed_original")
+                item={k:old[k] for k in ("schema","author","reason","file","sha256","resource","locator","range")}
+                key,base=old["key"],old["version"]
+                state=old["status"]
+            else:
+                s.require(not frame["task"],"review_missing_task")
+                item=dict(schema=1,author=a.author,file=media["file"],sha256=media["sha256"],
+                          reason="Review all linked questions on this original",
+                          **{k:frame[k] for k in ("resource","locator","range")})
+                key,base=scan.task_id(r,item),0
+            frame["task"]=key
+            if not prior or frame["questions"]!=prior["questions"] or not prior["task"]:
+                s.require(item["author"]==a.author,"original_writer_required")
+                cards.append(scan.flag_card(item,key,base))
+                state="pending"
+        if frame!=prior:
+            cards.append(s.control(name,version,frame,"linked" if frame["task"] else "needs_original",
+                                   "Use scan-review queue" if frame["task"] else "Locate the original"))
+        result.append(dict(frame="@"+name,task=frame["task"],status=state,questions=len(frame["questions"])))
+    v.report.update(mapping=mapping,frames=result,changes=len(cards),external_files_backed_up=False)
+    if not cards:
+        s.require(a.apply is None,"already_recorded")
+        return "review_existing_questions"
+    return v.write(cards)

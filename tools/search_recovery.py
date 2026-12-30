@@ -22,11 +22,19 @@ def bindings(db,r):
     return out
 
 
-def inputs(db,r,since):
+def visible(r,key,raw):
+    return not r.case_format["private_request"](key) and (
+            not key.casefold().startswith("krk-extracts/") or r.case_format["searchable_excerpt"](raw))
+
+
+def inputs(db,r,since,retired=()):
     """Include new occurrences only. Compare against the actual predecessor even at the boundary."""
     sql="""select v.path,v.id,v.digest,v.body,v.kind,v.stamp,c.id
            from versions v join current c on c.path=v.path where v.id>? order by v.id"""
+    continuity={}
     for key,vid,digest,raw,kind,stamp,head in db.execute(sql,(since,)):
+        if key in retired:
+            continue
         if kind!="markdown":
             if key.startswith(("@krk-shift-","@krk-dispatch-","@krk-decision-","@krk-question-",
                                "@krk-scan-","@krk-search-receipt-")):
@@ -42,23 +50,39 @@ def inputs(db,r,since):
         if path.suffix.casefold() not in (".md",".markdown",".txt",".log") or key in (
                 "AGENTS.md","SECURITY.md","SKILL.md"):
             continue
+        if not visible(r,key,raw):
+            continue
         def lines(body):
             return body.decode("utf-8-sig","replace").splitlines()
         previous=db.execute("select body from versions where path=? and id<? order by id desc limit 1",
                             (key,vid)).fetchone()
-        before=Counter(lines(previous[0])) if previous else Counter()
-        live=None
-        if vid!=head:
-            live=Counter(lines(db.execute("select body from versions where id=?",(head,)).fetchone()[0]))
+        before=Counter(lines(previous[0])) if previous and visible(r,key,previous[0]) else Counter()
+        seen=Counter()
+        if vid!=head and key not in continuity:
+            # Track occurrence numbers through each intervening version. A line
+            # removed and then typed again is a new origin, even if byte-identical.
+            minimum=None
+            live=set()
+            for newer,data in db.execute("select id,body from versions where path=? and id>? order by id desc",
+                                         (key,since)):
+                if not visible(r,key,data):
+                    break
+                values=Counter(lines(data))
+                minimum=values if minimum is None else minimum & values
+                predecessor=db.execute("select body from versions where path=? and id<? order by id desc limit 1",
+                                       (key,newer)).fetchone()
+                earlier=Counter(lines(predecessor[0])) if predecessor and visible(r,key,predecessor[0]) else Counter()
+                for value,count in (minimum-earlier).items():
+                    for i in range(earlier[value]+1,earlier[value]+count+1):
+                        live.add((newer,value,i))
+            continuity[key]=live
         for line,value in enumerate(lines(raw),1):
             if not value.strip():
                 continue
-            current=live is None or live[value]>0
-            if live is not None:
-                live[value]-=1
-            if before[value]:
-                before[value]-=1
+            seen[value]+=1
+            if seen[value]<=before[value]:
                 continue
+            current=vid==head or (vid,value,seen[value]) in continuity[key]
             yield key,vid,digest,line,value,stamp,current,"journal" if "worklog" in key.casefold() else "document"
 
 
@@ -66,7 +90,7 @@ def candidates(v,s,since,known,links):
     r=v.r
     existing={ref["origin"]:key for key,info in links.items()
               for ref in (info["binding"] or {}).get("origins",[])}
-    for key,vid,digest,line,text,stamp,current,kind in inputs(v.db,r,since):
+    for key,vid,digest,line,text,stamp,current,kind in inputs(v.db,r,since,v.retired):
         origin=dict(key=key,version=vid,line=line,sha256=digest)
         pin=r.sha(s.encode(origin).encode())
         when=WHEN.findall(text)
@@ -168,16 +192,17 @@ def process(v,s):
             s.require(entry["current"],"superseded_note")
             binding["origins"].append({k:entry[k] for k in ("key","version","line","sha256","origin")})
             texts.append(text)
-        text="\n".join(texts)
-        s.require(event.get("method") and event["timestamp"] in WHEN.findall(text),
-                  "review_method_and_exact_event_time")
-        s.require(event["resource"] in set(re.findall(r"[\w.-]+",text))
-                  and event["query"] in text and set(event["people"])<=set(re.findall(r"[\w.-]+",XREF.sub(" ",text))),
-                  "review_subjects_query_and_resource")
-        if event["coverage"]=="complete":
-            s.require(event["range"]==event["reviewed"] and event["range"] in text
-                      and (r.review["interval"](event["range"]) or r.review["folios"](event["range"])),
-                      "review_original_range")
+        for text in texts:
+            s.require(event.get("method") and WHEN.findall(text)==[event["timestamp"]] and ACTIVITY.search(text),
+                      "review_method_and_exact_event_time")
+            words=set(re.findall(r"[\w.-]+",XREF.sub(" ",text)))
+            s.require(event["resource"] in words and event["query"] in text and set(event["people"])<=words,
+                      "review_subjects_query_and_resource")
+            if event["coverage"]=="complete":
+                target=event["range"]
+                s.require(target==event["reviewed"] and (r.review["interval"](target) or r.review["folios"](target))
+                          and re.search(r"(?<![\w./:–—-])"+re.escape(target)+r"(?![\w./:–—-])",WHEN.sub("",text)),
+                          "review_original_range")
         proof=once.receipt(r,card,meta,binding)
         cards.extend((card,proof))
         incoming.add("@"+proof["id"])

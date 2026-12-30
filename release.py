@@ -27,6 +27,8 @@ tools/benchmark_shift.py
 tools/test_shift.py
 tools/shift.py
 tools/search_recovery.py
+tools/readings.py
+tools/append_log.py
 tools/checkpoints.py
 tools/research_session.py
 tools/research_questions.py

@@ -411,6 +411,48 @@ class Recovery(ShiftCase):
         self.assertEqual(completed["recorded"],1)
         self.assertEqual(self.call(*self.args)["counts"]["needs_review"],1)
 
+    def test_no_borrowed_timestamp_or_subrange(self):
+        self.seed()
+        bad=[self.note(1).replace("1-20","11-20"), self.note(2).replace(self.event["timestamp"],""),
+             "Organized folders "+self.event["timestamp"]]
+        (self.work/"notes.md").write_text("\n".join(bad))
+        self.cli(*self.manifest(self.report()))
+        report=self.call(*self.args)
+        self.rev=report["revision"]
+        pins=[x["origin"] for x in report["rows"] if x["key"]=="notes.md"]
+        for selected in (pins[:1],pins[1:],[report["rows"][0]["origin"],pins[2]]):
+            self.confirm(selected,rc=2)
+        self.assertEqual(self.call(*self.args)["counts"],report["counts"])
+
+    def test_reappearing_lines_do_not_reactivate_removed_origins(self):
+        self.seed()
+        path=self.work/"notes.md"
+        for lines in (["A","A"],["A","B"],["A","A"],["B"],["A","A"]):
+            path.write_text("\n".join(lines))
+            self.cli(*self.manifest(self.report()))
+        report=self.call(*self.args)
+        values=[x["current"] for x in report["rows"] if x["key"]=="notes.md" and x["excerpt"]=="A"]
+        self.assertEqual(values,[False,False,False,True,True])
+
+    def test_changed_revision_does_not_expose_unchecked_page(self):
+        self.seed()
+        def hook(app,r):
+            load=app.load
+            def race(name,root):
+                mod=load(name,root)
+                if name=="search_recovery":
+                    process=mod.process
+                    def late(v,s):
+                        step=process(v,s)
+                        self.cli("store","record","--author","late",data=canonical(self.card).decode())
+                        return step
+                    mod.process=late
+                return mod
+            app.load=race
+        out=self.interleave(hook,[*self.args[1:],"--limit","1"])
+        self.assertEqual(out["error"],"revision_changed")
+        self.assertFalse({"rows","counts","next_page_argv","events"}&out.keys())
+
     def test_batch_is_atomic_and_blockers_remain_visible(self):
         self.seed(3)
         rows=self.call(*self.args)["rows"]
@@ -427,3 +469,255 @@ class Recovery(ShiftCase):
         self.assertEqual(done["recorded"],1)
         result=self.call("research","prepare","--claim","C1","--plan-stdin",body=self.plan,rc=2)
         self.assertEqual(result["next_action"],"review_restrictions")
+
+
+class Readings(ShiftCase):
+    def setUp(self):
+        super().setUp()
+        (self.work/"images").mkdir(exist_ok=True)
+        self.image="images/first.png"
+        self.raw=b"\x89PNG\r\n\x1a\noriginal"
+        (self.work/self.image).write_bytes(self.raw)
+        lines=[f"Question {i} about this person" for i in range(8)]
+        (self.work/"notes.md").write_text("\n".join(lines))
+        self.cli(*self.manifest(self.report()))
+        report=self.call("research","recover","--since",str(self.rev))
+        self.rev=report["revision"]
+        self.photo=dict(kind="original",file=self.image,sha256=digest(self.raw))
+        self.items=[dict(worker="reporter",resource="demo",locator="Volume 1",range=str(i//4+1),
+                         question=line,origin=report["rows"][i]["origin"]) for i,line in enumerate(lines)]
+        self.items[0].update(media=self.photo)
+        self.items[2].update(media=self.photo)
+        self.items[5].update(media=dict(self.photo,kind="screenshot"))
+
+    def collect(self,items=None,apply=None,rc=0):
+        return self.call("research","readings","--revision",str(self.rev),"--author","coordinator",
+                         *(["--apply",apply] if apply else []),body=self.items if items is None else items,
+                         profile=bool(apply),rc=rc)
+
+    def commit_items(self):
+        plan=self.collect()
+        self.assertFalse(plan["written"])
+        done=self.collect(apply=plan["plan_sha256"])
+        self.assertTrue(done["written"])
+        self.rev=done["revision"]
+        return done
+
+    def test_group_questions_then_attach_original(self):
+        result=self.commit_items()
+        self.assertEqual(len(result["mapping"]),8)
+        self.assertEqual(len({x["frame"] for x in result["mapping"]}),2)
+        queue=self.call("scan-review","queue")
+        pending,=queue["pending"]
+        missing,=queue["original_requests"]
+        self.assertEqual(len(pending["questions"]),4)
+        self.assertEqual(len(missing["questions"]),4)
+        self.assertNotIn("file",missing)
+        self.assertEqual(missing["media"][0]["kind"],"screenshot")
+        self.assertEqual(self.collect()["changes"],0)
+        self.assertEqual(self.rev,self.report()["revision"])
+        plan=dict(self.plan,range="2")
+        held=self.call("research","prepare","--claim","C1","--plan-stdin",body=plan,rc=2)
+        self.assertIn("needs_original",json.dumps(held))
+        args=["scan-review","resolve",pending["key"],"--version",str(pending["version"]),
+              "--verdict","unclear","--human","--original-read","--json","--reviewer"]
+        self.cli(*args,"reporter",data="unclear",rc=1)
+        self.rev=json.loads(self.cli(*args,"owner",data="still unclear"))["version"]
+        current,=self.call("scan-review","queue")["pending"]
+        self.assertEqual((current["status"],len(current["questions"])),("unclear",4))
+        second="images/second.png"
+        (self.work/second).write_bytes(self.raw+b"-two")
+        self.items[7]["media"]=dict(kind="original",file=second,sha256=digest(self.raw+b"-two"))
+        self.commit_items()
+        queue=self.call("scan-review","queue")
+        self.assertEqual(queue["original_requests"],[])
+        self.assertEqual(sorted(len(v["questions"]) for v in queue["pending"]),[4,4])
+        self.assertEqual(self.collect()["changes"],0)
+        (self.work/second).write_bytes(self.raw+b"changed")
+        self.collect(rc=2)
+        self.assertIn("stale",[v["status"] for v in self.call("scan-review","queue")["pending"]])
+
+    def test_reject_stale_reports_invented_questions_and_lost_original(self):
+        plan=self.collect()
+        self.collect([dict(self.items[0],question="Never asked")],rc=2)
+        self.collect([dict(self.items[0],origin="0"*64)],rc=2)
+        (self.work/self.image).unlink()
+        self.collect(apply=plan["plan_sha256"],rc=2)
+        self.assertFalse(self.call("scan-review","queue")["pending"])
+        self.assertEqual(self.rev,self.report()["revision"])
+
+
+@unittest.skipUnless(sys.platform in ("darwin","linux"),"atomic exchange on macOS and Linux")
+class Journal(ShiftCase):
+    def preview(self,text="note\n",*args,rc=0):
+        return json.loads(self.cli("store","append","--json","--author","writer",*args,data=text,rc=rc))
+
+    def test_append_two_writers_and_previous_receipt(self):
+        path=self.work/"WORKLOG.md"
+        old=path.read_bytes()
+        first="Строка 1\r\nСтрока 2\n"
+        second="Later work\n"
+        one=self.preview(first)
+        two=self.preview(second)
+        self.assertEqual(one["before_sha256"],digest(old))
+        self.assertEqual(one["revision"],self.rev)
+        self.assertEqual(path.read_bytes(),old)
+        self.assertEqual(one["added_lines"],2)
+        out=self.preview(first,*one["confirm_argv"])
+        self.assertTrue(out["written"])
+        self.assertTrue(out["backup"]["verified"])
+        self.assertEqual(out["revision"],self.rev+1)
+        self.assertEqual(path.read_bytes(),old+first.encode())
+        conflict=self.preview(second,*two["confirm_argv"],rc=2)
+        self.assertEqual(conflict["error"],"revision_changed")
+        self.assertEqual(conflict["revision"],out["revision"])
+        self.assertIn("delta",conflict["review_argv"])
+        self.assertEqual(self.preview("","--resume",out["operation_sha256"])["state"],"already_committed")
+        self.assertEqual(self.report()["revision"],out["revision"])
+        plan=self.preview(second,"--revision",str(out["revision"]))
+        self.preview(second,*plan["confirm_argv"])
+        self.assertEqual(path.read_bytes(),old+(first+second).encode())
+        self.cli("store","verify","--live")
+
+    def test_replacement_during_review_and_incorrect_content(self):
+        path=self.work/"WORKLOG.md"
+        old=path.read_bytes()
+        plan=self.preview()
+        args=plan["confirm_argv"]
+        self.preview("other",*args,rc=2)
+        path.rename(self.home/"old")
+        path.write_bytes(old)
+        self.preview("note\n",*args,rc=2)
+        self.assertEqual(self.report()["revision"],self.rev)
+        self.assertEqual(path.read_bytes(),old)
+        path.write_bytes(old+b"outside\n")
+        drift=self.preview("note\n",*args,rc=2)
+        self.assertIn("drift",drift["review_argv"])
+
+    def test_reviewed_report_from_one_scratch_only(self):
+        root=self.home/"first"
+        pin=self.call("store","scratch",root,"--reader","a")["cleanup_sha256"]
+        raw="Отчёт, 1–3\n".encode()
+        src=root/"page.md"
+        src.write_bytes(raw)
+        args=["--scratch",root,"--receipt",pin,"--report",src.name,digest(raw),"--reader"]
+        self.preview("",*args,"b",rc=2)
+        src.chmod(0o644)
+        self.preview("",*args,"a",rc=2)
+        src.chmod(0o600)
+        plan=self.preview("",*args,"a")
+        src.rename(self.home/"stale")
+        src.write_bytes(raw)
+        self.preview("",*args,"a",*plan["confirm_argv"],rc=2)
+        plan=self.preview("",*args,"a")
+        done=self.preview("",*args,"a",*plan["confirm_argv"])
+        self.assertEqual((self.work/done["key"]).read_bytes(),raw)
+        self.assertEqual(done["after_sha256"],digest(raw))
+        self.assertEqual(src.read_bytes(),raw)
+        self.assertEqual(self.preview("",*args,"a")["state"],"already_imported")
+        self.assertEqual(self.report()["revision"],self.rev+1)
+
+    def test_interrupt_between_exchange_and_db_commit(self):
+        plan=self.preview()
+        old=(self.work/"WORKLOG.md").read_bytes()
+        app=SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
+        r=app.load("research",self.work)
+        flow=app.load("project_flow",self.work)
+        add=r.add
+        def fail(*args,**kwargs):
+            self.assertEqual((self.work/"WORKLOG.md").read_bytes(),old+b"note\n")
+            raise OSError("interrupted")
+        data=io.TextIOWrapper(io.BytesIO(b"note\n"))
+        with patch.object(r,"add",fail),patch.object(sys,"stdin",data),redirect_stdout(io.StringIO()) as out,data:
+            rc=flow.lifecycle("append",["--author","writer","--json",*plan["confirm_argv"]],r,app,lambda:None)
+        self.assertEqual(rc,2)
+        res=json.loads(out.getvalue())
+        self.assertTrue(res["recovery_required"])
+        self.assertEqual(res["operation_sha256"],plan["plan_sha256"])
+        self.cli("store","record","--author","other",data=canonical(self.card).decode(),rc=1)
+        restored=self.preview("","--resume",plan["plan_sha256"])
+        self.assertTrue(restored["written"])
+        self.assertEqual(restored["revision"],self.rev+1)
+        self.assertEqual((self.work/"WORKLOG.md").read_bytes(),old+b"note\n")
+        self.cli("store","verify","--live")
+
+    def inject(self,stage,plan,*args,text="note\n"):
+        app=SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
+        r=app.load("research",self.work)
+        flow=app.load("project_flow",self.work)
+        write=r.boundary["write_child"]
+        publish=r.case_format["publish"]
+        loader=app.load
+        def fail(parent,info,name,data):
+            if stage=="receipt" and parent==r.ARCH:
+                write(parent,info,name,data[:10])
+                raise OSError("interrupted")
+            return write(parent,info,name,data)
+        def late(src,dst,**kw):
+            if stage=="commit" and dst.name.startswith("append-done-"):
+                raise OSError("late")
+            if stage=="report" and dst.name.startswith("report-"):
+                raise OSError("early")
+            return publish(src,dst,**kw)
+        def load(name,root):
+            mod=loader(name,root)
+            if stage=="swap" and name=="agent_link":
+                swap=mod.exchange
+                def before(fd,path,key):
+                    mod.exchange=swap
+                    if not (self.home/"displaced").exists():
+                        (self.work/key).rename(self.home/"displaced")
+                        (self.work/key).write_bytes(b"Concurrent user")
+                    return swap(fd,path,key)
+                mod.exchange=before
+            return mod
+        r.boundary["write_child"]=fail
+        r.case_format["publish"]=late
+        app.load=load
+        buf=io.TextIOWrapper(io.BytesIO(text.encode()))
+        with patch.object(sys,"stdin",buf),redirect_stdout(io.StringIO()) as out,buf:
+            rc=flow.lifecycle("append",["--author","writer","--json",*map(str,args),*plan["confirm_argv"]],
+                              r,app,lambda:None)
+        self.assertEqual(rc,2,out.getvalue())
+        return json.loads(out.getvalue())
+
+    def test_interrupted_receipt_and_finalization(self):
+        plan=self.preview()
+        old=(self.work/"WORKLOG.md").read_bytes()
+        self.inject("receipt",plan)
+        self.assertFalse(list((self.work/".research-archive").glob("append-pending-*")))
+        self.assertEqual((self.work/"WORKLOG.md").read_bytes(),old)
+        self.assertEqual(self.preview()["plan_sha256"],plan["plan_sha256"])
+        result=self.inject("commit",plan)
+        self.assertTrue(result["written"])
+        self.assertTrue(result["recovery_required"])
+        done=self.preview("","--resume",plan["plan_sha256"])
+        self.assertEqual(done["state"],"already_committed")
+        self.assertFalse(done["written"])
+        self.assertEqual((self.work/"WORKLOG.md").read_bytes(),old+b"note\n")
+        self.assertEqual(self.report()["revision"],self.rev+1)
+
+    def test_swap_race_preserves_a_concurrent_writer(self):
+        plan=self.preview()
+        self.inject("swap",plan)
+        self.assertEqual((self.work/"WORKLOG.md").read_bytes(),b"Concurrent user")
+        self.assertEqual(self.report()["revision"],self.rev)
+        cancelled=self.preview("","--cancel",plan["plan_sha256"])
+        self.assertEqual(cancelled["state"],"cancelled_before_publication")
+        self.assertEqual((self.work/"WORKLOG.md").read_bytes(),b"Concurrent user")
+
+    def test_resume_before_publish_requires_original_report(self):
+        root=self.home/"first"
+        pin=self.call("store","scratch",root,"--reader","a")["cleanup_sha256"]
+        raw=b"private note\n"
+        src=root/"page.md"
+        src.write_bytes(raw)
+        args=["--scratch",root,"--receipt",pin,"--report",src.name,digest(raw),"--reader","a"]
+        plan=self.preview("",*args)
+        self.inject("report",plan,*args,text="")
+        src.rename(self.home/"stale")
+        src.write_bytes(raw)
+        self.preview("","--resume",plan["plan_sha256"],"--scratch",root,rc=2)
+        self.assertFalse((self.work/plan["key"]).exists())
+        self.preview("","--cancel",plan["plan_sha256"])
+        self.assertEqual(self.report()["revision"],self.rev)

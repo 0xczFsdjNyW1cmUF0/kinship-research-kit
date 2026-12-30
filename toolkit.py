@@ -508,6 +508,9 @@ def main():
         return pace(a.args)
     if a.command == "preflight":
         return load("preflight", CODE).check(a.args)
+    append_log=a.command=="store" and a.args[:1]==["append"]
+    if append_log and a.args[-1] in ("-h","--help"):
+        load("project_flow",CODE).options("append",a.args[1:],None)
     if a.command=="research" and a.args and a.args[-1] in ("--help","-h"):
         flow=load("project_flow",CODE)
         if len(a.args)==1:
@@ -598,7 +601,7 @@ def main():
             print(json.dumps(dict(schema=1,ready=False,network_authorized=False,
                         developer_alert=compatibility["developer_alert"],agent_action=compatibility.get("agent_action"),next_action=compatibility["next_action"])))
             return 2
-    if a.command in ("project","research","start","onboard","sync-registers"):
+    if append_log or a.command in ("project","research","start","onboard","sync-registers"):
         if pin and not os.path.lexists(root/MARK):
             parser.error("restore a pinned workspace before use")
         def check_source():
@@ -606,6 +609,9 @@ def main():
             if a.profile and profile(checked_path(str(a.profile))) != (root,pin):
                 raise ValueError("profile changed")
             check_folder(checked_path(str(root)))
+        if append_log:
+            check_source()
+            return load("project_flow",root).lifecycle("append",a.args[1:],r,sys.modules[__name__],check_source)
         if a.command in ("project","research"):
             check_source()
             return load("project_flow",root).main(a.command,a.args,r,sys.modules[__name__],check_source,plan=plan)
