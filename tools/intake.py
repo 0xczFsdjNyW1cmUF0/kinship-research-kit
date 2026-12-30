@@ -176,7 +176,14 @@ def catalog_and_pins(r,app,rows,tree=None,compare=None,*,scan=None,case_only=Fal
             raise ValueError("registered outside case")
     documents,trees = selection["documents"],selection["trees"]
     empty = r.sha(b"")
-    hashes = r.verified_digests(documents | trees | wanted)
+    try:
+        hashes = r.verified_digests(documents | trees | wanted)
+    except r.InventoryRefusal as exc:
+        exc.stage="inventory"
+        # A registered reference can point outside the case. Never reveal its path.
+        if exc.key in documents or exc.key in trees:
+            exc.local_path=exc.key
+        raise
     selection.update(documents={k:v for k,v in hashes.items() if k in documents and v!=empty},
                      trees={k:v for k,v in hashes.items() if k in trees})
     return selection,_select(hashes,wanted,tree)

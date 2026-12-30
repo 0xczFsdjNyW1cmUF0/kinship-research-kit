@@ -282,6 +282,8 @@ def run(a,r,app,*,pin_selection=None):
             db.execute("begin")
             with redirect_stdout(io.StringIO()):
                 _,retired = r.verify_snapshot(db,True)
+            if getattr(app,"scope_revision",None) is not None and r.revision(db)!=app.scope_revision:
+                raise ValueError("changed plan revision")
             return verified_claims(a,r,app,db,retired,pin_selection)
 
 

@@ -187,3 +187,4 @@
 !/tools/migration_actions.py
 !/tools/migrate.py
 !/tools/test_migrate.py
+!/tools/test_shift.py

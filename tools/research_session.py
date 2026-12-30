@@ -459,6 +459,7 @@ def process(a,r,app,check,report,policy,requests,rows):
         with redirect_stdout(io.StringIO()):
             _,retired=r.verify_snapshot(db,True)
         rev=r.revision(db)
+        require(getattr(a,"scope_revision",rev)==rev,"revision_changed","review_current_revision",revision=rev)
         if rows is not None:
             require(a.revision==rev,"revision_changed","review_current_revision",revision=rev)
         report.update(revision=rev,written=False)

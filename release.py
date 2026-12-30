@@ -24,6 +24,7 @@ tools/case_choice.py
 tools/test_case_choice.py
 tools/project_flow.py
 tools/benchmark_shift.py
+tools/test_shift.py
 tools/research_session.py
 tools/research_questions.py
 tools/test_research_session.py

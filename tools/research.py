@@ -126,9 +126,38 @@ def paths(existing=()):
 def canonical(key):
     return unicodedata.normalize("NFD",key).casefold()
 
+class InventoryRefusal(ValueError):
+    code="unsafe_inventory_entry"
+
+    def __init__(self,exc,key):
+        super().__init__(str(exc))
+        self.stage="managed"
+        self.local_path=None
+        self.key=key
+        self.entry_type="directory" if "directory required" in str(exc) else "file"
+        self.reason=("unreadable" if isinstance(exc,PermissionError) else
+                     "unsafe_path" if str(exc) in ("unsafe path component","single-link regular file required")
+                     else "owner_only_required")
+        # Never pass the OS message to a caller, even outside the JSON lifecycle.
+        if isinstance(exc,PermissionError):
+            self.args=("private input unreadable",)
+
+
 def verified_digests(keys, *, limit=None, consume=None):
     """Check exact names twice per group of siblings, using pinned directories."""
     checked = {}
+    def audited(key,**kw):
+        try:
+            return read(key,exact=True,limit=limit,**kw)
+        except PermissionError as exc:
+            raise InventoryRefusal(exc,key) from None
+        except ValueError as exc:
+            if str(exc) in ("private owner-only regular file required","private input directory required",
+                            "unsafe path component","single-link regular file required",
+                            "private Windows owner and DACL required",
+                            "private Windows ACL required; use a new local private directory"):
+                raise InventoryRefusal(exc,key) from None
+            raise
     def collect(key,raw):
         digest = checked[key] = sha(raw)
         if consume is not None:
@@ -139,7 +168,7 @@ def verified_digests(keys, *, limit=None, consume=None):
         paths = list(group)
         if boundary["windows"] or len(paths)<=2:
             for key in paths:
-                collect(key,read(key,exact=True,limit=limit))
+                collect(key,audited(key))
             continue
         with contextlib.ExitStack() as stack:
             parents = {}
@@ -157,7 +186,7 @@ def verified_digests(keys, *, limit=None, consume=None):
                     raise ValueError("replaced batch input")
                 return info
             for key in paths:
-                collect(key,read(key,exact=True,_check_name=check_name,limit=limit))
+                collect(key,audited(key,_check_name=check_name))
             # Re-enumerate the exact directories and recheck all edges from
             # leaves to root. No name or digest cache survives this call.
             for pinned,original,_,children in reversed(parents.values()):
@@ -1718,6 +1747,42 @@ def search_session(source, recheck, requests, *, max_scratch_mib=SESSION_SHARED_
             print(text,flush=True)
 
 
+def delta_page(db,a,recheck):
+    """Keep the text command intact. JSON continuations cannot shift to a newer tip."""
+    db.execute("begin")
+    validate_state(db)
+    rev=revision(db)
+    def failed(reason):
+        print(search_json(dict(schema=1,ready=False,revision=rev,error=reason,
+                               network_authorized=False,next_action="review_current_revision")))
+        return 2
+    if a.revision is not None and a.revision!=rev:
+        return failed("revision_changed")
+    if (not 0<=a.since<=rev or not 1<=a.limit<=1000 or not 0<=a.offset<=rev-a.since
+            or a.offset and (a.revision is None or a.offset==rev-a.since)):
+        return failed("invalid_delta_range")
+    workspace=workspace_id()
+    def token(offset):
+        return sha(json.dumps(["delta-v1",workspace,rev,a.since,a.limit,offset]).encode())
+    if (a.offset and a.continuation!=token(a.offset)) or (not a.offset and a.continuation is not None):
+        return failed("delta_scope_changed")
+    values=db.execute("select path,id,author,kind,branch,stamp from versions "
+                      "where id>? order by id desc limit ? offset ?",
+                      (a.since,a.limit+1,a.offset)).fetchall()
+    rows=[dict(zip(("key","version","author","kind","branch","stored_at"),row)) for row in values[:a.limit]]
+    more=len(values)>a.limit
+    argv=["store","delta",str(a.since),"--revision",str(rev),"--limit",str(a.limit),
+          "--offset",str(a.offset+a.limit),"--continuation",token(a.offset+a.limit),"--json"] if more else None
+    if recheck:
+        recheck()
+    db.check_paths()
+    if workspace_id()!=workspace:
+        return failed("delta_scope_changed")
+    print(search_json(dict(schema=1,revision=rev,since=a.since,offset=a.offset,rows=rows,
+                           incomplete=more,next_page_argv=argv,live="unchecked",network_authorized=False)))
+    return 0
+
+
 def output(db,a):
     if a.cmd == 'search':
         if not (1 <= a.limit < 2**63-1 and 0 <= a.offset < 2**63):
@@ -2037,7 +2102,11 @@ def main(scan=None, *, recheck=None, app=None):
             p.add_argument('branch')
             p.add_argument('--no-handoff',action='store_true')
         if cmd=='cards':p.add_argument('branch',nargs='?')
-        if cmd=='delta':p.add_argument('since',type=int)
+        if cmd=='delta':
+            p.add_argument('since',type=int)
+            p.add_argument("--json",action="store_true",help="version metadata with a revision-bound continuation")
+            p.add_argument("--revision",type=int)
+            p.add_argument("--continuation")
         if cmd in ('search','history','delta','cards','locate'):
             p.add_argument('--limit',type=int,default=8)
             p.add_argument('--offset',type=int,default=0)
@@ -2065,6 +2134,11 @@ def main(scan=None, *, recheck=None, app=None):
     write = a.cmd == "record" or (a.cmd == "import" and not a.preview)
     write = write or a.cmd == "finish" or (a.cmd == "dispatch" and a.reserve is not None)
     with closing(connect(DB,write)) as db:
+        if a.cmd=="delta":
+            if a.json:
+                return delta_page(db,a,recheck)
+            if a.revision is not None or a.continuation is not None:
+                parser.error("--revision and --continuation require --json")
         if a.cmd in ("dispatch","finish","assignment"):
             from types import SimpleNamespace
             api = runpy.run_path(str(Path(__file__).with_name("dispatch.py")))

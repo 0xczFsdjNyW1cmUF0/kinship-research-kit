@@ -22,6 +22,7 @@ STOP_ACTIONS={
     "invalid_search_packet":"check_search_packet",
     "inconsistent_blocker":"review_access_and_actual_intervals",
     "manual_claim_link_required":"select_or_link_claim_manually",
+    "unsafe_inventory_entry":"review_private_inputs_before_retry",
     "registered_outside_case":"review_or_import_material_in_its_own_case",
 }
 
@@ -34,7 +35,15 @@ def stopped(error,revision=None,**details):
     return 2
 
 
-def conflict(exc):
+def conflict(exc,*,private=False,commit=None):
+    if getattr(exc,"code",None)=="question_scope":
+        return stopped("manual_claim_link_required",**exc.details)
+    if getattr(exc,"code",None)=="unsafe_inventory_entry":
+        fields=dict(stage=exc.stage,reason=exc.reason,entry_type=exc.entry_type,
+                    scratch_argv=["store","scratch","NEW","--json"])
+        if private and exc.local_path is not None:
+            fields["relative_path"]=exc.local_path
+        return stopped("unsafe_inventory_entry",**fields,**(commit or {}))
     if getattr(exc,"code",None)=="workspace_changed_during_scan":
         data=exc.report()
         data.update(ready=False,local_ready=False,network_authorized=False,coverage_complete=False)
@@ -107,6 +116,8 @@ def main(command,args,r,app,recheck,*,plan=None):
     try:
         return lifecycle(a.action,a.args,r,app,recheck,plan=plan)
     except ValueError as exc:
+        if a.action=="open" and getattr(exc,"code",None)=="unsafe_inventory_entry" and "--json" in a.args:
+            return conflict(exc,private="--private-diagnostics" in a.args)
         if a.action not in ("prepare","questions","close") and not (a.action=="record" and "--batch" in a.args) or "--json" not in a.args:
             raise
         return conflict(exc)
@@ -154,6 +165,8 @@ def options(action,args,app):
         p.add_argument("--revision",type=int)
         p.add_argument("--apply",metavar="PLAN_SHA256")
     elif action=="open":
+        p.add_argument("--private-diagnostics",action="store_true",
+                       help="owner only, include the relative path of a refused in-case inventory input")
         p.add_argument("--apply")
         p.add_argument("--into",type=app.checked_path)
         p.add_argument("--group")
@@ -243,6 +256,45 @@ def after_write(r,app,recheck,report):
     return verified
 
 
+class QuestionScope(ValueError):
+    code="question_scope"
+
+    def __init__(self,reason,item,positions=()):
+        super().__init__("review search subjects")
+        self.details=dict(reason=reason,item=item,person_positions=list(positions),
+                          question_argv=["research","questions","--json"])
+
+
+def check_questions(r,db,requests):
+    """Negative precheck only. Verify the two active register heads before any archive read."""
+    reg={}
+    for key,kind in r.REGISTERS.items():
+        if kind not in ("people","claims"):
+            continue
+        head=r.head(db,key)
+        if not head:
+            continue
+        version,digest=head
+        body,=db.execute("select body from versions where id=?",(version,)).fetchone()
+        if r.sha(body)!=digest or r.read(key,exact=True)!=body:
+            raise ValueError("inventory and verified store disagree")
+        reg[kind]=[(key,version,n,row) for n,row in r.boundary["register_records"](kind,body)]
+    people=r.review["persons"](reg)
+    claims={row["claim_id"].strip():set(r.review["split_ids"](row,"subject_person_ids"))
+            for *_,row in reg.get("claims",())}
+    for item,req in enumerate(requests,1):
+        subjects=claims.get(req["claim"])
+        if subjects is None:
+            raise QuestionScope("unknown_claim",item)
+        if req.get("plan") is None:
+            continue
+        selected=req["plan"]["people"]
+        for known,reason in ((people,"unknown_person"),(subjects,"subject_mismatch")):
+            positions=[i for i,k in enumerate(selected,1) if k not in known]
+            if positions or not selected:
+                raise QuestionScope(reason,item,positions)
+
+
 def reviewed_question(r,db,reg,claim,plan,*,compact=False):
     rows=[v for _,_,_,v in reg.get("claims",[]) if v["claim_id"].strip()==claim]
     if len(rows)!=1:
@@ -297,6 +349,8 @@ def research(a,action,r,app,guard,report,finish,policy_sha256):
                 or page>1 and (a.brief or a.revision is None or not a.review or len(a.seen)!=page-1
                                or len(set(a.seen))!=len(a.seen))):
             return stopped("incomplete_page_chain")
+    if action=="prepare":
+        scoped.scope_revision=a.scope_revision
     if getattr(a,"also",None):
         claims = [a.claim,*a.also]
         invalid=check_claim_batch(a)
@@ -602,6 +656,24 @@ def lifecycle(action,args,r,app,recheck,*,plan=None):
             report["destination_history_argv"] = ["research","migrate-log","--revision",str(report["revision"]),
                                                   "--author","LOCAL","--json","--brief"]
         return finish(result["next_action"],code)
+    if action=="prepare" or shifted:
+        # Reject malformed scopes cheaply. No authorization or packet follows
+        # from this precheck. Valid requests still run the full verified path.
+        if shifted and plan is None:
+            plan=app.load("research_session",r.ROOT).read_input(a,r,app.load)
+            if plan is None:
+                return 2
+        requests=plan[0] if shifted else [
+            dict(claim=key,plan=getattr(a,"plan",None)) for key in [a.claim,*a.also]]
+        recheck()
+        with closing(r.connect(r.DB)) as db:
+            db.execute("begin")
+            r.schema_contract(db)
+            a.scope_revision=r.revision(db)
+            if getattr(a,"revision",None) is not None and a.revision!=a.scope_revision:
+                return stopped("revision_changed",a.scope_revision)
+            check_questions(r,db,requests)
+            db.check_paths()
     check()
     if shifted or action=="questions":
         module=app.load("research_session" if shifted else "research_questions",r.ROOT)
@@ -721,7 +793,11 @@ def lifecycle(action,args,r,app,recheck,*,plan=None):
         scoped.recheck = stable
         _,result = capture(app.load("catalog",r.ROOT).main,["refresh",old,pin,new,"--json"],r,scoped)
         report["catalog"] = result
-    links = app.load("relink",r.ROOT).inspect(r,app,registered=True)
+    try:
+        links = app.load("relink",r.ROOT).inspect(r,app,registered=True)
+    except r.InventoryRefusal as exc:
+        commit=dict(written=True,revision=rev) if report.get("written") else {}
+        return conflict(exc,private=a.private_diagnostics,commit=commit)
     stable()
     counts = links["counts"]
     report["links"] = dict(counts)
