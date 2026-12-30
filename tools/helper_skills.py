@@ -93,6 +93,68 @@ def inventory(suffixes,root,reader,available=None):
                 trust_granted=False,requires_explicit_consent=True,installed_by_kit=False)
 
 
+def tree_check(a,r,app,recheck):
+    """Match a host's reviewed evidence to the same working tree. Never run or attest the host."""
+    from types import SimpleNamespace
+    s=app.load("shift",r.ROOT)
+    out=dict(schema=1,scope="working_tree_only",network_authorized=False,reused=False,
+             executed_by_kit=False,verified_by_kit=False,identity_authenticated=False,
+             complete=False,tree_write_authorized=False,external_report_in_backup=False)
+    try:
+        data=s.stdin(r,65536)
+        keys={"schema","tree_sha256","method_sha256","conditions_sha256","modules","report"}
+        s.require(type(data) is dict and data.keys()==keys and type(data["schema"]) is int and data["schema"]==2)
+        path,digest=a.tree_check
+        for key,pin in (("tree_sha256",digest),("method_sha256",a.method_sha256),
+                        ("conditions_sha256",a.conditions_sha256)):
+            s.require(re.fullmatch("[a-f0-9]{64}",pin) and data[key]==pin)
+        codes=data["modules"]
+        s.require(type(codes) is dict and codes.keys()==ANALYZER_MODULES
+                  and all(type(n) is int and n==0 for n in codes.values()))
+        evidence=data["report"]
+        s.require(type(evidence) is dict and evidence.keys()=={"name","sha256"})
+        r.events["text"](path,r.UNSAFE_CARD)
+        s.require(path.startswith("gedcom-working/") and path.lower().endswith((".ged",".gedcom")))
+        policy=app.load("agent_link",r.ROOT)
+        skill=app.load("skill_changes",r.ROOT)
+        context=skill.inspect(None,r,app)
+        s.require(skill.allows_local(context))
+        rules=policy.inspect_instructions(r,app)
+        workspace=r.workspace_id()
+        intake=app.load("intake",r.ROOT)
+        def guard():
+            recheck()
+            s.require(workspace==r.workspace_id())
+            policy.recheck_instructions(r,app,rules["review_sha256"])
+            skill.recheck_contract(context,None,r,app)
+        def tree():
+            guard()
+            s.require(path in intake.scope(r,app)["trees"])
+            raw=r.read(path,exact=True)
+            s.require(r.sha(raw)==digest)
+            return raw
+        fields=app.load("validate_gedcom",r.ROOT).validated_fields(tree())
+        s.require(any(depth==0 and tag=="INDI" for depth,_,tag,_ in fields))
+        visitor=SimpleNamespace(a=a,r=r,app=app,check=guard,extra=[])
+        raw,stamp=s.Scratch(visitor).read(evidence["name"],evidence["sha256"])
+        s.require(raw.strip())
+        pin=r.sha(s.encode(["tree-check-v1",workspace,context,rules["review_sha256"],path,
+                            a.reader,a.receipt,stamp,data]).encode())
+        s.require(a.reuse_check is None or pin==a.reuse_check)
+        for validate in visitor.extra:
+            validate()
+        tree()
+        guard()
+        out.update(complete=True,check_sha256=pin,reused=a.reuse_check is not None,passed=len(codes),
+                   source="host_report",next_action="review_analyzer_findings")
+        code=0
+    except (OSError,ValueError,TypeError,KeyError,RecursionError):
+        out.update(error="tree_check_not_reusable",next_action="review_inputs_and_run_analyzer_on_working_copy")
+        code=2
+    print(json.dumps(out,sort_keys=True))
+    return code
+
+
 def main(args,r,app,recheck):
     p = argparse.ArgumentParser(prog="project helpers",allow_abbrev=False)
     p.add_argument("--json",required=True,action="store_true")
@@ -100,8 +162,23 @@ def main(args,r,app,recheck):
     p.add_argument("--available",nargs="*",choices=tuple(HELPERS))
     p.add_argument("--analyzer-results-stdin",action="store_true",
                    help='summarize host exit codes only, e.g. {"schema":1,"modules":{"data_quality":0}}')
+    p.add_argument("--tree-check",nargs=2,metavar=("WORKING_GEDCOM","SHA256"),
+                   help="match a reviewed schema 2 host report from stdin to an exact working copy")
+    p.add_argument("--method-sha256")
+    p.add_argument("--conditions-sha256")
+    p.add_argument("--scratch")
+    p.add_argument("--receipt")
+    p.add_argument("--reader")
+    p.add_argument("--reuse-check",metavar="CHECK_SHA256")
     a = p.parse_args(args)
     recheck()
+    required=(a.method_sha256,a.conditions_sha256,a.scratch,a.receipt,a.reader)
+    if a.tree_check:
+        if a.analyzer_results_stdin or a.group is not None or a.available is not None or not all(required):
+            p.error("specify method, conditions and a reader scratch receipt for the tree check")
+        return tree_check(a,r,app,recheck)
+    if any(v is not None for v in (*required,a.reuse_check)):
+        p.error("use --tree-check with host evidence")
     if a.analyzer_results_stdin:
         if a.group is not None or a.available is not None:
             p.error("keep analyzer results separate from discovery")

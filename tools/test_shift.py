@@ -919,3 +919,56 @@ class Handoff(ShiftCase):
         path.write_bytes(data)
         (self.work/".research-archive"/json.loads(data)["backup"]["file"]).write_bytes(b"bad")
         self.call("project","handoff","--closed-with",pin,rc=2)
+
+
+class Contracts(ShiftCase):
+    def test_available_checkpoint_contract_never_credits_an_unknown_collector(self):
+        import skill_changes
+        def compatible(version,mode="compatible"):
+            return skill_changes.checkpoint_adapter(dict(mode=mode,baseline=version))
+        self.assertTrue(compatible("1.91.0")["collector_matches"])
+        self.assertTrue(compatible("1.89.0","data_compatible")["collector_matches"])
+        self.assertFalse(compatible("1.84.0")["collector_matches"])
+        self.assertFalse(compatible("1.99.0")["collector_matches"])
+        self.assertFalse(compatible("1.91.0","disabled")["collector_matches"])
+        actual=self.call("project","open")["checkpoint_adapter"]
+        self.assertEqual(actual["schema"],1)
+        self.assertFalse(actual["collector_matches"])
+        self.assertTrue(actual["local_validation"])
+        self.assertFalse(actual["network_authorized"])
+
+    def test_exact_tree_review_bindings_only(self):
+        import helper_skills
+        root=self.home/"analysis"
+        pin=self.call("store","scratch",root,"--reader","auditor")["cleanup_sha256"]
+        path="gedcom-working/a.ged"
+        raw=b"0 HEAD\n0 @I1@ INDI\n1 NAME One\n1 BIRT\n0 TRLR\n"
+        (self.work/path).parent.mkdir(exist_ok=True)
+        (self.work/path).write_bytes(raw)
+        artifact=b"synthetic stdout\n"
+        (root/"result.txt").write_bytes(artifact)
+        outcomes=dict(schema=2,tree_sha256=digest(raw),method_sha256="b"*64,conditions_sha256="c"*64,
+                      modules={name:0 for name in helper_skills.ANALYZER_MODULES},
+                      report=dict(name="result.txt",sha256=digest(artifact)))
+        base=["project","helpers","--tree-check",path,digest(raw),"--scratch",root,
+              "--receipt",pin,"--reader","auditor","--method-sha256","b"*64,"--conditions-sha256","c"*64]
+        def run(*extra,body=None,rc=0,profile=False):
+            return self.call(*base,*extra,body=outcomes if body is None else body,rc=rc,profile=profile)
+        snap=run()
+        self.assertFalse(snap["reused"] or snap["executed_by_kit"] or snap["verified_by_kit"])
+        check=["--reuse-check",snap["check_sha256"]]
+        self.assertTrue(run(*check,profile=True)["reused"])
+        for field in ("method_sha256","conditions_sha256","tree_sha256"):
+            self.assertFalse(run(*check,body=dict(outcomes,**{field:"d"*64}),rc=2)["reused"])
+        for m in ({},dict(outcomes["modules"],births=0),dict(outcomes["modules"],validate_dates=1)):
+            self.assertFalse(run(*check,body=dict(outcomes,modules=m),rc=2)["reused"])
+        base[-1]="e"*64
+        self.assertFalse(run(*check,body=dict(outcomes,conditions_sha256=base[-1]),rc=2)["reused"])
+        base[-1]="c"*64
+        (root/"result.txt").write_bytes(artifact+b"changed")
+        self.assertFalse(run(*check,rc=2)["reused"])
+        (root/"result.txt").write_bytes(artifact)
+        (self.work/path).write_bytes(raw.replace(b"One",b"Two"))
+        state=run(*check,rc=2)
+        self.assertFalse(state["reused"])
+        self.assertNotIn(path,json.dumps(state))

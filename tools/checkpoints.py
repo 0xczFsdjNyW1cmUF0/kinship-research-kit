@@ -72,7 +72,7 @@ def process(v,s):
     key=PREFIX+fp+"-"+r.sha(a.edition.encode())
     version,prior=s.current(v.db,r,key)
     scratch=s.Scratch(v)
-    owner=dict(schema=1,reader=a.reader,scratch=a.receipt,edition=a.edition,fingerprint=fp)
+    owner=dict(schema=1,reader=a.reader,scratch=a.receipt,edition=a.edition,fingerprint=fp,adapter="gwar-v1")
     def load(name,pin):
         s.require(isinstance(name,str) and name.endswith(".json"),"checkpoint_json_required")
         raw,stamp=scratch.read(name,pin)
@@ -116,6 +116,10 @@ def process(v,s):
         s.require(a.apply is None and not a.inspect_extension,"no_extension")
         report.update(state="complete" if prior["records"]==prior["total"] else "repeat",additional=0)
         return "reuse_local_results"
+    # A standalone user can hand off a verified file to a separately
+    # reviewed collector. Never suggest an incompatible installed writer.
+    s.require(report["compatibility"]["mode"]=="standalone" or
+              report["checkpoint_adapter"]["collector_matches"],"review_checkpoint_collector")
     names=r.review["resource_scope"](v.db,"gwar")
     s.require(a.access=="allowed" and not any(r.review["access_holds"](v.db,names)),"source_hold")
     # Exclusive name per saved predecessor, independent of the requested extension.

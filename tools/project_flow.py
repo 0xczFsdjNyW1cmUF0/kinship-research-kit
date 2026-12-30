@@ -650,6 +650,8 @@ def lifecycle(action,args,r,app,recheck,*,plan=None):
         return finish(state["next_action"],0 if state["ready"] else 2)
     policy = app.load("agent_link",r.ROOT).inspect_instructions(r,app)
     visit_pin = r.sha(json.dumps([policy["review_sha256"],info],sort_keys=True).encode())
+    if action in ("open","checkpoint"):
+        report["checkpoint_adapter"]=compat.checkpoint_adapter(info)
     if action=="open":
         report["environment_review"] = app.load("agent_link",r.ROOT).portability(r,info.get("version"),app.KIT_VERSION)
         report["instruction_review"] = policy if not a.brief else {

@@ -41,6 +41,20 @@ def select_contract(known, version):
     return dict(known,version=version,revision=alternate["revision"],files=files,columns=columns)
 
 
+def checkpoint_adapter(report):
+    """Describe support for external collection separately from parsing a local file."""
+    known=contract()
+    base=report["baseline"]
+    files=select_contract(known,base)["files"]
+    required=("scripts/gwar.py","scripts/research_common.py")
+    matching=(report["mode"] in ("compatible","data_compatible")
+              and base in {known["version"],*known["alternatives"]}
+              and all(name in files and files[name]==known["files"].get(name) for name in required))
+    return dict(schema=1,adapter="gwar-v1",baseline=base,collector_matches=matching,
+                local_validation=allows_local(report),network_authorized=False,
+                collector_executed=False,required_collector=known["version"])
+
+
 def allows_local(report):
     return report["mode"] in ("compatible","data_compatible","standalone")
 
