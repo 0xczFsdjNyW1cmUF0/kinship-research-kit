@@ -2,7 +2,7 @@
 import argparse
 import csv
 import sqlite3
-from contextlib import closing, redirect_stdout
+from contextlib import closing, redirect_stdout, ExitStack
 import io
 import json
 import os
@@ -263,6 +263,9 @@ def refresh_index(r,app,*,check_sources=None):
                 raise ValueError("review missing or unsafe index")
             with closing(idx.open_private_db(path,"rw")) as db:
                 idx.refresh(db,check_sources=check_sources)
+
+
+def verified_index(r,app):
     return app.load("onboard_check",r.ROOT).index_status(r,app)["verified"]
 
 
@@ -285,7 +288,8 @@ def after_write(r,app,recheck,report):
                 if (any(current.get(key)!=digest for key,digest in inputs.items())
                         or (current.keys() & r.REGISTERS.keys()) - inputs.keys()):
                     raise ValueError("unapproved index source")
-            verified = refresh_index(r,app,check_sources=check_sources)
+            refresh_index(r,app,check_sources=check_sources)
+            verified = verified_index(r,app)
             stable(db)
     except (OSError,ValueError,sqlite3.Error,csv.Error,KeyError,TypeError):
         verified = False
@@ -554,7 +558,12 @@ def close_project(a,r,app,report,rev,pending,check,finish):
         app.load("onboard",r.ROOT).checked_output(str(a.export),r,app)
     stable()
     r.private(r.ARCH)
+    guards=app.load("shift",r.ROOT)
+    workspace=r.workspace_id()
     with closing(r.connect(r.DB)) as db, redirect_stdout(io.StringIO()):
+        if details is None:
+            dbpin=handoff.database(db,r,guards)
+            retired=set(r.checked_retired_paths(db)) | r.check_document_paths(db,check_eligibility=True)
         path,backup_digest = r.backup(db)
     report.update(backup_verified=handoff.backup_matches(r,app,path.name,backup_digest),backup_sha256=backup_digest,
                   external_materials_included=False)
@@ -563,19 +572,37 @@ def close_project(a,r,app,report,rev,pending,check,finish):
     stable()
     if not report["backup_verified"]:
         return finish("check_backup",2)
-    report["index_verified"] = refresh_index(r,app)
+    refresh_index(r,app)
     stable()
-    if not report["index_verified"]:
-        return finish("check_index",2)
     if a.export:
+        report["index_verified"] = verified_index(r,app)
+        if not report["index_verified"]:
+            return finish("check_index",2)
         with redirect_stdout(io.StringIO()):
             r.case_format["run"](["export",str(a.export)],r,app,recheck=stable)
         stable()
         report["export_created"] = True
-    report["backup_verified"]=handoff.backup_matches(r,app,path.name,backup_digest)
-    if not report["backup_verified"]:
-        report.update(closed=False,ready=False)
+    try:
+        with ExitStack() as hold:
+            report["backup_verified"]=handoff.backup_matches(r,app,path.name,backup_digest,hold=hold)
+            if not report["backup_verified"]:
+                raise ValueError("snapshot unavailable")
+            # Inventory may change while hashing the backup, without a new revision.
+            report["index_verified"] = verified_index(r,app)
+            if details is None:
+                check()
+                handoff.final_store(r,guards,workspace,rev,dbpin,retired)
+            elif pending:
+                last_check()
+    except (OSError,ValueError,sqlite3.Error) as exc:
+        report.pop("handoff",None)
+        report.update(closed=False,ready=False,backup_verified=False)
+        if isinstance(exc,guards.Refused) or str(exc).startswith("drift total="):
+            return finish("review_changed_handoff",2)
         return finish("check_backup",2)
+    if not report["index_verified"]:
+        report.pop("handoff",None)
+        return finish("check_index",2)
     if pending:
         report["export_steps"] = ["verify_new_export_against_skill_registers" if a.export else
                                   "export_to_new_directory","review_and_reconcile_csv",
@@ -586,7 +613,7 @@ def close_project(a,r,app,report,rev,pending,check,finish):
             handoff.publish(a,r,app,report,path,details,digest,last_check)
         except (OSError,ValueError,sqlite3.Error):
             report.pop("handoff",None)
-            report.update(ready=False,closed=False)
+            report.update(ready=False,closed=False,backup_verified=False)
             return finish("review_changed_handoff",2)
     return finish("reconcile_export" if pending else "closed",2 if pending else 0)
 

@@ -1,6 +1,6 @@
 """A coordinator's handoff is a verified point in time. It never certifies research coverage."""
 from collections import Counter
-from contextlib import closing, redirect_stdout
+from contextlib import closing, redirect_stdout, ExitStack
 import hashlib
 import io
 import json
@@ -150,15 +150,29 @@ def final_store(r,s,workspace,rev,dbpin,retired):
         s.require(r.session_stamp(db)==initial,"revision_changed")
 
 
-def backup_matches(r,app,name,expected):
+def backup_matches(r,app,name,expected,*,hold=None):
+    """Check a standalone restore input. Keep its identity pinned across the last live checks."""
     scratch=app.load("scratch",r.ROOT)
     try:
         if not re.fullmatch(r"snapshot-[0-9T+.-]+\.sqlite",name):
             return False
-        with scratch.pinned(r.ARCH,r.ARCH.lstat(),r.boundary["windows"]) as folder:
+        with ExitStack() as stack:
+            folder=stack.enter_context(scratch.pinned(r.ARCH,r.ARCH.lstat(),r.boundary["windows"]))
+            sidecars={name.casefold()+ext for ext in ("-wal","-shm","-journal")}
+            def standalone():
+                if any(n.casefold() in sidecars for n in os.listdir(folder)):
+                    raise ValueError("standalone snapshot required")
+            standalone()
+            stack.callback(standalone)
             info=scratch.child(folder,name)
-            with scratch.checked_file(r,folder,name,info) as stream:
-                return hashlib.file_digest(stream,"sha256").hexdigest()==expected
+            if info.st_dev!=r.ROOT.lstat().st_dev:
+                return False
+            stream=stack.enter_context(scratch.checked_file(r,folder,name,info))
+            if hashlib.file_digest(stream,"sha256").hexdigest()!=expected:
+                return False
+            if hold is not None:
+                hold.enter_context(stack.pop_all())
+        return True
     except (OSError,ValueError):
         return False
 
@@ -264,24 +278,25 @@ def collect(a,r,app,check,policy,*,expected=None,guards=None):
 
 def publish(a,r,app,report,path,summary,pin,stable):
     s=app.load("shift",r.ROOT)
-    index=app.load("onboard_check",r.ROOT).index_status(r,app)
-    s.require(index["verified"],"index_changed")
-    with closing(r.connect(r.DB)) as db:
-        db.execute("begin")
-        s.require(r.revision(db)==report["revision"],"revision_changed")
-        stamp=database(db,r,s)
-        db.check_paths()
-    item=dict(schema=1,workspace=r.workspace_id(),policy=a.shift_policy,revision=report["revision"],
-              store_sha256=stamp,verified_at=r.now(),index=index,closed=report["closed"],
-              backup=dict(file=path.name,sha256=report["backup_sha256"],external_files=False),
-              external_files_included=False,research_complete=False,handoff=summary,handoff_sha256=pin)
-    raw=s.encode(item).encode()
-    receipt=r.sha(raw)
-    stable()
-    r.boundary["write_child"](r.ARCH,r.ARCH.lstat(),"shift-"+receipt+".json",raw)
-    stable()
-    report["backup_verified"]=backup_matches(r,app,path.name,report["backup_sha256"])
-    s.require(report["backup_verified"],"check_close_backup")
+    with ExitStack() as hold:
+        report["backup_verified"]=backup_matches(r,app,path.name,report["backup_sha256"],hold=hold)
+        s.require(report["backup_verified"],"check_close_backup")
+        index=app.load("onboard_check",r.ROOT).index_status(r,app)
+        s.require(index["verified"],"index_changed")
+        with closing(r.connect(r.DB)) as db:
+            db.execute("begin")
+            s.require(r.revision(db)==report["revision"],"revision_changed")
+            stamp=database(db,r,s)
+            db.check_paths()
+        item=dict(schema=1,workspace=r.workspace_id(),policy=a.shift_policy,revision=report["revision"],
+                  store_sha256=stamp,verified_at=r.now(),index=index,closed=report["closed"],
+                  backup=dict(file=path.name,sha256=report["backup_sha256"],external_files=False),
+                  external_files_included=False,research_complete=False,handoff=summary,handoff_sha256=pin)
+        raw=s.encode(item).encode()
+        receipt=r.sha(raw)
+        stable()
+        r.boundary["write_child"](r.ARCH,r.ARCH.lstat(),"shift-"+receipt+".json",raw)
+        stable()
     report.update(close_receipt=receipt,research_complete=False,
                   check_close_argv=["project","handoff","--closed-with",receipt,"--json"])
 
@@ -307,15 +322,16 @@ def read_receipt(a,r,app,check,policy,report,s):
         rev=r.revision(db)
         current=item["revision"]==rev and item["policy"]==policy and item["store_sha256"]==database(db,r,s)
         db.check_paths()
-    if current:
-        catalog=app.load("intake",r.ROOT).catalog(r,app)
-        current=r.sha(s.encode(catalog).encode())==summary["catalog_sha256"]
-    index=app.load("onboard_check",r.ROOT).index_status(r,app)
-    s.require(backup_matches(r,app,backup["file"],backup["sha256"]),"check_close_backup")
-    check()
-    current=bool(current and index["verified"] and index==item["index"])
-    if current:
-        final_store(r,s,item["workspace"],rev,item["store_sha256"],retired)
+    with ExitStack() as hold:
+        s.require(backup_matches(r,app,backup["file"],backup["sha256"],hold=hold),"check_close_backup")
+        if current:
+            catalog=app.load("intake",r.ROOT).catalog(r,app)
+            current=r.sha(s.encode(catalog).encode())==summary["catalog_sha256"]
+        index=app.load("onboard_check",r.ROOT).index_status(r,app)
+        check()
+        current=bool(current and index["verified"] and index==item["index"])
+        if current:
+            final_store(r,s,item["workspace"],rev,item["store_sha256"],retired)
     report.update(historical_close=True,closed_revision=item["revision"],revision=rev,
                   backup_verified=True,index_verified=index["verified"],current=current,
                   closed=bool(current and item["closed"]),research_complete=False,external_materials_included=False)

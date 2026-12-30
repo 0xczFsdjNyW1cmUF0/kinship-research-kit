@@ -181,11 +181,23 @@ python3 -IB -X utf8 toolkit.py --profile "$P" research checkpoint --reader r1 --
 
 `H` is the actual SHA-256 of the checkpoint in that folder. Review the preview and repeat that call with `--apply PLAN_SHA256`. At the new revision, replace `--remember first.json "$H"` with `--limit 300`. Add `--access allowed` only after a separate access decision. Supply `--fresh-since` with an offset-aware timestamp when required. Reuse an existing page or confirm the extension preview. Only a verified working copy may go to the separately approved collector. Check `checkpoint_adapter` first. Retain the original, record the new checkpoint with `--remember` and its actual hash. `--inspect-extension` checks an untouched copy after interruption. Never join different editions. Kit runs no network client.
 
+For example, after saving 40 results, request a total limit of 85. Check `state` before applying anything.
+
+| State | Next step |
+|---|---|
+| `repeat` or `complete` | Read the saved file. No further download. |
+| `extend` | Check `previous=40` and `remaining` (at most 45). Apply the plan. Require `copy_created` and `copy_verified` before using `copy` in the same scratch folder. |
+| `index` | Match the file hash, confirm, then verify `written`, `backup.verified` and the returned revision. |
+
+Keep the same reader and folder, including its identity on disk. A new operator must recheck the handoff and permissions. A relocated copy cannot inherit a scratch receipt. A collector exit of 3 can represent a limit, a block or a gap. Inspect the saved state and the actual range before recording a partial result.
+
 **Account for work.** For new events use `research record` or its reviewed batch. Keep the time of the search with its UTC offset distinct from the recording time. Record `method` as `pages`, `sample`, `index`, `ocr`, `transcript` or `unknown`, the actual `gaps` and, for sampling, `sampling_step`. Only continuous page review can establish complete page coverage. Legacy entries remain readable.
 
 - Run `research recover --since N --json` for historical notes and cards. Read the original lines behind each proposal. A decision is a JSON array item with `origins` (the selected `origin` hashes), either `claim` or `question`, and `request` (the full search-once object). Preview at `--revision R --author coordinator --decisions-stdin`. Keep missing times or unclear searches open. Only confirmed items create event and receipt pairs. CSV export and reconciliation remain separate.
 - Submit a JSON list to `research readings --revision R --author coordinator --json`. Each item carries `worker`, the exact `question`, the proposal’s `origin`, `resource`, `locator` and `range`. Optional `media` has `kind` (original, copy, screenshot or crop), `file` and `sha256`. Use `supersedes` with an exact former derivative object only when replacing it with a verified original. Review every question in `scan-review queue --json`. Preserve unresolved readings for a human. An unclear answer keeps the question open.
 - For either preview, confirm unchanged input with `--apply PLAN_SHA256`. Recheck the revision and the receipt before any retry. Append reviewed UTF-8 lines to WORKLOG via `store append --author coordinator --json` on macOS or Linux. For one report add `--scratch DIR --reader r1 --receipt S --report NAME.md SHA256` instead of stdin. Review `confirm_argv`. After interruption use the saved operation hash with `--resume` and the same author, adding the original scratch for a report. `--cancel` is available only before publication. Never replace the journal manually.
+
+**A frame is missing.** Save one question per line in the reader’s Markdown report. Transfer it with `store append`. In `research recover` match the returned report key and the full question on a current, unclipped line. Pass its `origin` to `research readings`, omitting `media`. Look for `needs_original` in the preview and `original_requests` in `scan-review queue --json` after confirmation. A request for an original does not establish a reading.
 
 **Reconcile the shift.** Provide the coordinator’s actual manifest to `project handoff --since N --shift-stdin --json`. A minimal interrupted shift looks like this.
 
@@ -197,13 +209,15 @@ Use one of `assigned`, `reported`, `partial`, `blocked`, `quota`, `cancelled` or
 
 Preview `project close --since N --shift-stdin --json` with the same manifest, inspect gaps, then add its exact `append_argv` to confirm. Reconcile pending CSV exports before claiming closure. Preserve `close_receipt` separately. Verify it via `project handoff --closed-with SHA256 --json`. This checks the case, backup and index. Scratch counts describe the earlier inspection. Check active reader folders separately. A verified close can still have open questions.
 
+**The CSV must stay unchanged.** Use `search-once --revision R --export NEW_DIR --json` and verify the SHA-256 of the exported `search-log.csv` against `sha256`. Compare its rows with the skill’s coverage report. Keep the existing registers intact. A close with exit 2 and `next_action=reconcile_export` leaves those events pending. Preserve the handoff, event IDs, export digest and any verified backup. Give them to the designated writer. Do not retry the writes or mark the shift closed. An unexpected exit or missing fields require a separate diagnosis.
+
 ### Reuse a host tree check
 
 The host runs the reviewed analyzer on a working copy and keeps its output in reader scratch. For the original 29 exit codes, the schema 1 summary remains available. To compare a complete run, use `project helpers --tree-check gedcom-working/a.ged TREE_SHA --scratch DIR --reader r1 --receipt S --method-sha256 M --conditions-sha256 C --json`. Send a schema 2 JSON object with `tree_sha256`, `method_sha256`, `conditions_sha256`, `modules` (all exit codes), and `report` containing `name` and `sha256`. Compute M from the reviewed analyzer and procedure, C from the runtime, settings, dependencies and applicable rules. Retain `check_sha256` after reviewing the evidence. On the next visit supply the current inputs and `--reuse-check CHECK_SHA256`. Only use a successful match while the original host evidence is trusted. Kit checks equality and file integrity. It cannot authenticate the host, verify a family relationship or authorize edits.
 
 ### Preserve command failures
 
-Use an already verified private scratch folder and an absolute trusted Kit path. This Python example works with a single schema 1 JSON object. The caller supplies an explicit success condition for that command, for example `lambda r: r["ready"] and r["local_ready"]` for a ready project. Keep output files private. Never pass secrets. Handle session JSONL line by line separately.
+Use an already verified private scratch folder and an absolute trusted Kit path. This Python example works with a single schema 1 JSON object. The caller supplies an explicit success condition for that command, for example `lambda r: r["ready"] is True and r["local_ready"] is True` for a ready project. Keep output files private. Never pass secrets. Handle session JSONL line by line separately.
 
 <!-- checked-json -->
 ```python

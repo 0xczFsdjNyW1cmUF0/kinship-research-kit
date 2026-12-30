@@ -921,6 +921,107 @@ class Handoff(ShiftCase):
         self.assertFalse(reply.get("current",False))
         self.assertNotIn("handoff",reply)
 
+    def interrupt_close(self,shift,write):
+        args=["close"]
+        if shift:
+            args.extend(["--since",str(self.rev)])
+        preview=self.call("project",*args)
+        def hook(app,r):
+            load=app.load
+            calls=0
+            def race(name,root):
+                mod=load(name,root)
+                if name=="shift_handoff":
+                    original=mod.backup_matches
+                    def late(*args,**kw):
+                        nonlocal calls
+                        result=original(*args,**kw)
+                        calls+=1
+                        if calls==(3 if shift else 2):
+                            write()
+                        return result
+                    original.__globals__["backup_matches"]=mod.backup_matches=late
+                return mod
+            app.load=race
+        state=self.interleave(hook,[*args,*preview["append_argv"]],command="project")
+        self.assertFalse(state.get("closed",False))
+        self.assertNotIn("handoff",state)
+        self.assertNotIn("close_receipt",state)
+        return state
+
+    def test_final_pin_excludes_sidecars_arriving_after_hash(self):
+        root=self.work/".research-archive"
+        before=set(root.glob("snapshot-*.sqlite"))
+        def create_journal():
+            current,=set(root.glob("snapshot-*.sqlite"))-before
+            (root/(current.name+"-journal")).write_bytes(b"unexpected")
+        self.interrupt_close(False,create_journal)
+
+    def test_final_index_includes_unmanaged_arrivals(self):
+        path=self.work/"new-record.txt"
+        state=self.interrupt_close(False,lambda:path.write_bytes(b"late"))
+        self.assertFalse(state.get("index_verified",False))
+        self.assertEqual(path.read_bytes(),b"late")
+
+    def test_ordinary_close_refuses_late_revision(self):
+        def write():
+            self.cli("store","record","--author","late",data=canonical(self.card).decode())
+        self.interrupt_close(False,write)
+        self.assertGreater(self.report()["revision"],self.rev)
+
+    def test_shift_close_refuses_late_revision(self):
+        def write():
+            self.cli("store","record","--author","late",data=canonical(self.card).decode())
+        self.interrupt_close(True,write)
+        self.assertGreater(self.report()["revision"],self.rev)
+
+    def test_ordinary_close_rechecks_changed_worklog(self):
+        path=self.work/"WORKLOG.md"
+        self.interrupt_close(False,lambda:path.write_bytes(b"late"))
+        self.assertEqual(path.read_bytes(),b"late")
+
+    def test_receipt_rechecks_index_after_backup_hash(self):
+        preview=self.shift(action="close")
+        closed=self.shift(*preview["append_argv"],action="close")
+        path=self.work/"new-record.txt"
+        def hook(app,r):
+            load=app.load
+            def race(name,root):
+                mod=load(name,root)
+                if name=="shift_handoff":
+                    original=mod.backup_matches
+                    def late(*args,**kw):
+                        result=original(*args,**kw)
+                        path.write_bytes(b"arrived during verification")
+                        return result
+                    original.__globals__["backup_matches"]=mod.backup_matches=late
+                return mod
+            app.load=race
+        state=self.interleave(hook,["handoff","--closed-with",closed["close_receipt"]],command="project")
+        self.assertTrue(path.exists())
+        self.assertFalse(state.get("current",False))
+        self.assertNotIn("handoff",state)
+
+    def test_receipt_requires_one_standalone_snapshot(self):
+        preview=self.shift(action="close")
+        closed=self.shift(*preview["append_argv"],action="close")
+        pin=closed["close_receipt"]
+        root=self.work/".research-archive"
+        target=json.loads((root/("shift-"+pin+".json")).read_bytes())["backup"]["file"]
+        inspect=["project","handoff","--closed-with",pin]
+        for extra in ("-wal","-shm","-journal"):
+            with self.subTest(extra=extra):
+                path=root/(target+extra)
+                path.write_bytes(b"")
+                try:
+                    state=self.call(*inspect,rc=2)
+                    self.assertFalse(state.get("current",False) or state.get("backup_verified",False))
+                    self.assertNotIn("handoff",state)
+                finally:
+                    path.unlink()
+        (root/"snapshot-0000.sqlite-shm").write_bytes(b"")
+        self.assertTrue(self.call(*inspect)["current"])
+
     def test_lost_backup_while_refreshing_does_not_close(self):
         preview=self.shift(action="close")
         app=SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
@@ -1148,7 +1249,7 @@ class ExitCodes(unittest.TestCase):
         self.assertEqual(digest(snippet.encode()),"265112469373c093f0f845ba94b3a3c202922e08e05ef9a90f2a631754ae74de")
         ns={}
         exec(compile(snippet,"checked-json example","exec"),ns)
-        ok=b'{"schema":1,"ready":true}'
+        ok=b'{"schema":1,"ready":true,"local_ready":true}'
         def request(root,rc,out,err):
             def run(args,**kw):
                 self.assertIs(kw["shell"],False)
@@ -1157,13 +1258,16 @@ class ExitCodes(unittest.TestCase):
                 kw["stderr"].write(err)
                 return subprocess.CompletedProcess(args,rc)
             with patch.object(subprocess,"run",run):
-                return ns["checked_json"]("trusted.py",["project","open","--json"],root,lambda r:r["ready"])
+                return ns["checked_json"]("trusted.py",["project","open","--json"],root,
+                                          lambda r:r["ready"] is True and r["local_ready"] is True)
         for rc,out,err in ((2,ok,b"hold"),(1,ok,b""),(0,ok,b"STOP: busy\n"),
                            (0,b"STOP: incomplete",b""),(0,ok,b"progress\n STOP\n"),
                            (0,b'{"schema":1,"ready":true,"state":"STOP"}',b""),
                            (0,b'{"schema":1,"ready":true,"error":"unknown"}',b""),
                            (0,b'{"schema":1,"ready":false,"ready":true}',b""),
                            (0,b'{"schema":1,"ready":false}',b""),(0,ok[:-2],b""),
+                           (0,b'{"schema":1,"ready":"false","local_ready":true}',b""),
+                           (0,b'{"schema":1,"ready":true,"local_ready":1}',b""),
                            (0,b'{"ready":true}',b""),(0,b"",b""),(0,b'[]',b"")):
             with self.subTest(rc=rc,out=out),tempfile.TemporaryDirectory() as root:
                 with self.assertRaises(SystemExit) as exc:
