@@ -149,9 +149,13 @@ def main(args, r, app, recheck, policy_sha256=None, discovery=None, verified_cas
             if drift["state"] == "clean":
                 stored = fmt["stored"](db)
                 fmt["audit"](stored, r.boundary)
-                if r.extended_format(db):
-                    _,pending,_ = app.load("search_once",root).project(db,r,stored)
+                observations=[]
+                if report["cards_v2"]:
+                    flags=list(r.review["scan_rows"](db,observations=observations))
+                    pending,holds = app.load("search_once",root).read_status(db,r,stored,flags)
                     report["pending_search_exports"] = pending
+                    if holds:
+                        report.update(blocked_searches=len(holds),reading_queue_argv=["scan-review","queue","--json"])
                 report["registers_ready"] = True
                 if not report["cards_v2"]:
                     return finish("backup_then_restore_cards_v2")
@@ -160,12 +164,17 @@ def main(args, r, app, recheck, policy_sha256=None, discovery=None, verified_cas
                     # concurrent commit, file swap or sidecar change invalidates it.
                     if not db.in_transaction or r.revision(db)!=report["revision"]:
                         raise ValueError("revision changed")
-                    verified_case(db,stored,report["revision"])
+                    verified_case(db,stored,report["revision"],observations)
+                if not r.review["scans_unchanged"](observations):
+                    return finish("inventory_changed")
+                if verified_case and opt.apply is None:
                     db.check_paths()
                     db.rollback()
                     if snapshot!=r.session_stamp(db):
                         report["revision"]=r.revision(db)
                         return finish("revision_changed")
+                if report.get("blocked_searches"):
+                    return finish("human_reading_required")
                 report["ready"] = True
                 return finish("case_audit", 0) if opt.apply is None else finish("stale_plan")
             eligible = {"registers/"+n for n in fmt["TABLES"]} | {fmt["REQUESTS"]}

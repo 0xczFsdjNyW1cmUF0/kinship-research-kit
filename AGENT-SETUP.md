@@ -64,6 +64,8 @@ Use the [shift procedure](GUIDE.en.md#a-shift-from-assignment-to-handoff) when r
 
 **If you answered from a previous shift**, cite its verified `reuse_sha256` in the task’s `reuse` array with `status` set to `reused`, an empty `events` list and your reason. Inspect the prior result, limits and conditions. A local citation never creates another search or adds coverage.
 
+**If a reading blocks a saved result**, inspect `project handoff --since N --json` and `scan-review queue --json`. Match `reading_holds` to the event ID. Preserve the receipt. Obtain the missing original or a human reading before rechecking the result. Do not reuse the disputed range, export it or confirm closure while it is on hold.
+
 **If the active CSV must stay unchanged**, keep the verified export in a new private directory. A confirmed close can then exit 2 with `next_action=reconcile_export`. Save the handoff and any verified backup, leave closure pending and give the writer the export hash and outstanding event IDs. Never record the events again to clear this status. [Details and an interrupted shift](GUIDE.en.md#a-shift-from-assignment-to-handoff).
 
 ## Related claims in one read-only visit

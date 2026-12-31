@@ -538,6 +538,10 @@ def close_project(a,r,app,report,rev,pending,check,finish):
             details,digest,last_check=handoff.collect(a,r,app,check,a.shift_policy,expected=rev,guards=guards)
         except (ValueError,OSError,sqlite3.Error,RecursionError,KeyError,TypeError):
             return finish("review_shift_inputs",2)
+        if details.get("reading_holds"):
+            report.update(blocked_searches=details["blocked_searches"],closed=False,
+                          reading_queue_argv=details["reading_queue_argv"])
+            return finish("human_reading_required",2)
         if a.revision is not None and digest!=a.review_shift:
             return finish("review_changed_handoff",2)
         report.update(handoff=details,handoff_sha256=digest,research_complete=False)
@@ -592,7 +596,8 @@ def close_project(a,r,app,report,rev,pending,check,finish):
             report["index_verified"] = verified_index(r,app,index_guards)
             if details is None:
                 check()
-                handoff.final_store(r,guards,workspace,rev,dbpin,retired,index_guards)
+                handoff.final_store(r,guards,workspace,rev,dbpin,retired,index_guards,
+                                    getattr(a,"scan_observations",()))
             elif pending:
                 last_check(index_guards)
     except (OSError,ValueError,sqlite3.Error) as exc:
@@ -811,7 +816,8 @@ def lifecycle(action,args,r,app,recheck,*,plan=None):
     sync_args = ["--group","registers","--json"]
     if action=="open" and a.apply:
         sync_args.extend(["--apply",a.apply])
-    def verified_case(db,files,rev):
+    def verified_case(db,files,rev,observations):
+        a.scan_observations=observations
         # The drift check verified SQLite, FTS and the archive in this exact
         # transaction. Independently enumerate and hash live documents again.
         r.check_pending_repair(db)
@@ -836,6 +842,13 @@ def lifecycle(action,args,r,app,recheck,*,plan=None):
                                                   "--revision",str(rev),"--author","LOCAL"]
     discovery = None if action=="open" and a.apply else (scan,existing,groups)
     code,state = capture(sync.main,sync_args,r,app,check,visit_pin if action=="open" else None,discovery,verified_case)
+    def reading_stop():
+        report.update(revision=state["revision"],closed=False,blocked_searches=state["blocked_searches"],
+                      reading_queue_argv=state["reading_queue_argv"],
+                      pending_search_exports=state["pending_search_exports"])
+        return finish("human_reading_required",2)
+    if state["next_action"]=="human_reading_required":
+        return reading_stop()
     if state["written"]:
         report.update(written=True,revision=state["revision"])
         if "index_verified" in state:
@@ -856,6 +869,8 @@ def lifecycle(action,args,r,app,recheck,*,plan=None):
         return finish(state["next_action"],2)
     if state["written"]:
         code,state = capture(sync.main,["--group","registers","--json"],r,app,check,None,None,verified_case)
+        if state["next_action"]=="human_reading_required":
+            return reading_stop()
         if code or not state["ready"]:
             if state["next_action"]=="revision_changed":
                 report.update(current_revision=state["revision"])
@@ -906,6 +921,8 @@ def lifecycle(action,args,r,app,recheck,*,plan=None):
     except r.InventoryRefusal as exc:
         commit=dict(written=True,revision=rev) if report.get("written") else {}
         return conflict(exc,private=a.private_diagnostics,commit=commit)
+    if not r.review["scans_unchanged"](getattr(a,"scan_observations",())):
+        return finish("inventory_changed",2)
     stable()
     counts = links["counts"]
     report["links"] = dict(counts)

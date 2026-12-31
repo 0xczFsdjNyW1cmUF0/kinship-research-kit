@@ -28,7 +28,7 @@ class ShiftCase(unittest.TestCase):
         fields = "people resource locator query variants period range".split()
         self.plan = {k:self.event[k] for k in fields}
 
-    def interleave(self,hook,args,data=None,command="research"):
+    def interleave(self,hook,args,data=None,command="research",*,rc=2):
         app=SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
         r=app.load("research",self.work)
         flow=app.load("project_flow",self.work)
@@ -36,7 +36,7 @@ class ShiftCase(unittest.TestCase):
         buf=io.TextIOWrapper(io.BytesIO(json.dumps(data).encode()))
         with patch.object(sys,"stdin",buf),redirect_stdout(io.StringIO()) as out,buf:
             code=flow.main(command,[*args,"--json"],r,app,lambda:None)
-        self.assertEqual(code,2,out.getvalue())
+        self.assertEqual(code,rc,out.getvalue())
         return json.loads(out.getvalue())
 
     def call(self,*args,body=None,rc=0,profile=False):
@@ -502,6 +502,230 @@ class Readings(ShiftCase):
         self.assertTrue(done["written"])
         self.rev=done["revision"]
         return done
+
+    def record_before_question(self,*,sync=False):
+        self.base=self.rev
+        scope=dict(fonds="1",inventory="1",filters="birth",resource_version="one")
+        self.event.update(scope)
+        self.plan.update(scope)
+        plan=self.call("research","prepare","--claim","C1","--plan-stdin",body=self.plan)
+        done=self.call("research","record","--claim","C1","--review",plan["review_sha256"],
+                       "--author","writer",body=self.request)
+        self.rev=done["revision"]
+        if sync:
+            target=self.home/"export"
+            self.cli("search-once","--revision",str(self.rev),"--export",target,"--json")
+            self.path.write_bytes((target/"search-log.csv").read_bytes())
+            self.cli(*self.manifest(self.report()))
+            self.rev=self.report()["revision"]
+        info=self.call("project","handoff","--since",str(self.base))["handoff"]
+        self.assertEqual(info["verified_ranges"],1)
+        self.ref=info["events"][0]["reuse_sha256"]
+        self.assertTrue(self.ref)
+        self.recorded=self.rev
+
+    def test_late_missing_original_keeps_handoff_and_revokes_prior_credit(self):
+        self.record_before_question()
+        self.items=[self.items[4]]
+        self.commit_items()
+        task=dict(id="t",reader="reader",claim="C1",status="reported",events=[self.event["id"]])
+        def summary(since):
+            return self.call("project","handoff","--since",str(since),"--shift-stdin",
+                             body=dict(schema=1,tasks=[task]),profile=True)["handoff"]
+        data=summary(self.base)
+        self.assertEqual((data["pending_search_exports"],data["queues"]["missing_originals"]),(1,1))
+        self.assertEqual((data["verified_ranges"],data["task_gaps"]),(0,1))
+        self.assertEqual(data["tasks"][0]["receipt_state"],"held")
+        event,=data["events"]
+        self.assertTrue(event["receipt"])
+        self.assertIsNone(event["reuse_sha256"])
+        self.assertEqual((event["recorded_coverage"],event["coverage"],event["reviewed"]),("complete","unknown",None))
+        self.assertEqual(event["coverage_conflict"],"human_reading_required")
+        task.update(status="reused",reason="earlier check",reuse=[self.ref],events=[])
+        later=summary(self.recorded)
+        self.assertEqual(later["events"],[])
+        self.assertEqual(later["tasks"][0]["receipt_state"],"unmatched")
+        self.assertEqual(later["reading_holds"][self.event["id"]][0]["status"],"needs_original")
+        self.assertEqual(later["reading_holds"][self.event["id"]][0]["range"],"2")
+        self.assertEqual(self.report()["revision"],self.rev)
+
+    def test_late_scan_blocks_close_even_after_csv_reconciliation(self):
+        self.record_before_question(sync=True)
+        self.items=[self.items[0]]
+        self.commit_items()
+        raw=self.path.read_bytes()
+        destination=self.home/"held"
+        for args in (["open","--brief"],["close"],["close","--revision",str(self.rev),"--export",destination]):
+            result=self.call("project",*args,rc=2)
+            self.assertEqual(result["next_action"],"human_reading_required")
+            self.assertEqual((result["pending_search_exports"],result["blocked_searches"]),(0,1))
+            self.assertEqual(result["reading_queue_argv"],["scan-review","queue","--json"])
+            self.assertFalse(result.get("closed") or result.get("ready") or result.get("append_argv"))
+            self.assertNotIn(self.image,json.dumps(result))
+        self.cli("case","export",destination,rc=1)
+        self.assertFalse(destination.exists())
+        self.assertEqual(self.path.read_bytes(),raw)
+        self.assertEqual(self.report()["revision"],self.rev)
+        handoff=self.call("project","handoff","--since",str(self.recorded))["handoff"]
+        self.assertEqual(handoff["queues"]["pending_readings"],1)
+        self.assertEqual(handoff["reading_holds"][self.event["id"]][0]["status"],"pending")
+        pending,=self.call("scan-review","queue")["pending"]
+        self.cli("scan-review","resolve",pending["key"],"--version",str(pending["version"]),
+                 "--verdict","excluded","--human","--original-read","--reviewer","owner","--json",
+                 data="Checked the original. This is another person.")
+        reviewed=self.call("project","handoff","--since",str(self.base))["handoff"]
+        self.assertFalse(reviewed.get("reading_holds"))
+        self.assertEqual(reviewed["verified_ranges"],1)
+        self.assertTrue(reviewed["events"][0]["reuse_sha256"])
+        self.assertTrue(self.call("project","close")["append_argv"])
+        (self.work/self.image).write_bytes(self.raw+b"changed")
+        stale=self.call("project","handoff","--since",str(self.base))["handoff"]
+        self.assertEqual(stale["reading_holds"][self.event["id"]][0]["status"],"stale")
+        self.assertIsNone(stale["events"][0]["reuse_sha256"])
+
+    def prepare_excluded_scan(self,*,sync=False):
+        self.record_before_question(sync=sync)
+        self.items=[self.items[0]]
+        self.commit_items()
+        pending,=self.call("scan-review","queue")["pending"]
+        self.cli("scan-review","resolve",pending["key"],"--version",str(pending["version"]),
+                 "--verdict","excluded","--human","--original-read","--reviewer","owner","--json",
+                 data="Checked the original. This is another person.")
+
+    def test_temporary_restoration_cannot_clear_a_stale_page_in_the_summary(self):
+        self.prepare_excluded_scan()
+        file=self.work/self.image
+        changed=self.raw+b"changed"
+        file.write_bytes(changed)
+        def hook(app,r):
+            summary=r.review["summary"]
+            def temporary(*args,**kwargs):
+                file.write_bytes(self.raw)
+                try:
+                    return summary(*args,**kwargs)
+                finally:
+                    file.write_bytes(changed)
+            r.review["summary"]=temporary
+        result=self.interleave(hook,["handoff","--since",str(self.base)],command="project",rc=0)
+        data=result["handoff"]
+        self.assertEqual(data["reading_holds"][self.event["id"]][0]["status"],"stale")
+        self.assertEqual(data["verified_ranges"],0)
+        self.assertIsNone(data["events"][0]["reuse_sha256"])
+
+    def test_replaced_scan_during_handoff_cannot_restore_an_old_verdict(self):
+        self.prepare_excluded_scan()
+        def hook(app,r):
+            load=app.load
+            def wrapped(name,root):
+                value=load(name,root)
+                if name=="intake":
+                    catalog=value.catalog
+                    def changed(*args,**kwargs):
+                        (self.work/self.image).write_bytes(self.raw+b"changed")
+                        return catalog(*args,**kwargs)
+                    value.catalog=changed
+                return value
+            app.load=wrapped
+        result=self.interleave(hook,["handoff","--since",str(self.base)],command="project")
+        self.assertNotIn("handoff",result)
+        self.assertEqual(result["error"],"inventory_changed")
+
+    def closed_with_recovered_scan(self):
+        self.image="recovered-"+"a"*64+"/first.png"
+        (self.work/self.image).parent.mkdir()
+        (self.work/self.image).write_bytes(self.raw)
+        self.items[0].update(media=dict(self.photo,file=self.image))
+        self.prepare_excluded_scan(sync=True)
+        args=["project","close","--since",str(self.base)]
+        preview=self.call(*args)
+        closed=self.call(*args,*preview["append_argv"])
+        self.assertTrue(closed["closed"])
+        pin=closed["close_receipt"]
+        self.assertTrue(self.call("project","handoff","--closed-with",pin)["current"])
+        return pin
+
+    def test_closed_receipt_needs_the_original_outside_the_index(self):
+        pin=self.closed_with_recovered_scan()
+        (self.work/self.image).write_bytes(self.raw+b"changed")
+        live=self.call("project","handoff","--since",str(self.base))["handoff"]
+        self.assertEqual(live["reading_holds"][self.event["id"]][0]["status"],"stale")
+        old=self.call("project","handoff","--closed-with",pin,profile=True,rc=2)
+        self.assertTrue(old["historical_close"])
+        self.assertFalse(old["current"] or old.get("closed"))
+        self.assertNotIn("handoff",old)
+
+    def test_closed_receipt_rechecks_the_scan_after_the_index(self):
+        pin=self.closed_with_recovered_scan()
+        def hook(app,r):
+            load=app.load
+            def wrapped(name,root):
+                value=load(name,root)
+                if name=="onboard_check":
+                    check=value.index_status
+                    def changed(*args,**kwargs):
+                        result=check(*args,**kwargs)
+                        (self.work/self.image).write_bytes(self.raw+b"changed")
+                        return result
+                    value.index_status=changed
+                return value
+            app.load=wrapped
+        result=self.interleave(hook,["handoff","--closed-with",pin],command="project")
+        self.assertFalse(result["current"] or result.get("closed"))
+        self.assertNotIn("handoff",result)
+
+    def export_during(self,mode,change):
+        dest=self.home/("out-"+mode)
+        app=SimpleNamespace(**runpy.run_path(str(test_case.CODE/"toolkit.py")))
+        r=app.load("research",self.work)
+        write=app.write_new
+        changed=[]
+        def stage(path,data):
+            write(path,data)
+            if path.name=="search-log.csv":
+                change()
+                changed.append(True)
+        app.write_new=stage
+        rev=str(self.report()["revision"])
+        error=None
+        with redirect_stdout(io.StringIO()):
+            try:
+                if mode=="case":
+                    r.case_format["run"](["export",str(dest)],r,app,recheck=lambda:None)
+                elif mode=="log":
+                    app.load("search_once",self.work).main(["--export",str(dest),"--revision",rev,"--json"],
+                                                           r,app,lambda:None)
+                else:
+                    status=app.load("project_flow",self.work).main("project",["close","--revision",rev,
+                            "--export",str(dest),"--json"],r,app,lambda:None)
+                    if status:
+                        error="refused"
+            except ValueError as exc:
+                error=str(exc)
+        self.assertEqual(changed,[True],error)
+        self.assertFalse(dest.exists(),mode)
+        self.assertTrue(error)
+
+    def test_staged_csv_rechecks_the_original_before_publish(self):
+        self.prepare_excluded_scan()
+        for mode in ("case","log","close"):
+            with self.subTest(mode=mode):
+                path=self.work/self.image
+                path.write_bytes(self.raw)
+                self.export_during(mode,lambda:path.write_bytes(self.raw+b"changed"))
+
+    def publish_during_new_question(self,mode):
+        self.record_before_question()
+        self.items=[self.items[4]]
+        self.export_during(mode,self.commit_items)
+
+    def test_staged_case_rechecks_new_questions_before_publish(self):
+        self.publish_during_new_question("case")
+
+    def test_staged_log_rechecks_new_questions_before_publish(self):
+        self.publish_during_new_question("log")
+
+    def test_close_rechecks_new_questions_before_publish(self):
+        self.publish_during_new_question("close")
 
     def test_group_questions_then_attach_original(self):
         result=self.commit_items()

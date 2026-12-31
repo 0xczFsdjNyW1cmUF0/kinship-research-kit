@@ -303,6 +303,10 @@ def scan_matches(path,digest):
         return False
 
 
+def scans_unchanged(observations):
+    return all(scan_matches(path,digest)==matched for path,digest,matched in set(observations))
+
+
 def reading_groups(db):
     for name,vid,raw in db.execute("""select v.path,v.id,v.body from versions v join current c using(id)
                                      where v.path glob '@krk-shift-frame-*' order by v.id"""):
@@ -703,11 +707,12 @@ def range_counts(db, searches, scans, known):
     return dict(verified_ranges=total,verified_range_events=checked,coverage_complete=False)
 
 
-def summary(db, since, known):
+def summary(db, since, known, *, observed_scans=None):
     current = [card for _,vid,card in reviewed_cards(db) if vid>since and active(card)]
     rows = [card for card in current if card["kind"] in ("finding","hypothesis","check")]
     searches = [s for c in current for s in c.get("searches",[])]
-    scans = [x for x in scan_rows(db) if x["status"]!="excluded"]
+    flags = scan_rows(db) if observed_scans is None else observed_scans
+    scans = [x for x in flags if x["status"]!="excluded"]
     return dict(open_scan_reviews_total=len(scans),unconfirmed_events=sum(s["link"]!="confirmed" for s in searches),
                 since=since,research_cards=len(rows),unlinked=sum(not c.get("people") for c in rows),
                 cards_without_searches=sum("searches" not in c for c in rows),

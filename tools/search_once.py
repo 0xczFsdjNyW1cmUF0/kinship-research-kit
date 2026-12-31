@@ -82,8 +82,30 @@ def receipt(r, card, meta,binding=None):
                 summary=json.dumps(payload,ensure_ascii=False,sort_keys=True))
 
 
-def project(db,r,files,*,new=None,prior=None):
-    """Project only explicit receipts. Unrelated register rows remain historical."""
+def watch_export(db,r):
+    """Keep the original reader idle during staging. Check scans and later commits at publication."""
+    identity=r.workspace_id()
+    baseline=r.session_stamp(db)
+    observations=[]
+    def unchanged():
+        require(r.review["scans_unchanged"](observations),"human_reading_required")
+        require(r.workspace_id()==identity and r.session_stamp(db)==baseline,"revision_conflict")
+    return observations,unchanged
+
+
+def project(db,r,files,*,new=None,prior=None,observations=None):
+    """Only the strict projection can produce CSV for export or a write."""
+    return _project(db,r,files,new=new,prior=prior,holds=None,scans=None,observations=observations)
+
+
+def read_status(db,r,files,scans):
+    """Preserve historical receipts when a later reading blocks their export."""
+    holds={}
+    _,pending,_=_project(db,r,files,new=None,prior=None,holds=holds,scans=scans)
+    return pending,holds
+
+
+def _project(db,r,files,*,new,prior,holds,scans,observations=None):
     incoming=({new} if isinstance(new,str) else set(new or ()))
     r.case_format["audit"](files,r.boundary)
     data = files[LOG]
@@ -91,7 +113,9 @@ def project(db,r,files,*,new=None,prior=None):
     recorded = {row["search_id"].strip() for _,row in r.boundary["register_records"]("log",prior)} if prior else set()
     pending = []
     matched = 0
-    scans = list(r.review["scan_rows"](db))
+    if holds is None:
+        # Export and write paths always check the live originals themselves.
+        scans = list(r.review["scan_rows"](db,observations=observations))
     for key,vid,body in db.execute("select path,id,body from versions where path glob ? order by id",
                                    ("@"+PREFIX+"*",)):
         require(r.head(db,key)[0]==vid,"changed_search_receipt")
@@ -113,7 +137,9 @@ def project(db,r,files,*,new=None,prior=None):
         event, = card["searches"]
         if event["coverage"]=="complete":
             for hold in r.review["scan_holds"](db,event,scans):
-                require(hold["status"]=="possible" and event["result"]=="found","human_reading_required")
+                if hold["status"]!="possible" or event["result"]!="found":
+                    require(holds is not None,"human_reading_required")
+                    holds.setdefault(event["id"],[]).append(hold)
         prior = old.get(row["search_id"])
         if prior is None:
             require(row["search_id"] not in recorded,"removed_search_receipt")
@@ -124,7 +150,7 @@ def project(db,r,files,*,new=None,prior=None):
         incoming.discard(key)
     require(not incoming,"missing_new_search_receipt")
     if not pending:
-        return data,0,matched
+        return (data if holds is None else None),0,matched
     headers = r.case_format["headers"](data)
     columns = headers+[k for k in r.events["LOG_COLUMNS"] if k not in headers]
     stream = io.StringIO(newline="")
@@ -138,7 +164,7 @@ def project(db,r,files,*,new=None,prior=None):
     writer.writerows(pending)
     result = data+stream.getvalue().encode()
     r.case_format["audit"]({**files,LOG:result},r.boundary)
-    return result,len(pending),matched
+    return (result if holds is None else None),len(pending),matched
 
 
 def export(target,data,r,app,recheck):
@@ -174,6 +200,8 @@ def main(args,r,app,recheck,request=None,claim=None):
         r.validate_payload(card,True)
         require(card.get("schema")==2 and card["base"]==0 and not card["id"].startswith(PREFIX))
     with closing(r.connect(r.DB,writing)) as db:
+        if not writing:
+            observations,unchanged=watch_export(db,r)
         db.execute("begin")
         with redirect_stdout(io.StringIO()):
             _,retired = r.verify_snapshot(db,True)
@@ -193,8 +221,12 @@ def main(args,r,app,recheck,request=None,claim=None):
             result = json.loads(output.getvalue())
             result.update(next_step="export_and_reconcile")
         else:
-            data,added,matched = project(db,r,files)
-            export(a.export,data,r,app,recheck)
+            data,added,matched = project(db,r,files,observations=observations)
+            db.rollback()
+            def guard():
+                recheck()
+                unchanged()
+            export(a.export,data,r,app,guard)
             result = dict(schema=1,revision=a.revision,added=added,matched=matched,
                           sha256=r.sha(data),next_step="review_and_reconcile")
         print(json.dumps(dict(result,live_csv_changed=False)))

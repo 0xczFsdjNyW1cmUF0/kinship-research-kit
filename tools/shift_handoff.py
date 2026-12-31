@@ -18,6 +18,12 @@ def database(db,r,s):
     return h.hexdigest()
 
 
+def scan_digest(r,s,observations):
+    # Some original images intentionally live outside the document index.
+    if observations:
+        return r.sha(s.encode(["scan-state-v1",sorted(set(observations))]).encode())
+
+
 def read_tasks(a,r,s):
     if not a.shift_stdin:
         return None
@@ -73,16 +79,24 @@ def tasks(data,r,s,events,prior):
                              gap=None if valid else "review_previous_receipt"))
             continue
         matched=[]
+        held=False
         for eid in item["events"]:
             record=events.get(eid)
             if (claimed[eid]==1 and record and record.get("receipt") and record.get("binding_current")
                     and record.get(name)==item[name] and record["reader"]==item["reader"]):
-                matched.append(eid)
+                if record.get("coverage_conflict")=="human_reading_required":
+                    held=True
+                else:
+                    matched.append(eid)
                 used.add(eid)
         state="missing" if not ids else "recorded" if ids==set(matched) else "unmatched"
+        if held:
+            state="held"
         if any(claimed[eid]>1 for eid in ids):
             state="ambiguous"
         gap=None if state=="recorded" and item["status"]=="reported" else item.get("reason") or state
+        if state=="held":
+            gap="human_reading_required"
         rows.append(dict(item,matched=matched,receipt_state=state,gap=gap))
     return rows,sorted(events.keys()-used)
 
@@ -184,7 +198,7 @@ def check_dependencies(db,r,reg,recovery,proofs,retired,since):
     return valid
 
 
-def event_rows(db,r,proofs,since,stale,s,workspace,include_prior,valid):
+def event_rows(db,r,proofs,since,stale,s,workspace,include_prior,valid,holds):
     records,prior={},{}
     previous=set()
     for key,vid,card,is_current in r.review["cards"](db,history=True):
@@ -200,7 +214,7 @@ def event_rows(db,r,proofs,since,stale,s,workspace,include_prior,valid):
         ref=None
         reader=binding.get("reader") or e["operator"]
         if (current and proof.get("receipt") and e["result"] in ("found","not_found","partial")
-                and not e.get("coverage_conflict")):
+                and e["id"] not in holds and not e.get("coverage_conflict")):
             ref=r.sha(s.encode(["previous-receipt-v1",workspace,key,vid,e,proof]).encode())
         if vid<=since:
             if ref and proof["version"]<=since:
@@ -214,10 +228,14 @@ def event_rows(db,r,proofs,since,stale,s,workspace,include_prior,valid):
             stored_at=stamp,occurred_at=e.get("timestamp"),resource=e["resource"],locator=e["locator"],
             coverage=e["coverage"],result=e["result"],reviewed=e["reviewed"],gaps=e.get("gaps",[]),
             method=e.get("method"),repeat_reason=e.get("repeat_reason"))
+        if e["id"] in holds:
+            records[e["id"]].update(coverage="unknown",reviewed=None,coverage_conflict="human_reading_required",
+                                    recorded_coverage=e.get("recorded_coverage",e["coverage"]),
+                                    recorded_reviewed=e.get("recorded_reviewed",e["reviewed"]))
     return records,prior
 
 
-def final_store(r,s,workspace,rev,dbpin,retired,index_guards=()):
+def final_store(r,s,workspace,rev,dbpin,retired,index_guards=(),observations=()):
     # The catalog deliberately omits WORKLOG, registers and retired files.
     # Check those against the active heads after slow, independent I/O.
     s.require(r.workspace_id()==workspace,"workspace_changed")
@@ -227,6 +245,7 @@ def final_store(r,s,workspace,rev,dbpin,retired,index_guards=()):
         r.check_pending_repair(db)
         s.require(r.revision(db)==rev and database(db,r,s)==dbpin,"revision_changed")
         r.verify_documents(db,retired)
+        s.require(r.review["scans_unchanged"](observations),"inventory_changed")
         for unchanged in index_guards:
             s.require(unchanged(),"inventory_changed")
         db.check_paths()
@@ -278,11 +297,16 @@ def collect(a,r,app,check,policy,*,expected=None,guards=None):
         dbpin=database(db,r,s)
         files=r.case_format["stored"](db)
         pending=None
+        holds={}
+        observations=[]
+        # Queue, receipts and range counts must agree even if an image is
+        # briefly restored during the read. Check the same observations at exit.
+        flags=list(r.review["scan_rows"](db,observations=observations))
         if r.case_format["REQUIRED"].issubset(files):
-            _,pending,_=app.load("search_once",r.ROOT).project(db,r,files)
+            pending,holds=app.load("search_once",r.ROOT).read_status(db,r,files,flags)
         sources=recovery.bindings(db,r)
         reg=r.review["registers"](db,r.boundary,r.REGISTERS)
-        summary=r.review["summary"](db,a.since,set(r.review["persons"](reg)))
+        summary=r.review["summary"](db,a.since,set(r.review["persons"](reg)),observed_scans=flags)
         page_rows=pages(data,r,s,db,rev)
         deadline=s.moment(data["planned_end"]) if "planned_end" in data else None
         delta=list(db.execute("select path,id,stamp,kind from versions where id>? order by id",(a.since,)))
@@ -294,7 +318,6 @@ def collect(a,r,app,check,policy,*,expected=None,guards=None):
             notes[row["state"]]+=1
             if row["kind"]=="journal" and row["state"] in ("ready_for_review","needs_review"):
                 journal+=1
-        flags=list(r.review["scan_rows"](db))
         originals=[x for x in r.review["reading_groups"](db) if not x["task"]]
         readings=app.load("material_reading",r.ROOT).queue(db,r,app,retired=retired)
         queue=dict(missing_originals=len(originals),
@@ -323,7 +346,7 @@ def collect(a,r,app,check,policy,*,expected=None,guards=None):
                                         next_offset=meta["next_offset"],total=meta["total"],verified_now=False))
         reuse=any(item.get("status")=="reused" for item in data.get("tasks",()))
         valid=check_dependencies(db,r,reg,recovery,sources,retired,0 if reuse else a.since)
-        events,prior=event_rows(db,r,sources,a.since,stale,s,workspace,reuse,valid)
+        events,prior=event_rows(db,r,sources,a.since,stale,s,workspace,reuse,valid,holds)
         jobs,unassigned=tasks(data,r,s,events,prior)
         catalog=intake.catalog(r,app)
         scope=r.sha(s.encode(catalog).encode())
@@ -346,7 +369,7 @@ def collect(a,r,app,check,policy,*,expected=None,guards=None):
         s.require(intake.catalog(r,app)==catalog,"inventory_changed")
         s.require(scratch_state(data,r,app,s,catalog,check)==scratch,"reader_files_changed")
         check()
-        final_store(r,s,workspace,rev,dbpin,retired,index_guards)
+        final_store(r,s,workspace,rev,dbpin,retired,index_guards,observations)
     stable()
     result=dict(schema=1,since=a.since,revision=rev,unique_cards=len(cards),versions=len(delta),
                 current_research_cards=summary["research_cards"],late_versions=late,
@@ -358,6 +381,11 @@ def collect(a,r,app,check,policy,*,expected=None,guards=None):
                 journal_only=journal,notes=dict(notes),queues=queue,scratch=scratch,unregistered_media=loose,
                 pending_search_exports=pending,external_files_included=False,complete=False,coverage_complete=False,
                 task_gaps=sum(bool(x["gap"]) for x in jobs),catalog_sha256=scope,store_sha256=dbpin)
+    if observations:
+        result["scan_state_sha256"]=scan_digest(r,s,observations)
+    if holds:
+        result.update(blocked_searches=len(holds),reading_holds=holds,
+                      reading_queue_argv=["scan-review","queue","--json"])
     digest=r.sha(s.encode(["handoff-v1",workspace,policy,result]).encode())
     return result,digest,stable
 
@@ -402,12 +430,20 @@ def read_receipt(a,r,app,check,policy,report,s):
               and item["handoff_sha256"]==r.sha(s.encode(
                   ["handoff-v1",item["workspace"],item["policy"],summary]).encode()),"check_close_receipt")
     backup=item["backup"]
+    observations=[]
     with closing(r.connect(r.DB)) as db:
         db.execute("begin")
         with redirect_stdout(io.StringIO()):
             _,retired=r.verify_snapshot(db,True)
         rev=r.revision(db)
         current=item["revision"]==rev and item["policy"]==policy and item["store_sha256"]==database(db,r,s)
+        if current:
+            flags=list(r.review["scan_rows"](db,observations=observations))
+            current=summary.get("scan_state_sha256")==scan_digest(r,s,observations)
+            files=r.case_format["stored"](db)
+            if current and r.case_format["REQUIRED"].issubset(files):
+                pending,holds=app.load("search_once",r.ROOT).read_status(db,r,files,flags)
+                current=not pending and not holds
         db.check_paths()
     with ExitStack() as hold:
         s.require(backup_matches(r,app,backup["file"],backup["sha256"],hold=hold),"check_close_backup")
@@ -419,7 +455,7 @@ def read_receipt(a,r,app,check,policy,report,s):
         check()
         current=bool(current and index["verified"] and index==item["index"])
         if current:
-            final_store(r,s,item["workspace"],rev,item["store_sha256"],retired,index_guards)
+            final_store(r,s,item["workspace"],rev,item["store_sha256"],retired,index_guards,observations)
     report.update(historical_close=True,closed_revision=item["revision"],revision=rev,
                   backup_verified=True,index_verified=index["verified"],current=current,
                   closed=bool(current and item["closed"]),research_complete=False,external_materials_included=False)
@@ -440,7 +476,7 @@ def run(a,r,app,check,policy,report,finish):
             details,pin,_=collect(a,r,app,check,policy,guards=s)
             report.update(handoff=details,handoff_sha256=pin,revision=details["revision"],
                           local_ready=True,research_complete=False,closed=False)
-            step,code="review_handoff_then_close",0
+            step,code=("human_reading_required" if details.get("reading_holds") else "review_handoff_then_close"),0
     except (ValueError,OSError,sqlite3.Error,RecursionError,KeyError,TypeError) as exc:
         report.pop("handoff",None)
         report.update(error=str(exc) if isinstance(exc,s.Refused) else "review_shift_inputs",current=False)

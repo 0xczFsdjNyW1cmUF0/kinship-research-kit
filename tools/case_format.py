@@ -1,7 +1,7 @@
 """Offline case exchange. The source directory is data only."""
 import argparse
 import io
-from contextlib import closing, redirect_stdout
+from contextlib import ExitStack, closing, redirect_stdout
 import ctypes
 import json
 import os
@@ -878,6 +878,11 @@ def material_plan(opt, r, app, files, revision, *, incoming=None, conversion=Non
 
 
 def run(args, r, app, *, cards_v2=True, recheck=None):
+    with ExitStack() as resources:
+        return exchange(args,r,app,cards_v2,recheck,resources)
+
+
+def exchange(args,r,app,cards_v2,recheck,resources):
     parser = argparse.ArgumentParser(prog="case")
     sub = parser.add_subparsers(dest="action", required=True)
     for cmd in ("inspect", "import", "export"):
@@ -931,9 +936,14 @@ def run(args, r, app, *, cards_v2=True, recheck=None):
         app.check_folder(root)
         if r.read(app.MARK, exact=True) != app.manifest(r):
             raise ValueError("baseline changed")
-        with closing(r.connect(r.DB)) as db:
+        # End the read transaction before staging. Retain the same idle
+        # connection through the final data_version and file identity checks.
+        with resources.enter_context(closing(r.connect(r.DB))) as db:
             if opt.action == "readiness":
                 return readiness(opt, db, r, app)
+            if opt.action=="export":
+                search=app.load("search_once",root)
+                observations,unchanged=search.watch_export(db,r)
             db.execute("begin")
             with redirect_stdout(io.StringIO()):
                 r.verify_snapshot(db, True)
@@ -944,7 +954,7 @@ def run(args, r, app, *, cards_v2=True, recheck=None):
                 if any(not foreign.isdisjoint(Path(k).parents) for k in files if document(k)):
                     raise ValueError("review overlapping cases before exporting documents")
             if opt.action=="export" and r.extended_format(db) and "search-log.csv" in files:
-                files["search-log.csv"] = app.load("search_once",root).project(db,r,files)[0]
+                files["search-log.csv"] = search.project(db,r,files,observations=observations)[0]
             counts = audit(files, boundary)
             if opt.action == "export":
                 initial_relation = r.sha(files[RELATIONS])
@@ -968,6 +978,7 @@ def run(args, r, app, *, cards_v2=True, recheck=None):
                                       references_valid=True, kinship_verified=False)))
             elif not opt.json:
                 print("revision", r.revision(db), "references checked", counts)
+            db.rollback()
         if opt.action == "audit":
             return
         target = other
@@ -1069,6 +1080,10 @@ def run(args, r, app, *, cards_v2=True, recheck=None):
                     db.check_paths()
         guard_output()
         boundary["location"](target)
+        if opt.action=="export":
+            if "search-log.csv" in files and boundary["read_private"](stage/"search-log.csv")!=files["search-log.csv"]:
+                raise ValueError("export_verification_failed")
+            unchanged()
         publish(stage, target)
     if opt.json:
         if opt.action == "import":
