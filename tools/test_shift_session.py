@@ -143,11 +143,34 @@ class Stream(test_shift.ShiftCase):
                                 dict(locator="Collection A",range="frame 7",question="Read place")]
         return dict(self.review(packet),entry=entry)
 
+    def test_hit_type_cannot_substitute_for_checkpoint_query(self):
+        self.open()
+        packet=self.step(self.index())
+        checkpoint=packet["checkpoint"]
+        self.assertEqual(checkpoint["identity"],self.identity)
+        self.assertEqual(checkpoint["fingerprint"],test_shift.digest(test_shift.canonical(self.identity)))
+        misleading=self.snap(2,5)
+        identity=dict(self.identity,entities=["chelovek_gospital"])
+        misleading.update(identity,fingerprint=test_shift.digest(test_shift.canonical(identity)))
+        for row in misleading["hits"]:
+            row["_type"]=self.identity["entities"][0]
+        raw=test_shift.canonical(misleading)
+        path=self.scratch/"wrong-query.json"
+        path.write_bytes(raw)
+        entry=self.note(test_shift.digest(raw),path.name)
+        out=self.step(dict(self.review(packet),entry=entry),2)
+        self.assertEqual(out["error"],"checkpoint_query_changed")
+        self.end(2)
+        self.assertEqual(self.report()["revision"],self.rev)
+
     def test_two_visits_resume_and_close(self):
         opened=self.open()
         packet=self.step(self.index())
         self.assertEqual(packet["checkpoint"]["state"],"new")
         msg=self.index_entry(packet)
+        saved_index=json.loads((self.scratch/"first.json").read_bytes())
+        self.assertEqual(saved_index["entities"],["chelovek_donesenie"])
+        self.assertEqual(saved_index["hits"][0]["_type"],"report")
         preview=self.step(msg)
         self.assertEqual(preview["frames"][0]["questions"],2)
         self.assertEqual(preview["request"]["card"]["searches"][0]["method"],"index")
