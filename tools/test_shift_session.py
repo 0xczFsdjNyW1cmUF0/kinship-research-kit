@@ -144,6 +144,12 @@ class Stream(test_shift.ShiftCase):
         return dict(self.review(packet),entry=entry)
 
     def test_hit_type_cannot_substitute_for_checkpoint_query(self):
+        self.reject_collection_change(recompute=True)
+
+    def test_expected_fingerprint_cannot_mask_changed_collection(self):
+        self.reject_collection_change(recompute=False)
+
+    def reject_collection_change(self,*,recompute):
         self.open()
         packet=self.step(self.index())
         checkpoint=packet["checkpoint"]
@@ -151,7 +157,11 @@ class Stream(test_shift.ShiftCase):
         self.assertEqual(checkpoint["fingerprint"],test_shift.digest(test_shift.canonical(self.identity)))
         misleading=self.snap(2,5)
         identity=dict(self.identity,entities=["chelovek_gospital"])
-        misleading.update(identity,fingerprint=test_shift.digest(test_shift.canonical(identity)))
+        misleading.update(identity)
+        if recompute:
+            misleading["fingerprint"]=test_shift.digest(test_shift.canonical(identity))
+        else:
+            self.assertEqual(misleading["fingerprint"],checkpoint["fingerprint"])
         for row in misleading["hits"]:
             row["_type"]=self.identity["entities"][0]
         raw=test_shift.canonical(misleading)
