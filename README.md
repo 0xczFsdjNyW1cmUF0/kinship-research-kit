@@ -12,7 +12,7 @@ Use Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-u
 
 **Spend tokens on the next question.** Send `{"claim":"C1"}` to `investigate --registered` for supporting and conflicting evidence. For related claims use `investigate --visit --registered --ids-only --rollup --claims C1 C2` on a reviewed case. One visit checks up to 100 claims, groups their search history and previews the handoff. Expand the relevant pages only. [Worked example](AGENT-SETUP.md) · [Measurements and limits](#results-on-real-data)
 
-**Hand off a search without repeating it.** Kit can check 32 plans together. During an authorized [research shift](SHIFT.md), one process checks the case, prepares searches, saves reviewed results and verifies the handoff. The next reader can continue from the skill’s saved GWAR results. [How to split the work](GUIDE.en.md#a-shift-from-assignment-to-handoff)
+**Hand off a search without repeating it.** Kit can check 32 plans together. During an authorized [research shift](SHIFT.md), one process checks the case, prepares searches, saves reviewed results and verifies the handoff. An authorized successor can resume a saved GWAR search with the same reader ID, private folder and verified receipts. [How to split the work](GUIDE.en.md#a-shift-from-assignment-to-handoff)
 
 > **Ask your agent**
 >
@@ -55,7 +55,7 @@ Use Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-u
 
 **Two shifts, one interrupted search.** The skill already resumes a saved search. In a six-task trial with skill 1.91.0, both workflows retrieved 174 index entries once, found all four leads and kept two namesakes out. Kit also recorded four search receipts, queued a request for the missing original and flagged the outstanding CSV reconciliation. No index hit counted as a page read.
 
-**Cost of the complete workflow.** Across both shifts, the agents ran 8 commands with the skill alone and 9 with Kit. Median replay time was 1.49 s and 29.38 s respectively. Preparing the scripts took 1.43 million and 4.02 million agent tokens, including cached input. The skill alone used fewer total tokens in this trial. [What we counted](examples/research-benchmark.md#two-shifts-on-one-question)
+**What the checks cost.** Across both shifts the scripts launched 8 processes with the skill alone (median 1.49 s) and 9 with Kit (29.38 s). Two Kit processes handled 20 messages. To prepare the scripts, the agents made 25 and 52 tool calls respectively and used 1.43 million and 4.02 million tokens including cached input. [What we counted](examples/research-benchmark.md#two-shifts-on-one-question)
 
 <details>
 <summary>Compare search time and response size on 1,000 to 50,000 documents</summary>

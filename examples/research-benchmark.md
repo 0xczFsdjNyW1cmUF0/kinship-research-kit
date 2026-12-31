@@ -9,9 +9,9 @@ Six agents worked in three independent pairs on one synthetic case with ex-ussr-
 1. Retrieve the first 40 entries of a report index. Extend to 85 and stop. Separate namesakes, flag a difficult reading and preserve the original downloads.
 2. Answer the repeated question from local evidence. Complete the remaining 42 entries and review 47 entries in a hospital index. Return reasons, file references, record IDs, archival references and frames.
 
-We used the skill’s collector with a deterministic offline transport. Every pair answered all six tasks, saved 174 distinct entries in four requests with no repeated positions, found all four leads and excluded both namesakes. The unclear entry remained for human reading. Source files and earlier downloads were unchanged. Both Kit workflows also recorded four distinct search events with current receipts, queued a request for the missing original and left four events pending CSV reconciliation. No scan range was marked as read. A completed index search leaves the underlying documents to be checked.
+We used the skill’s collector with a deterministic offline transport. Every pair answered all six tasks, saved 174 distinct entries in four index-page requests with no repeated positions, found all four leads and excluded both namesakes. The unclear entry remained for human reading. Source files and earlier downloads were unchanged. Both Kit workflows also recorded four distinct search events with current receipts, queued a request for the missing original and left four events pending CSV reconciliation. No scan range was marked as read. A completed index search leaves the underlying documents to be checked.
 
-We also replayed the same scripts against a withheld response fixed before the first shift-protocol run. The index sizes changed to 153 and 62, and all target, ambiguous and namesake record IDs and frame numbers changed. Each workflow returned 215 distinct entries, four correct references, two exclusions and one human reading request. This check is outside the timing table.
+We also replayed the same scripts against a second response that the agents had not seen. The index sizes changed to 153 and 62, and all target, ambiguous and namesake record IDs and frame numbers changed. Each workflow returned 215 distinct entries, four correct references, two exclusions and one human reading request. This check is outside the timing table.
 
 ### Time to run the workflows
 
@@ -27,7 +27,7 @@ Direct commands count processes launched by the scripts, including all four offl
 
 ### Agent work to prepare the workflows
 
-Each row sums two agents, once, including all corrections. The six timed replays reused the scripts. Both shift agents completed the main case on the first attempt. Tool calls count the agents’ own actions while preparing the scripts, separately from commands inside those scripts. Active time sums agent turns and excludes time waiting for the test operator. Input includes cached tokens. Output includes reasoning where reported. The last column subtracts cached input. The counts exclude the test operator and the reviewer. Billing and production workload were outside this test.
+Each row sums two agents, once, including all corrections. The six timed replays reused the scripts. The final shift pair completed the main case without a correction turn. Tool calls count the agents’ own actions while preparing the scripts, separately from commands inside those scripts. Active time sums agent turns and excludes time waiting for the test operator. Input includes cached tokens. Output includes reasoning where reported. The last column subtracts cached input. The counts exclude the test operator and the reviewer. Billing and production workload were outside this test.
 
 | Workflow | Agent tool calls | Active s | Input | Cached input | Output | Total | Total less cached input |
 |---|---:|---:|---:|---:|---:|---:|---:|
