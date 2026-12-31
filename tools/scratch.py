@@ -12,6 +12,7 @@ import stat
 
 MARKER = ".krk-scratch-"
 HASH = r"[0-9a-f]{64}"
+PACKETS = re.compile(re.escape(MARKER)+r"([0-9a-f]{32})-packets-"+HASH)
 COPY = re.compile(r"copy-[0-9a-f]{32}-("+HASH+")-("+HASH+")")
 PAYLOAD = "document.tmp"
 
@@ -66,14 +67,22 @@ def child(parent, name):
     return os.stat(name,dir_fd=parent,follow_symlinks=False)
 
 
-def outside_cases(path, r):
-    """Reject partial cases, including a sibling registers/ at any ancestor."""
+def coordinator_marker(r, workspace, path, info, nonce):
+    # A receipt is still mandatory for inspection, staging and disposal.
+    # This additional scope lets packet delivery distinguish a fresh
+    # coordinator directory from a reader, another case or a moved copy.
+    binding = ["scratch_packets_v1",workspace,str(path),info.st_dev,info.st_ino,nonce]
+    return MARKER+nonce+"-packets-"+r.sha(json.dumps(binding).encode())
+
+
+def outside_cases(path, r, *, for_packets=False):
+    """Reject partial cases and scratch ancestors. Only packets can use a coordinator."""
+    scope = None
+    if for_packets:
+        require(not path.name.casefold().startswith(MARKER),"destination_inside_scratch")
     windows = r.boundary["windows"]
     markers = r.case_format["PROTECTED_MARKERS"] | r.case_format["TABLES"].keys() | {
         "search-register.csv","case-intake.yaml",".krk-migration.json"}
-    common = set()
-    for base in (Path.home(), *(Path(os.environ[k]) for k in ("TMPDIR","TEMP","TMP") if k in os.environ)):
-        common.update((base,*base.parents))
 
     def open_directory(stack, parent, part, folder, info):
         require(stat.S_ISDIR(info.st_mode),"scratch_inside_case")
@@ -86,22 +95,29 @@ def outside_cases(path, r):
         return fd
 
     def names(handle, folder, info):
-        # A reviewed manifest is scoped to one reader. Never create an
-        # inner scratch or deliver a case archive to another reader.
-        # A temporary root can itself be private scratch. TEMP and its
-        # ancestors never exempt a reader marker from this check.
-        if folder!=path and folder!=Path(path.anchor) and (windows or info.st_uid==os.getuid()):
-            with os.scandir(handle) as entries:
-                require(not any(e.name.casefold().startswith(MARKER) for e in entries),
-                        "destination_inside_scratch")
-        # Probe only fixed names at home and in common system directories.
-        # In an owned directory also reject mixed-case spellings on POSIX.
-        if not windows and folder not in common and info.st_uid==os.getuid():
+        nonlocal scope
+        # Check names once in our directories. HOME, TEMP and their ancestors
+        # can all contain scratch or mixed-case signs of another case.
+        if folder!=Path(path.anchor) and (windows or info.st_uid==os.getuid()):
             with os.scandir(handle) as entries:
                 for entry in entries:
-                    if entry.name.casefold() in markers or entry.name.casefold()=="registers":
-                        yield entry.name
+                    name = entry.name
+                    folded = name.casefold()
+                    if folded in markers or folded=="registers":
+                        yield name
+                    if folder==path or not folded.startswith(MARKER):
+                        continue
+                    match = PACKETS.fullmatch(name)
+                    require(for_packets and folder==path.parent and scope is None and match
+                            and name==coordinator_marker(r,r.workspace_id(),folder,info,match[1]),
+                            "destination_inside_scratch")
+                    seal = child(handle,name)
+                    require(stat.S_ISDIR(seal.st_mode) and seal.st_dev==info.st_dev)
+                    with pinned(folder/name,seal,windows) as marker:
+                        require(not os.listdir(marker) and stamp(child(handle,name))==stamp(seal))
+                    scope = (name,stamp(seal))
             return
+        # Do not enumerate unrelated names at the root or in shared directories.
         for key in (*markers,"registers"):
             try:
                 child(handle,key)
@@ -121,7 +137,7 @@ def outside_cases(path, r):
                 info = child(parent,part)
             except FileNotFoundError:
                 if folder==path:
-                    return
+                    return scope
                 raise
             current = open_directory(stack,parent,part,folder,info)
             for name in names(current,folder,info):
@@ -137,6 +153,7 @@ def outside_cases(path, r):
                     require(os.path.samestat(sub,child(current,name)))
             require(os.path.samestat(info,child(parent,part)))
             parent = current
+    return scope
 
 
 def create(parent, name):
@@ -473,13 +490,22 @@ def operate(a, r, app, recheck, *, directory_only=False, catalog=None):
                     raise Refused("scratch_busy") from None
             if creating:
                 require(not os.listdir(folder))
-                name = MARKER+secrets.token_hex(16)+binding
+                nonce = secrets.token_hex(16)
+                name = (coordinator_marker(r,workspace,path,target,nonce) if reader is None
+                        else MARKER+nonce+binding)
                 marker = create(folder,name)
             else:
-                markers = [key for key in os.listdir(folder) if key.startswith(MARKER)]
+                markers = [key for key in os.listdir(folder) if key.casefold().startswith(MARKER)]
                 require(len(markers)==1,"scratch_marker_required")
                 name = markers[0]
-                require(re.fullmatch(MARKER+"[0-9a-f]{32}"+binding,name),"scratch_reader_mismatch")
+                match = PACKETS.fullmatch(name)
+                if match:
+                    require(reader is None and name==coordinator_marker(r,workspace,path,target,match[1]),
+                            "scratch_reader_mismatch")
+                else:
+                    # Keep pre-existing unbound receipts valid for their original operations.
+                    require(re.fullmatch(re.escape(MARKER)+"[0-9a-f]{32}"+binding,name),
+                            "scratch_reader_mismatch")
                 marker = child(folder,name)
             require(marker.st_dev==target.st_dev and stat.S_ISDIR(marker.st_mode))
             with pinned(path/name,marker,windows) as seal:

@@ -3,12 +3,11 @@ from contextlib import closing, contextmanager, redirect_stdout
 import io
 import json
 import os
-from pathlib import Path
 import re
+import secrets
 import shutil
 import sqlite3
 import sys
-import tempfile
 from types import SimpleNamespace
 
 
@@ -288,24 +287,24 @@ def temporary_packets(target,r,scratch,parent):
     """Undo only our still-identical, unpublished packet files on a failed check."""
     windows=r.boundary["windows"]
     with scratch.pinned(target.parent,parent,windows) as root:
-        stage=Path(tempfile.mkdtemp(dir=target.parent,prefix=".krk-reader-stage-"))
-        created=stage.lstat()
+        stage=target.parent/(".krk-reader-stage-"+secrets.token_hex(16))
+        created=scratch.create(root,stage.name)
         written={}
         try:
+            require(os.path.samestat(created,stage.lstat()))
             yield stage,created,written
         except BaseException:
-            if not os.path.lexists(stage):
-                raise
             try:
-                with scratch.pinned(stage,created,windows) as directory:
-                    for name,(identity,digest) in written.items():
-                        with scratch.checked_file(r,directory,name,identity) as stream:
-                            scratch.require(r.sha(stream.read(LIMIT+1))==digest)
-                        scratch.require(scratch.stamp(scratch.child(directory,name))==scratch.stamp(identity))
-                        if windows:
-                            (directory/name).unlink()
-                        else:
-                            os.unlink(name,dir_fd=directory)
+                if written:
+                    with scratch.pinned(stage,created,windows) as directory:
+                        for name,(identity,digest) in written.items():
+                            with scratch.checked_file(r,directory,name,identity) as stream:
+                                scratch.require(r.sha(stream.read(LIMIT+1))==digest)
+                            scratch.require(scratch.stamp(scratch.child(directory,name))==scratch.stamp(identity))
+                            if windows:
+                                (directory/name).unlink()
+                            else:
+                                os.unlink(name,dir_fd=directory)
                 scratch.remove_empty(root,stage.name,created)
             except (OSError,ValueError):
                 raise Stop("private_staging_changed","review_unpublished_private_directory") from None
@@ -319,19 +318,26 @@ def publish(a,r,app,packets,guard):
         require(not app.load("skill_changes",r.ROOT).protected_output(target,app,a.skill_root),
                 "protected_destination","choose_destination_outside_skill")
         try:
-            scratch.outside_cases(target,r)
+            scope=scratch.outside_cases(target,r,for_packets=True)
         except (OSError,ValueError):
             raise Stop("protected_destination","select_new_private_directory") from None
         require(not any(os.path.lexists(p/"registers") for p in target.parents),
                 "protected_destination","select_new_private_directory")
-    protected()
+        return scope
     parent=target.parent.lstat()
+    scope=protected()
+    def verify_destination():
+        require(app.load("materials",r.ROOT).external(a.into,r,app,new=True)==target
+                and os.path.samestat(parent,target.parent.lstat()) and protected()==scope,
+                "protected_destination","select_new_private_directory")
     records=[]
     # No unpublished output, even in a staging folder, while the review is
     # delayed. Check again at publication to cover changes during the writes.
     guard()
+    verify_destination()
     with temporary_packets(target,r,scratch,parent) as (stage,created,written):
         app.check_folder(stage)
+        verify_destination()
         for i,packet_data in enumerate(packets,1):
             name=f"reader-{i:04d}.json"
             data=encode(packet_data)
@@ -345,12 +351,17 @@ def publish(a,r,app,packets,guard):
                 item["reader"]=packet_data["reader"]
             records.append(item)
         guard()
-        protected()
-        require(app.load("materials",r.ROOT).external(a.into,r,app,new=True)==target)
+        verify_destination()
         sealed=stage.lstat()
         require(os.path.samestat(sealed,created) and set(os.listdir(stage))=={rec["file"] for rec in records})
         for item in records:
             require(r.sha(r.boundary["read_private"](stage/item["file"],limit=LIMIT))==item["sha256"])
+        verify_destination()
+        require(os.path.samestat(sealed,stage.lstat()) and set(os.listdir(stage))==set(written),
+                "private_staging_changed","review_unpublished_private_directory")
+        for name,(identity,_) in written.items():
+            require(scratch.stamp((stage/name).lstat())==scratch.stamp(identity),
+                    "private_staging_changed","review_unpublished_private_directory")
         r.case_format["publish"](stage,target,parent=parent,expected=sealed)
     return records
 

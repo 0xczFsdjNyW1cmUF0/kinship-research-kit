@@ -11,7 +11,7 @@ import sys
 import threading
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import test_project_flow
 import test_search_once
@@ -445,6 +445,158 @@ class Sessions(unittest.TestCase):
             result=self.prepare([req],"--into",packet_dir,rc=2)
             self.assertEqual(result["error"],"protected_destination")
             self.assertEqual(list(dest.iterdir()),[dest/marker])
+
+    def test_scoped_packet_destination(self):
+        own,reader,foreign,clone=(self.home/x for x in ("own","reader","foreign","clone"))
+        self.cli("store","scratch",own,"--json")
+        self.cli("store","scratch",reader,"--reader","r1","--json")
+        with patch.object(self,"work",self.home/"second"):
+            self.cli("init")
+            self.cli("store","scratch",foreign,"--json")
+        mark,=own.iterdir()
+        clone.mkdir(mode=0o700)
+        (clone/mark.name).mkdir(mode=0o700)
+        nested=own/"sub"
+        nested.mkdir(mode=0o700)
+        req=self.request_for(1)[0]
+        for folder in (reader,foreign,clone,nested):
+            with self.subTest(folder=folder.name):
+                dest=folder/"packets"
+                refused=self.prepare([req],"--into",dest,rc=2)
+                self.assertEqual(refused["error"],"protected_destination")
+                self.assertFalse(dest.exists())
+        self.cli("store","scratch",own/"inner","--json",rc=1)
+        self.cli("case","export",own/"export",rc=1)
+        self.assertFalse((own/"inner").exists())
+        self.assertFalse((own/"export").exists())
+        info=self.prepare([req],"--into",own/"packets",profile=True)
+        self.assertEqual(len(info["deliveries"]),1)
+
+    def test_old_scratch_receipt_allows_cleanup_only_for_its_case(self):
+        app=SimpleNamespace(**runpy.run_path(str(test_drift.CODE/"toolkit.py")))
+        r=app.load("research",self.work)
+        path=self.home/"legacy"
+        path.mkdir(mode=0o700)
+        mark=path/(".krk-scratch-"+"a"*32)
+        mark.mkdir(mode=0o700)
+        def identity(p):
+            info=p.lstat()
+            return [info.st_dev,info.st_ino]
+        old=mark.lstat()
+        plan=["remove_empty_scratch_v1",r.workspace_id(),str(path),identity(path.parent),
+              identity(path),mark.name,identity(mark),old.st_ctime_ns,old.st_mtime_ns]
+        receipt=sha256(json.dumps(plan).encode()).hexdigest()
+        result=self.prepare([self.request_for(1)[0]],"--into",path/"packets",rc=2)
+        self.assertEqual(result["error"],"protected_destination")
+        self.cli("store","scratch",path,"--inspect","--receipt",receipt,"--json")
+        self.cli("store","scratch",path,"--cleanup",receipt,"--json",profile=True)
+        self.assertFalse(path.exists())
+
+    def test_packet_scope_checked_before_writes_and_after_readback(self):
+        app=SimpleNamespace(**runpy.run_path(str(test_drift.CODE/"toolkit.py")))
+        r=app.load("research",self.work)
+        packets=[dict(reader="r",pages=[{}],ready=True,next_action="review")]
+        read,write=r.boundary["read_private"],r.boundary["write_child"]
+        for when in ("before","after","replaced","ordinary"):
+            with self.subTest(when=when):
+                folder=self.home/when
+                if when=="ordinary":
+                    folder.mkdir(mode=0o700)
+                else:
+                    self.cli("store","scratch",folder,"--json")
+                    mark,=folder.iterdir()
+                dest=folder/"packets"
+                args=SimpleNamespace(into=str(dest),skill_root=None,brief=False)
+                changed=[]
+                def guard():
+                    if not changed and when=="before":
+                        mark.rename(self.home/"moved")
+                        changed.append(when)
+                    elif not changed and when=="ordinary":
+                        (folder/".KrK-sCrAtCh-late").mkdir(mode=0o700)
+                        changed.append(when)
+                def readback(path,**opts):
+                    data=read(path,**opts)
+                    if Path(path).name=="reader-0001.json":
+                        if when=="after":
+                            (mark/"unexpected").touch()
+                        elif when=="replaced":
+                            mark.rename(self.home/"old-marker")
+                            mark.mkdir(mode=0o700)
+                        changed.append(when)
+                    return data
+                with patch.dict(r.boundary,read_private=readback,write_child=Mock(wraps=write)):
+                    with self.assertRaisesRegex(research_session.Stop,"protected_destination"):
+                        research_session.publish(args,r,app,packets,guard)
+                    self.assertEqual(r.boundary["write_child"].call_count,int(when in ("after","replaced")))
+                self.assertEqual(changed,[when])
+                self.assertFalse(dest.exists())
+                self.assertFalse(list(folder.glob(".krk-reader-stage-*")))
+
+    def test_identical_replacement_of_staged_packet_is_not_delivered_or_deleted(self):
+        app=SimpleNamespace(**runpy.run_path(str(test_drift.CODE/"toolkit.py")))
+        r=app.load("research",self.work)
+        dest=self.home/"packets"
+        args=SimpleNamespace(into=str(dest),skill_root=None,brief=False)
+        read=r.boundary["read_private"]
+        replaced=[]
+        def readback(path,**opts):
+            data=read(path,**opts)
+            if path.name=="reader-0001.json":
+                path.rename(self.home/"old")
+                path.write_bytes(data)
+                replaced.append(path)
+            return data
+        packets=[dict(reader="r",pages=[{}],ready=True,next_action="review")]
+        with patch.dict(r.boundary,read_private=readback):
+            with self.assertRaisesRegex(research_session.Stop,"private_staging_changed"):
+                research_session.publish(args,r,app,packets,lambda:None)
+        self.assertFalse(dest.exists())
+        copy,=replaced
+        self.assertEqual(copy.read_bytes(),(self.home/"old").read_bytes())
+
+    def test_temp_ancestor_never_hides_partial_case_from_packets(self):
+        for i,key in enumerate(("Claims-Register.csv","Registers/SEARCH-LOG.CSV")):
+            folder=self.home/f"out-{i}"
+            self.cli("store","scratch",folder,"--json")
+            tmp=folder/"tmp"
+            tmp.mkdir(mode=0o700)
+            if i:
+                (folder/"Registers").mkdir(mode=0o700)
+            (folder/key).write_bytes(b"synthetic partial case")
+            dest=folder/"packets"
+            before=set(folder.iterdir())
+            for value in (tmp,folder):
+                with self.subTest(key=key,tmp=value),patch.dict(os.environ,TMPDIR=str(value)):
+                    result=self.prepare([self.request_for(1)[0]],"--into",dest,rc=2)
+                    self.assertEqual(result["error"],"protected_destination")
+                    self.assertNotIn("deliveries",result)
+                    self.assertEqual(before,set(folder.iterdir()))
+
+    def test_extra_file_after_packet_readback_blocks_before_rename(self):
+        app=SimpleNamespace(**runpy.run_path(str(test_drift.CODE/"toolkit.py")))
+        r=app.load("research",self.work)
+        dest=self.home/"packets"
+        args=SimpleNamespace(into=str(dest),skill_root=None,brief=False)
+        read=r.boundary["read_private"]
+        injected=[]
+        def readback(path,**opts):
+            data=read(path,**opts)
+            if path.name=="reader-0001.json":
+                other=path.with_name("extra.json")
+                other.write_bytes(b"another writer")
+                injected.append(other)
+            return data
+        packets=[dict(reader="r",pages=[{}],ready=True,next_action="review")]
+        rename=Mock(wraps=r.case_format["publish"])
+        with patch.dict(r.boundary,read_private=readback),patch.dict(r.case_format,publish=rename):
+            with self.assertRaisesRegex(research_session.Stop,"private_staging_changed"):
+                research_session.publish(args,r,app,packets,lambda:None)
+        rename.assert_not_called()
+        self.assertFalse(dest.exists())
+        other,=injected
+        self.assertEqual(other.read_bytes(),b"another writer")
+        self.assertEqual(list(other.parent.iterdir()),[other])
 
     def test_scope_and_output_boundary(self):
         one,two=(self.request_for(i)[0] for i in (1,2))

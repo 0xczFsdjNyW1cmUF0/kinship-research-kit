@@ -120,7 +120,7 @@ A local plan never grants network access. Record an inaccessible source as block
 
 **Three different jobs.** Use `store search-session` for text retrieval, `project migrate --session` to check incoming materials, and `research prepare --session` to compare proposed searches with existing work. The last command shares one verified snapshot for up to 32 independent requests, including all their pages. It runs locally once. It has no background server.
 
-With one checked case open, create a private directory per reader and one for the coordinator using `store scratch NEW --json`. Use absolute paths outside all cases. Save the following fictional request as `requests.json` in the coordinator's directory. Replace the claim and subject with actual IDs of the same case.
+Open one checked case. Use `store scratch READER --reader alpha --json` for a reader and `store scratch COORD --json` for the coordinator. Give each reader a separate label and directory. Use fresh absolute paths outside all cases. Save the following fictional request as `requests.json` in the coordinator's directory. Replace the claim and subject with actual IDs of the same case.
 
 ```json
 {
@@ -138,7 +138,7 @@ With one checked case open, create a private directory per reader and one for th
 python3 -IB -X utf8 toolkit.py --profile "$PROFILE" research prepare --session --progress --into "$NEW" --json < requests.json
 ```
 
-Add one object per question using a unique ASCII reader label. For authorized registered files set `registered` to `true` in the relevant objects and add `--registered`. Keep `NEW` under the coordinator's private directory. Read the status on stderr while waiting. A pending check never establishes novelty. For one request without `--into` read `packet` and `packet_sha256` from stdout.
+Add one object per question using a unique ASCII reader label. For authorized registered files set `registered` to `true` in the relevant objects and add `--registered`. Set `NEW` to a new direct child of the coordinator's private directory, for example `COORD/packets`. Old receipts still work for inspection and cleanup. Use a fresh coordinator directory for delivery. Keep full exports outside scratch. Read the status on stderr while waiting. A pending check never establishes novelty. For one request without `--into` read `packet` and `packet_sha256` from stdout.
 
 1. Check `deliveries`, file bytes against `sha256` and each packet's reader, revision, claim and plan. Distribute only that reader's packet. A label does not authenticate anyone. Stop on restrictions, changed hashes or overlapping assignments. An exit 2 packet can explain a problem. It cannot grant access. Examine `repeat_check` and `local_evidence` including every page, prior event, gap and conflicting source. A source may be unavailable even when its historical entries survive.
 2. With separate page calls, preserve `--registered` when selected, the original plan on stdin and the workspace and skill selection. Check the same `revision` and `review_sha256` throughout. Follow the returned `next_page_argv` exactly. Retain each `page_sha256` once in order. Never merge pages on `inventory_changed`, `workspace_changed_during_scan`, `revision_changed`, `review_changed` or `incomplete_page_chain`. Stop and review the indicated change before starting over.
