@@ -2,6 +2,37 @@
 
 Command measurements count response tokens. Blind trials with session counters also report total agent tokens. Neither measures billed cost, downloads avoided or time to prove a relationship. Keep private files, paths, names, IDs, hashes of evidence and raw results out of reports.
 
+## Two shifts on one question
+
+Four agents worked in two pairs on one synthetic case with ex-ussr-kinship-research 1.91.0. Each second agent received the saved work from the first. They chose their commands without the answer key or a suggested sequence. General project instructions already mentioned Kit, so the trial tests an unfamiliar task and the handoff. It cannot establish how a first-time user would discover Kit.
+
+1. Retrieve the first 40 entries of a 127-entry index. Extend to 85 and stop. Save the findings and exclusions for another reader.
+2. Answer the repeated question from local evidence. Complete the remaining 42 entries and check 47 entries from a different index. Return reasons, source files, record IDs, archival references and frames.
+
+We used the skill's collector with a deterministic offline response in place of its network transport. Both pairs completed all six tasks with reasons, retained all 174 distinct entries, linked all four leads to the correct records and excluded two namesakes. Both left one uncertain reading for a person. Neither repeated an entry or made a false identification. The skill already supports saved results. Kit additionally checked case and reader scope, saved four partial index searches and kept the four pending exports visible. The test required unchanged input registers. No index hit counted as a page read.
+
+### Time to run the workflows
+
+We replayed the two agent-written workflows in alternating order on a shared Debian x86-64 VM. Each replay started with a fresh equivalent case. Setup and the initial Kit import and restore are outside the timed interval. Each time combines the two shifts. The counts cover direct command invocations from the scripts, including the offline collector. They exclude nested subprocesses.
+
+| Workflow | Median of four replays | Direct commands | Repeated entries | Leads with complete references |
+|---|---:|---:|---:|---:|
+| Skill alone | 1.89 s | 10 | 0 | 4/4 |
+| Skill with Kit | 49.74 s | 82 | 0 | 4/4 |
+
+The assisted workflow ran checks, prepared assignments, saved receipts and checked the handoff. The skill-only workflow used files for much of this work. The time difference includes these choices. It cannot be attributed to an individual Kit command. In an additional check outside the timing, Kit accepted two earlier receipts for the local answer, rejected a different reader and gave no new coverage for that answer.
+
+### Agent work to prepare the workflows
+
+These are the sums of the two agent sessions in each arm, measured once. Input includes cached input. Output includes reasoning where reported. Active time sums agent turns and excludes waits between turns. The assisted pair corrected one assumption about the collector's result type after seeing the returned format. The counters include that correction. Replays use the corrected workflow.
+
+| Workflow | Active seconds | Input | Cached input | Output | Total | Total less cached input |
+|---|---:|---:|---:|---:|---:|---:|
+| Skill alone | 370.72 | 1,601,297 | 1,488,258 | 15,279 | 1,616,576 | 128,318 |
+| Skill with Kit | 794.94 | 6,871,189 | 6,660,443 | 31,103 | 6,902,292 | 241,849 |
+
+A shorter search response can save context when the alternative is to open entire files. That comparison uses [fixed search inputs](benchmark.json). Here, the skill-only pair finished sooner and used fewer tokens even after subtracting cached input. One pair per workflow cannot predict total cost for another investigation.
+
 ## Checking 24 search plans
 
 We gave two fresh agents the same 24 fictional plans and identical copies of five CSV registers. The 26-row search log included 25 structured events exported from Kit and one older entry without a subject. Both sides had the same SQLite projection built by the skill, version 1.84.0. The Kit side also had a current index and a checked store. This tests reuse of existing structured research. A directory of unreviewed notes will not give these results.

@@ -12,15 +12,15 @@ Use Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-u
 
 **Spend tokens on the next question.** Send `{"claim":"C1"}` to `investigate --registered` for supporting and conflicting evidence. For related claims use `investigate --visit --registered --ids-only --rollup --claims C1 C2` on a reviewed case. One visit checks up to 100 claims, groups their search history and previews the handoff. Expand the relevant pages only. [Worked example](AGENT-SETUP.md) · [Measurements and limits](#results-on-real-data)
 
-**Check a list before splitting the work.** `research prepare --plans-stdin --json` reads up to 32 [search plans](GUIDE.en.md#coordinated-searches). One compact reply per ID shows remaining pages, contributing event IDs and access holds. Only confirmed intervals under matching conditions count.
+**Split work without losing a lead.** Check up to 32 plans together. Kit catches mismatched people before opening the archive. For a search already in progress, it can validate the skill’s saved GWAR results and show where to continue. [From assignment to handoff](GUIDE.en.md#a-shift-from-assignment-to-handoff)
 
 > **Ask your agent**
 >
-> The skill suggests checking pages 1–20 of the birth register. Have we already searched them for this person?
+> Yesterday’s search stopped at 85 results. Which records do we still need to check?
 >
 > **Example answer**
 >
-> I found two confirmed searches for this person in the same edition, with the same spelling variants. They cover pages 1–9 and 11–20. **Only page 10 remains.** One other reader has the same task, so we can coordinate before opening the volume again.
+> I verified the saved results against the same query and edition. **Continue at 86.** There are 42 entries left in this index. The hospital index adds 47 more. One candidate still needs someone to read the original scan.
 
 ## What changes in practice
 
@@ -30,11 +30,11 @@ Use Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-u
 | Find a fact | Search names, places, dates and events. Follow a GEDCOM citation to a local copy. Keep family testimony, hypotheses and contradictory readings distinct. |
 | Find the right parish | Reuse research about a settlement across families. Check its name, district, parish and registry for the event year. See which pages still need a personal search. |
 | Repair a broken link | Compare the cited document with the file behind the old checksum, recover a historical extract or reuse the same verified page. Review changes together and keep a rollback point. |
-| Avoid repeating a search | Keep the old log. Use confirmed events to identify reviewed pages and gaps. Save questions about a person, place or fonds even before you know which claim they concern. |
+| Avoid repeating a search | Recover search details from old notes with a link to the exact line. Review them before they count. Keep gaps, blocked attempts and index hits distinct from pages read in full. |
 | Avoid asking the archive twice | If you use the [request journal](MANUAL.md#archive-requests), see how many questions still await a reply. Take the journal with your case and keep correspondence out of search results. |
-| Work with several readers | [Check up to 32 plans together](GUIDE.en.md#coordinated-searches), catch overlapping assignments and give each reader a separate packet. One writer checks the receipts and records a batch for export to the skill. |
+| Work with several readers | Give each reader a private folder. Check [overlapping plans](GUIDE.en.md#coordinated-searches), unfinished pages and missing reports. Reuse an earlier receipt without recording another search. |
 | Keep working after a skill update | Kit checks the installed files offline. A version bump or an update to recognized regional guides can leave local work and data exchange available. It also fixes explicit relationship direction on import and keeps the original. |
-| Read a difficult scan | See one image at a time. Save the exact wording and uncertainty. A rejected image stays out of the queue until there is new evidence. Cached print OCR remains a lead. On a Mac, Kit prepares PDFKit automatically for PDFs with searchable text. |
+| Read a difficult scan | Group questions about the same frame. Request missing originals and route existing images to a person. Keep uncertain readings visible. For printed material, reuse OCR and extract searchable PDF text with PDFKit on a Mac. |
 | Correct a mistake | Trace affected claims and review decisions. Compare versions, keep the history and restore a verified snapshot into a separate directory. |
 
 **With a GEDCOM**, Kit catalogs supporting documents and can combine multiple trees in a separate draft. Ambiguous people stay separate. **With loose files**, it extracts leads and can build a draft GEDCOM when the records contain enough structure. Check every proposed family link. With several cases, review the selected scope. With an empty folder, point the agent to local materials or a downloaded export.
@@ -47,28 +47,30 @@ Use Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-u
 
 ## Results on real data
 
-**One archive, 89 material records.** On an isolated copy with skill 1.84.0, a reviewed migration brought verified attachments from 52 to 64. The other 25 records were references without a mandatory local file. Nine decisions came from earlier human review. All 75 exported files matched after reimport. A second review proposed no duplicate edits. Kinship still requires evidence review.
+**One archive, 89 material records.** In an earlier migration on a private copy, verified attachments rose from 52 to 64. The other 25 entries were references with no local file required. Nine decisions came from earlier human review. All 75 files matched after export and reimport. A second review proposed no duplicate edits.
 
-## What goes into the agent’s context
+## What the agent saves and what it costs
 
-**24 fictional search plans, one short reply.** In a trial with skill 1.84.0, Kit returned the remaining intervals and event IDs in **826 tokens**. The skill’s coverage report used **6,075 tokens** and required a separate calculation. Both workflows found 9 repeats, 3 holds and 12 open searches. For this small log the skill plus that calculation was faster, 0.30 s versus 1.14 s.
+**On 50,000 synthetic files, five questions took 5.93 s in one verified session versus 9.82 s for five scans.** For a separate two-term search, the Kit response used 889 tokens versus 5,071 for whole matching files, about 82% less. Matching lines alone used 717. These figures measure what the agent reads at that step.
 
-**What the whole task cost.** In one blind trial both agents got all 24 answers right. The skill alone took 30 s and 115,196 total tokens. With Kit it took 55 s and 267,399 tokens, including setup checks and a second pass over the log. A shorter reply only helps if the agent can use it without rereading everything. [Method and limits](examples/research-benchmark.md#checking-24-search-plans)
+**Two shifts, one interrupted search.** The skill already resumes a saved search. In a six-task trial with skill 1.91.0, both workflows retrieved 174 index entries once, found all four leads and kept two namesakes out. Kit also recorded four search receipts and flagged the outstanding export. An index match earned no credit for reading a scan.
+
+**The extra checks cost time.** Replaying both shifts took 1.89 s with the skill alone and 49.74 s with Kit. The agents preparing the workflows used 1.62 million and 6.90 million tokens respectively, including cached input. This small trial showed no overall token saving. [Timing, token counts and test limits](examples/research-benchmark.md#two-shifts-on-one-question)
 
 <details>
-<summary>Reproduce the file search comparison on 1,000 to 50,000 documents</summary>
+<summary>Compare search time and response size on 1,000 to 50,000 documents</summary>
 
-We tested a local build based on Kit RC.5 with skill 1.91.0 on a shared Debian x86-64 VM. We ran two known terms in a single pass and five questions in sequence. The first three columns after the file count show response tokens including the same skill output. Times are median milliseconds over two runs, including startup and Kit verification. Each method returned the same matches. Index creation is excluded.
+We measured RC.6 with the same skill 1.91.0 output on a shared Debian x86-64 VM. We searched for two terms together, then asked five questions in sequence. The first three figures after the file count are response tokens. Times are median milliseconds over two runs including startup and verification. We excluded index creation and checked that the matches agreed.
 
 | Files | Full files | Lines | Kit | Scan | Kit batch | 5 scans | Kit session |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 63 | 292 | 383 | 438 |
-| 10000 | 5071 | 717 | 889 | 397 | 1597 | 2100 | 1580 |
-| 50000 | 5071 | 717 | 889 | 1903 | 5655 | 9141 | 6567 |
+| 1000 | 4951 | 711 | 877 | 94 | 416 | 350 | 428 |
+| 10000 | 5071 | 717 | 889 | 332 | 1328 | 2622 | 1761 |
+| 50000 | 5071 | 717 | 889 | 1901 | 5560 | 9823 | 5931 |
 
-<!-- KRK benchmark 0.1.0-rc.5 -->
+<!-- KRK benchmark 0.1.0-rc.6 -->
 
-For five follow-up questions across 50,000 files, a verified Kit session took **6.57 s versus 9.14 s** for direct scans, saving 28.2% of the time. At 10,000 files it saved 24.8%. Direct scans won at 1,000 files and for two terms known in advance at every size. Kit used **about 82% fewer response tokens** than sending whole matching files. Returning only matching lines cost even fewer tokens. Kit also reports the revision and checks whether each matching file has changed. Results depend on the machine, load and archive. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
+For five follow-ups, the verified session saved **33% on 10,000 files and 40% on 50,000**. Scanning was quicker on 1,000 files and for two terms together at all three sizes. Kit checks the revision and the matching files. Results vary with hardware, load and archive contents. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
 
 </details>
 
@@ -118,4 +120,4 @@ Run `store status --live`. Review differences privately with the writer using th
 
 </details>
 
-**RC.5 in local testing** · Register formats for skill versions 1.80.0 through 1.91.0 · Standalone local search · Windows experimental · [Security](SECURITY.md) · [MIT](LICENSE)
+**RC.6 in local testing** · Skill register formats 1.80.0 through 1.91.0 · Standalone local search · Windows experimental · [Security](SECURITY.md) · [MIT](LICENSE)
