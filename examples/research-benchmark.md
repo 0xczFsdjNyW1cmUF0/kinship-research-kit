@@ -15,13 +15,13 @@ We also replayed the same scripts against a second response that the agents had 
 
 ### Time to run the workflows
 
-Each agent wrote one script. We replayed each pair’s scripts six times in rotating order on one shared Debian x86-64 VM with Python 3.13.5 and SQLite 3.46.1. Every replay used a fresh case. Times include both scripts, command startup, checks and output. Initial setup, import, independent scoring, agent drafting and the scheduler queue are outside this timer. We measured the separate commands at `f38698d` and the [shift protocol](../SHIFT.md) at `4e9c93a`.
+Each agent wrote one script. The shift pair used `4e9c93a` to draft theirs. After correcting delivery to the coordinator folder, we replayed the same scripts unchanged. We timed each pair’s scripts six times in rotating order on one shared Debian x86-64 VM with Python 3.13.5 and SQLite 3.46.1. Every replay used a fresh case. Times include both scripts, command startup, checks and output. Initial setup, import, independent scoring, agent drafting and the scheduler queue are outside this timer. We measured the separate commands at `f38698d` and the [shift protocol](../SHIFT.md) at `56515f9`.
 
 | Workflow | Median s | Range s | Direct commands | Kit starts | Protocol messages | Operations |
 |---|---:|---:|---:|---:|---:|---:|
-| Skill alone | 1.49 | 1.24–1.87 | 8 | 0 | 0 | 8 |
-| Skill + Kit, separate commands | 49.31 | 48.05–50.19 | 76 | 68 | 0 | 76 |
-| Skill + Kit, shift protocol | 29.38 | 26.15–31.24 | 9 | 2 | 20 | 27 |
+| Skill alone | 1.72 | 1.41–1.92 | 8 | 0 | 0 | 8 |
+| Skill + Kit, separate commands | 53.05 | 52.68–53.88 | 76 | 68 | 0 | 76 |
+| Skill + Kit, shift protocol | 30.32 | 27.33–30.73 | 9 | 2 | 20 | 27 |
 
 Direct commands count processes launched by the scripts, including all four offline collector calls. They exclude nested subprocesses. For operations, each protocol message replaces the count of its enclosing process start. This counts explicit preparations, previews and confirmations even when they share one process. Opening a shift runs the self-test and live checks. A write still needs its reviewed digest and a fresh check. An outstanding CSV reconciliation keeps the shift open.
 
@@ -35,7 +35,9 @@ Each row sums two agents, once, including all corrections. The six timed replays
 | Skill + Kit, separate commands | 63 | 841.035 | 5,715,108 | 5,476,615 | 32,464 | 5,747,572 | 270,957 |
 | Skill + Kit, shift protocol | 52 | 693.174 | 3,988,161 | 3,819,309 | 28,041 | 4,016,202 | 196,893 |
 
-For these two Kit pairs, the shift workflow used 88.2% fewer direct commands and 30.1% fewer total tokens. The skill alone had the shortest runtime and the lowest overall token use. In a separate pilot, both agents assumed a hit’s row type must match the requested collection. With their two corrections, the pilot used 4,754,258 tokens. We clarified the distinction between the requested collection and the row type, then used a fresh pair for the shift column. Individual choices and cache reuse affect these results. One pair per workflow cannot predict a typical saving. The [separate retrieval benchmark](benchmark.json) measures response size for a single step.
+For these two Kit pairs, the shift scripts made 88.2% fewer direct command calls and took 42.8% less time. During preparation the shift pair used 17.5% fewer tool calls and 30.1% fewer total tokens (27.3% excluding cached input). The skill alone had the shortest runtime and the lowest overall token use. One pair per workflow cannot establish typical savings across agents or cases.
+
+In a separate pilot, both agents assumed a hit’s row type must match the requested collection. With their two corrections, the pilot used 4,754,258 tokens. We clarified the distinction between the requested collection and the row type, then used a fresh pair for the shift column. Individual choices and cache reuse affect these results. The [separate retrieval benchmark](benchmark.json) measures response size for a single step.
 
 ## Checking 24 search plans
 

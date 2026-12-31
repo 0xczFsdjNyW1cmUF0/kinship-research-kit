@@ -51,11 +51,11 @@ Use Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-u
 
 ## What the agent saves and what it costs
 
-**On 50,000 synthetic files, five questions took 6.72 s in one verified search session versus 9.36 s for five scans.** For a separate two-term search, the Kit response used 889 tokens versus 5,071 for whole matching files, about 82% less. Matching lines alone used 717. These figures measure what the agent reads at that step.
+**On 50,000 synthetic files, five questions took 6.77 s in one verified search session versus 9.61 s for five scans.** For a separate two-term search, the Kit response used 889 tokens versus 5,071 for whole matching files, about 82% less. Matching lines alone used 717. These figures measure what the agent reads at that step.
 
 **Two shifts, one interrupted search.** The skill already resumes a saved search. In a six-task trial with skill 1.91.0, both workflows retrieved 174 index entries once, found all four leads and kept two namesakes out. Kit also recorded four search receipts, queued a request for the missing original and flagged the outstanding CSV reconciliation. No index hit counted as a page read.
 
-**What the checks cost.** Across both shifts the scripts launched 8 processes with the skill alone (median 1.49 s) and 9 with Kit (29.38 s). Two Kit processes handled 20 messages. To prepare the scripts, the agents made 25 and 52 tool calls respectively and used 1.43 million and 4.02 million tokens including cached input. [What we counted](examples/research-benchmark.md#two-shifts-on-one-question)
+**What the checks cost.** Across both shifts the scripts launched 8 processes with the skill alone (median 1.72 s) and 9 with Kit (30.32 s). Two Kit processes handled 20 messages. To prepare the scripts, the agents made 25 and 52 tool calls respectively and used 1.43 million and 4.02 million tokens including cached input. [What we counted](examples/research-benchmark.md#two-shifts-on-one-question)
 
 <details>
 <summary>Compare search time and response size on 1,000 to 50,000 documents</summary>
@@ -64,13 +64,13 @@ We measured RC.6 with the same skill 1.91.0 output on a shared Debian x86-64 VM.
 
 | Files | Full files | Lines | Kit | Scan | Kit batch | 5 scans | Kit session |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 93 | 402 | 412 | 506 |
-| 10000 | 5071 | 717 | 889 | 379 | 1242 | 1853 | 1640 |
-| 50000 | 5071 | 717 | 889 | 2333 | 5836 | 9362 | 6722 |
+| 1000 | 4951 | 711 | 877 | 93 | 449 | 401 | 475 |
+| 10000 | 5071 | 717 | 889 | 383 | 1509 | 2237 | 1578 |
+| 50000 | 5071 | 717 | 889 | 1904 | 5937 | 9613 | 6768 |
 
 <!-- KRK benchmark 0.1.0-rc.6 -->
 
-For five follow-ups, the verified session saved **11% on 10,000 files and 28% on 50,000**. Scanning was quicker on 1,000 files and for two terms together at all three sizes. Kit checks the revision and the matching files. Results vary with hardware, load and archive contents. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
+For five follow-ups, the verified session saved **29% on 10,000 files and 30% on 50,000**. Scanning was quicker on 1,000 files and for two terms together at all three sizes. Kit checks the revision and the matching files. Results vary with hardware, load and archive contents. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
 
 </details>
 
