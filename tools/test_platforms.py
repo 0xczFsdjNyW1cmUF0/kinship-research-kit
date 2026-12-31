@@ -121,6 +121,51 @@ class Platforms(unittest.TestCase):
         run(False)
         run(True)
 
+    def test_worker_modules_release_prior_state_and_keep_network_denied(self):
+        # The audit hooks of an isolated CLI must stay active without holding
+        # a copy of every workspace and old module for the rest of the shift.
+        exercise=r"""
+import gc,runpy,sys,weakref
+from pathlib import Path
+attempts=[]
+def observe(event,args):
+    if event=="sys.addaudithook":
+        attempts.append(event)
+sys.addaudithook(observe)
+app=runpy.run_path(sys.argv[1])
+load=app['load']
+before=len(attempts)
+refs=[]
+for name,attr in [('local_index','inventory'),('research','read')]*3:
+    fresh=load(name,Path.cwd())
+    refs.append(weakref.ref(getattr(fresh,attr)))
+    del fresh
+    gc.collect()
+    for event in ('socket.__new__','socket.getaddrinfo','socket.connect'):
+        try:
+            sys.audit(event)
+        except PermissionError:
+            continue
+        raise AssertionError('missing offline guard')
+assert not any(f() for f in refs), 'previous visit state retained'
+assert len(attempts)==before, 'accumulating duplicate network guards'
+# Simulate a missing response to the private guard challenge only.
+real=sys.audit
+def missing(event,*args):
+    if event!='krk.offline_guard':
+        real(event,*args)
+sys.audit=missing
+try:
+    load('research',Path.cwd())
+except PermissionError:
+    pass
+else:
+    raise AssertionError('missing hook response did not stop the loader')
+"""
+        proc=subprocess.run([sys.executable,"-IB","-X","utf8","-c",exercise,CODE/"toolkit.py"],
+                            capture_output=True)
+        self.assertEqual(proc.returncode,0,proc.stderr)
+
     def test_isolated_skill_home(self):
         from unittest.mock import patch
         outer = dict(HOME="outside", USERPROFILE="outside", KRK_SKILL_ROOT="outside")

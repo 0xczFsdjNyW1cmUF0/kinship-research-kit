@@ -3,7 +3,10 @@ import sys
 def offline(event,args):
     if event.startswith("socket."):
         raise PermissionError("offline")
-sys.addaudithook(offline)
+if "_guarded_dependencies" in globals():
+    _sqlite_guard,boundary=_guarded_dependencies()
+else:
+    sys.addaudithook(offline)
 import contextlib
 import io, itertools, tempfile, unicodedata
 import argparse, datetime, hashlib, json, os, re, sqlite3, stat, zipfile
@@ -11,9 +14,10 @@ from pathlib import Path
 from contextlib import closing,contextmanager
 
 import runpy
-_sqlite_guard=runpy.run_path(str(Path(__file__).resolve().with_name('private_sqlite.py')))
+if "_guarded_dependencies" not in globals():
+    _sqlite_guard=runpy.run_path(str(Path(__file__).resolve().with_name('private_sqlite.py')))
+    boundary=runpy.run_path(str(Path(__file__).resolve().with_name('boundary.py')))
 open_private_db=_sqlite_guard['open_private_db']
-boundary=runpy.run_path(str(Path(__file__).resolve().with_name('boundary.py')))
 
 if __name__ == '__main__' and 'WORKSPACE' not in globals():
     raise SystemExit('Use toolkit.py')

@@ -25,6 +25,8 @@ import zipfile
 def offline(event, args):
     if event.startswith("socket."):
         raise PermissionError("network disabled")
+    if event=="krk.offline_guard" and len(args)==2 and args[0] is offline:
+        args[1].append(True)
 
 
 sys.addaudithook(offline)
@@ -34,7 +36,6 @@ TOOLS = CODE / "tools"
 KIT_VERSION = "0.1.0-rc.6"
 CASE_FORMATS = tuple(f"1.{minor}.0" for minor in range(79,92))
 RESEARCH_SKILL = "ex-ussr-kinship-research"
-boundary = {} if sys.argv[1:2] in (["doctor"], ["versions"]) else runpy.run_path(str(TOOLS / "boundary.py"))
 MARK = ".toolkit-v1"
 GUARD = ".research-ui-guard"
 
@@ -59,8 +60,23 @@ def load(name, root):
     spec = importlib.util.spec_from_file_location(name,path,loader=ToolLoader(name,str(path)))
     module = importlib.util.module_from_spec(spec)
     module.WORKSPACE = root
+    if name in ("research","local_index"):
+        module._guarded_dependencies=_guarded_dependencies
     spec.loader.exec_module(module)
     return module
+
+
+def _guarded_dependencies():
+    # A Python audit hook remains attached for the interpreter's lifetime.
+    # Require the CLI's actual live hook, never a flag carried in workspace data.
+    proof=[]
+    sys.audit("krk.offline_guard",offline,proof)
+    if proof!=[True]:
+        raise PermissionError("offline guard unavailable")
+    return vars(load("private_sqlite",CODE)),vars(load("boundary",CODE))
+
+
+boundary = {} if sys.argv[1:2] in (["doctor"], ["versions"]) else vars(load("boundary",CODE))
 
 
 def checked_path(text):
