@@ -18,7 +18,8 @@ def bindings(db,r):
         if not key.startswith("@krk-search-receipt-"):
             continue
         data=json.loads(card["summary"],object_pairs_hook=r.unique_object)
-        out[data["key"]]=dict(receipt=key,version=vid,binding=data.get("binding"))
+        out[data["key"]]=dict(receipt=key,version=vid,binding=data.get("binding"),
+                              artifacts=data["meta"]["artifact_ids"],receipt_sha256=r.sha(card["summary"].encode()))
     return out
 
 
@@ -27,12 +28,17 @@ def visible(r,key,raw):
             not key.casefold().startswith("krk-extracts/") or r.case_format["searchable_excerpt"](raw))
 
 
-def inputs(db,r,since,retired=()):
+def inputs(db,r,since,retired=(),*,only=None):
     """Include new occurrences only. Compare against the actual predecessor even at the boundary."""
     sql="""select v.path,v.id,v.digest,v.body,v.kind,v.stamp,c.id
-           from versions v join current c on c.path=v.path where v.id>? order by v.id"""
+           from versions v join current c on c.path=v.path where v.id>?"""
     continuity={}
-    for key,vid,digest,raw,kind,stamp,head in db.execute(sql,(since,)):
+    if only is None:
+        rows=db.execute(sql+" order by v.id",(since,))
+    else:
+        selected=sql+" and v.path=? order by v.id"
+        rows=(row for name in sorted(only) for row in db.execute(selected,(since,name)))
+    for key,vid,digest,raw,kind,stamp,head in rows:
         if key in retired:
             continue
         if kind!="markdown":

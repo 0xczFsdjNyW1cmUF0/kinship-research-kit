@@ -265,8 +265,8 @@ def refresh_index(r,app,*,check_sources=None):
                 idx.refresh(db,check_sources=check_sources)
 
 
-def verified_index(r,app):
-    return app.load("onboard_check",r.ROOT).index_status(r,app)["verified"]
+def verified_index(r,app,guards=None):
+    return app.load("onboard_check",r.ROOT).index_status(r,app,guards=guards)["verified"]
 
 
 def after_write(r,app,recheck,report):
@@ -531,10 +531,11 @@ def research(a,action,r,app,guard,report,finish,policy_sha256):
 
 def close_project(a,r,app,report,rev,pending,check,finish):
     handoff=app.load("shift_handoff",r.ROOT)
+    guards=app.load("shift",r.ROOT)
     details=digest=last_check=None
     if a.since is not None:
         try:
-            details,digest,last_check=handoff.collect(a,r,app,check,a.shift_policy,expected=rev)
+            details,digest,last_check=handoff.collect(a,r,app,check,a.shift_policy,expected=rev,guards=guards)
         except (ValueError,OSError,sqlite3.Error,RecursionError,KeyError,TypeError):
             return finish("review_shift_inputs",2)
         if a.revision is not None and digest!=a.review_shift:
@@ -558,7 +559,6 @@ def close_project(a,r,app,report,rev,pending,check,finish):
         app.load("onboard",r.ROOT).checked_output(str(a.export),r,app)
     stable()
     r.private(r.ARCH)
-    guards=app.load("shift",r.ROOT)
     workspace=r.workspace_id()
     with closing(r.connect(r.DB)) as db, redirect_stdout(io.StringIO()):
         if details is None:
@@ -588,15 +588,16 @@ def close_project(a,r,app,report,rev,pending,check,finish):
             if not report["backup_verified"]:
                 raise ValueError("snapshot unavailable")
             # Inventory may change while hashing the backup, without a new revision.
-            report["index_verified"] = verified_index(r,app)
+            index_guards=[]
+            report["index_verified"] = verified_index(r,app,index_guards)
             if details is None:
                 check()
-                handoff.final_store(r,guards,workspace,rev,dbpin,retired)
+                handoff.final_store(r,guards,workspace,rev,dbpin,retired,index_guards)
             elif pending:
-                last_check()
+                last_check(index_guards)
     except (OSError,ValueError,sqlite3.Error) as exc:
         report.pop("handoff",None)
-        report.update(closed=False,ready=False,backup_verified=False)
+        report.update(closed=False,ready=False,backup_verified=False,index_verified=False)
         if isinstance(exc,guards.Refused) or str(exc).startswith("drift total="):
             return finish("review_changed_handoff",2)
         return finish("check_backup",2)
@@ -613,7 +614,7 @@ def close_project(a,r,app,report,rev,pending,check,finish):
             handoff.publish(a,r,app,report,path,details,digest,last_check)
         except (OSError,ValueError,sqlite3.Error):
             report.pop("handoff",None)
-            report.update(ready=False,closed=False,backup_verified=False)
+            report.update(ready=False,closed=False,backup_verified=False,index_verified=False)
             return finish("review_changed_handoff",2)
     return finish("reconcile_export" if pending else "closed",2 if pending else 0)
 

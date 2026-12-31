@@ -62,6 +62,8 @@ Use the [shift procedure](GUIDE.en.md#a-shift-from-assignment-to-handoff) when r
 - Retain the skill's original GWAR checkpoint. Use `research checkpoint` to review a continuation on a copy. Kit cannot grant access. Record completed attempts with their observed time, method, range, omissions and event ID. Use `research recover` for previous notes and `research readings` for uncertain frames. A human must review an ambiguous original.
 - Keep a task list with reader, claim or question, actual event IDs, status and reason. Preview `project handoff --since N --shift-stdin --json`. Reconcile all results, including late arrivals. Review `project close` with the same scope and preserve its receipt. A closed case can have open searches. Do not count unreported tasks as negative findings.
 
+**If you answered from a previous shift**, cite its verified `reuse_sha256` in the task’s `reuse` array with `status` set to `reused`, an empty `events` list and your reason. Inspect the prior result, limits and conditions. A local citation never creates another search or adds coverage.
+
 **If the active CSV must stay unchanged**, keep the verified export in a new private directory. A confirmed close can then exit 2 with `next_action=reconcile_export`. Save the handoff and any verified backup, leave closure pending and give the writer the export hash and outstanding event IDs. Never record the events again to clear this status. [Details and an interrupted shift](GUIDE.en.md#a-shift-from-assignment-to-handoff).
 
 ## Related claims in one read-only visit

@@ -33,20 +33,27 @@ def read_tasks(a,r,s):
     return data
 
 
-def tasks(data,r,s,events):
+def tasks(data,r,s,events,prior):
     seen=set()
     used=set()
     rows=[]
     claimed=Counter()
     for item in data.get("tasks",[]):
         required={"id","reader","events","status"}
-        s.require(required<=item.keys()<=required|{"claim","question","reason","planned_at"}
+        s.require(required<=item.keys()<=required|{"claim","question","reason","planned_at","reuse"}
                   and (("claim" in item)!=("question" in item)),"invalid_task")
         for field in ("id","reader","claim","question"):
             if field in item:
                 r.events["identifier"](item[field],r.UNSAFE_CARD)
         s.require(item["id"] not in seen and item["status"] in
-                  ("reported","quota","partial","blocked","assigned","cancelled","interrupted"),"invalid_task")
+                  ("reported","quota","partial","blocked","assigned","cancelled","interrupted","reused"),"invalid_task")
+        if item["status"]=="reused":
+            refs=item.get("reuse")
+            s.require(item["events"]==[] and isinstance(refs,list) and refs
+                      and all(isinstance(pin,str) and re.fullmatch("[a-f0-9]{64}",pin) for pin in refs)
+                      and len(refs)==len(set(refs)),"invalid_reuse")
+        else:
+            s.require("reuse" not in item,"invalid_reuse")
         seen.add(item["id"])
         if item["status"]!="reported" or "reason" in item:
             r.events["text"](item.get("reason"),r.UNSAFE_CARD)
@@ -56,6 +63,15 @@ def tasks(data,r,s,events):
     for item in data.get("tasks",[]):
         ids=set(item["events"])
         name="claim" if "claim" in item else "question"
+        if item["status"]=="reused":
+            # A local answer can cite older receipts without a new source event.
+            # Do not transfer a different reader's or a stale question's result.
+            selected=[prior.get(pin) for pin in item["reuse"]]
+            valid=all(row and row.get(name)==item[name] and row["reader"]==item["reader"] for row in selected)
+            rows.append(dict(item,matched=[row["id"] for row in selected] if valid else [],
+                             receipt_state="reused" if valid else "unmatched",
+                             gap=None if valid else "review_previous_receipt"))
+            continue
         matched=[]
         for eid in item["events"]:
             record=events.get(eid)
@@ -112,30 +128,96 @@ def scratch_state(data,r,app,s,catalog,check):
     return rows
 
 
-def event_rows(db,r,proofs,since,stale):
-    records={}
+def current_rows(db,r,reg,kind,column,first):
+    """Oldest continuous version of each live row, bounded by the first receipt."""
+    entries=reg.get(kind,())
+    rows={obj[column].strip():obj for _,_,_,obj in entries}
+    since={obj[column].strip():version for _,version,_,obj in entries}
+    if not entries or entries[0][1]<first:
+        return rows,since
+    key,head=entries[0][:2]
+    surviving=set(rows)
+    for version,raw in db.execute("select id,body from versions where path=? and id<? order by id desc",
+                                  (key,head)):
+        old={obj[column].strip():obj for _,obj in r.boundary["register_records"](kind,raw)}
+        surviving={k for k in surviving if old.get(k)==rows[k]}
+        for k in surviving:
+            since[k]=version
+        if not surviving or version<first:
+            break
+    return rows,since
+
+
+def check_dependencies(db,r,reg,recovery,proofs,retired,since):
+    """Keep receipts historical when their participants, sources or cited lines change."""
+    selected=[p for p in proofs.values() if p["version"]>since and p.get("binding")]
+    if not selected:
+        return lambda *_:False
+    first=min(p["version"] for p in selected)-1
+    people,person_since=current_rows(db,r,reg,"people","person_id",first)
+    _,artifact_since=current_rows(db,r,reg,"artifacts","artifact_id",first)
+    claims={row["claim_id"].strip():row for _,_,_,row in reg.get("claims",())}
+    origins={ref["key"] for p in selected for ref in p["binding"]["origins"]}
+    continuous={(key,version,line,digest) for key,version,digest,line,_,_,live,_ in
+                recovery.inputs(db,r,0,retired,only=origins) if live} if origins else set()
+
+    def valid(event,version,proof):
+        binding=proof["binding"]
+        if any((ref["key"],ref["version"],ref["line"],ref["sha256"]) not in continuous
+               for ref in binding["origins"]):
+            return False
+        for ref in event["evidence"]:
+            head=r.head(db,ref["key"])
+            if not head or head[0]!=ref["version"] or ref["key"] in retired:
+                return False
+        claim=claims.get(binding.get("claim"),{})
+        participants=set(event["people"]) | set(r.review["split_ids"](claim,"subject_person_ids"))
+        sources=set(proof["artifacts"])
+        for field in ("artifact_ids","contradicting_artifact_ids"):
+            sources.update(r.review["split_ids"](claim,field))
+        for person in participants:
+            if person not in person_since or person_since[person]>=version:
+                return False
+            sources.update(r.review["split_ids"](people[person],"source_artifact_ids"))
+        return all(aid in artifact_since and artifact_since[aid]<version for aid in sources)
+
+    return valid
+
+
+def event_rows(db,r,proofs,since,stale,s,workspace,include_prior,valid):
+    records,prior={},{}
     previous=set()
     for key,vid,card,is_current in r.review["cards"](db,history=True):
         if vid<=since:
             previous.update(x["id"] for x in card.get("searches",[]))
     for key,vid,e in r.review["events"](db):
-        if vid<=since:
+        if vid<=since and not include_prior:
             continue
         proof=proofs.get(key,{})
         binding=proof.get("binding") or {}
-        current=bool(binding and binding["key"] not in stale and r.head(db,binding["key"])==(binding["version"],binding["sha256"]))
+        current=bool(binding and binding["key"] not in stale and
+                     r.head(db,binding["key"])==(binding["version"],binding["sha256"]) and valid(e,vid,proof))
+        ref=None
+        reader=binding.get("reader") or e["operator"]
+        if (current and proof.get("receipt") and e["result"] in ("found","not_found","partial")
+                and not e.get("coverage_conflict")):
+            ref=r.sha(s.encode(["previous-receipt-v1",workspace,key,vid,e,proof]).encode())
+        if vid<=since:
+            if ref and proof["version"]<=since:
+                prior[ref]=dict(id=e["id"],claim=binding.get("claim"),question=binding.get("question"),reader=reader)
+            continue
         stamp,=db.execute("select stamp from versions where id=?",(vid,)).fetchone()
         records[e["id"]]=dict(id=e["id"],card=key,version=vid,corrected=e["id"] in previous,
             claim=binding.get("claim"),question=binding.get("question"),people=e["people"],link=e["link"],
-            reader=binding.get("reader") or e["operator"],operator=e["operator"],shift=e["shift"],
+            reader=reader,operator=e["operator"],shift=e["shift"],reuse_sha256=ref,
             binding_current=current,receipt=proof.get("receipt"),receipt_version=proof.get("version"),
             stored_at=stamp,occurred_at=e.get("timestamp"),resource=e["resource"],locator=e["locator"],
             coverage=e["coverage"],result=e["result"],reviewed=e["reviewed"],gaps=e.get("gaps",[]),
             method=e.get("method"),repeat_reason=e.get("repeat_reason"))
-    return records
+    return records,prior
 
 
-def final_store(r,s,workspace,rev,dbpin,retired):
+def final_store(r,s,workspace,rev,dbpin,retired,index_guards=()):
     # The catalog deliberately omits WORKLOG, registers and retired files.
     # Check those against the active heads after slow, independent I/O.
     s.require(r.workspace_id()==workspace,"workspace_changed")
@@ -145,6 +227,8 @@ def final_store(r,s,workspace,rev,dbpin,retired):
         r.check_pending_repair(db)
         s.require(r.revision(db)==rev and database(db,r,s)==dbpin,"revision_changed")
         r.verify_documents(db,retired)
+        for unchanged in index_guards:
+            s.require(unchanged(),"inventory_changed")
         db.check_paths()
         db.rollback()
         s.require(r.session_stamp(db)==initial,"revision_changed")
@@ -237,8 +321,10 @@ def collect(a,r,app,check,policy,*,expected=None,guards=None):
                 meta=json.loads(card["summary"])
                 checkpoints.append(dict(key=key,version=vid,reader=meta["reader"],
                                         next_offset=meta["next_offset"],total=meta["total"],verified_now=False))
-        events=event_rows(db,r,sources,a.since,stale)
-        jobs,unassigned=tasks(data,r,s,events)
+        reuse=any(item.get("status")=="reused" for item in data.get("tasks",()))
+        valid=check_dependencies(db,r,reg,recovery,sources,retired,0 if reuse else a.since)
+        events,prior=event_rows(db,r,sources,a.since,stale,s,workspace,reuse,valid)
+        jobs,unassigned=tasks(data,r,s,events,prior)
         catalog=intake.catalog(r,app)
         scope=r.sha(s.encode(catalog).encode())
         extensions=app.load("dispatch",r.ROOT).MEDIA
@@ -254,13 +340,13 @@ def collect(a,r,app,check,policy,*,expected=None,guards=None):
             r.check_pending_repair(latest)
             s.require(r.revision(latest)==rev and database(latest,r,s)==dbpin,"revision_changed")
             latest.check_paths()
-    def stable():
+    def stable(index_guards=()):
         check()
         current_store()
         s.require(intake.catalog(r,app)==catalog,"inventory_changed")
         s.require(scratch_state(data,r,app,s,catalog,check)==scratch,"reader_files_changed")
         check()
-        final_store(r,s,workspace,rev,dbpin,retired)
+        final_store(r,s,workspace,rev,dbpin,retired,index_guards)
     stable()
     result=dict(schema=1,since=a.since,revision=rev,unique_cards=len(cards),versions=len(delta),
                 current_research_cards=summary["research_cards"],late_versions=late,
@@ -281,7 +367,8 @@ def publish(a,r,app,report,path,summary,pin,stable):
     with ExitStack() as hold:
         report["backup_verified"]=backup_matches(r,app,path.name,report["backup_sha256"],hold=hold)
         s.require(report["backup_verified"],"check_close_backup")
-        index=app.load("onboard_check",r.ROOT).index_status(r,app)
+        index_guards=[]
+        index=app.load("onboard_check",r.ROOT).index_status(r,app,guards=index_guards)
         s.require(index["verified"],"index_changed")
         with closing(r.connect(r.DB)) as db:
             db.execute("begin")
@@ -294,9 +381,9 @@ def publish(a,r,app,report,path,summary,pin,stable):
                   external_files_included=False,research_complete=False,handoff=summary,handoff_sha256=pin)
         raw=s.encode(item).encode()
         receipt=r.sha(raw)
-        stable()
+        stable(index_guards)
         r.boundary["write_child"](r.ARCH,r.ARCH.lstat(),"shift-"+receipt+".json",raw)
-        stable()
+        stable(index_guards)
     report.update(close_receipt=receipt,research_complete=False,
                   check_close_argv=["project","handoff","--closed-with",receipt,"--json"])
 
@@ -327,11 +414,12 @@ def read_receipt(a,r,app,check,policy,report,s):
         if current:
             catalog=app.load("intake",r.ROOT).catalog(r,app)
             current=r.sha(s.encode(catalog).encode())==summary["catalog_sha256"]
-        index=app.load("onboard_check",r.ROOT).index_status(r,app)
+        index_guards=[]
+        index=app.load("onboard_check",r.ROOT).index_status(r,app,guards=index_guards)
         check()
         current=bool(current and index["verified"] and index==item["index"])
         if current:
-            final_store(r,s,item["workspace"],rev,item["store_sha256"],retired)
+            final_store(r,s,item["workspace"],rev,item["store_sha256"],retired,index_guards)
     report.update(historical_close=True,closed_revision=item["revision"],revision=rev,
                   backup_verified=True,index_verified=index["verified"],current=current,
                   closed=bool(current and item["closed"]),research_complete=False,external_materials_included=False)

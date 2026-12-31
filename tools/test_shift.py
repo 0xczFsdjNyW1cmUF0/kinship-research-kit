@@ -848,6 +848,110 @@ class Handoff(ShiftCase):
             self.assertNotIn("synthetic",json.dumps(self.shift(rc=2)))
             self.assertNotIn("handoff",self.shift(action="close",rc=2))
 
+    def cite_prior(self,recorded):
+        event,=self.shift()["handoff"]["events"]
+        ref=event["reuse_sha256"]
+        self.assertRegex(ref or "",r"^[a-f0-9]{64}$")
+        self.since=recorded["revision"]
+        self.task.update(status="reused",reason="reviewed a retained local result",reuse=[ref],
+                         reader=event["reader"])
+        self.assert_citation(True)
+
+    def assert_citation(self,current):
+        handoff=self.shift()["handoff"]
+        self.assertEqual(handoff["events"],[])
+        self.assertEqual(handoff["task_gaps"],0 if current else 1)
+        self.assertEqual(handoff["tasks"][0]["receipt_state"],"reused" if current else "unmatched")
+        self.assertFalse(handoff["complete"] or handoff["coverage_complete"])
+
+    def change_file(self,relative,old,new):
+        path=self.work/relative
+        original=path.read_bytes()
+        self.assertIn(old,original)
+        path.write_bytes(original.replace(old,new,1))
+        self.cli(*self.manifest(self.report()))
+
+    def before_next_visit(self):
+        plan=self.call("research","prepare","--claim","C1","--plan-stdin",body=self.plan)
+        done=self.call("research","record","--claim","C1","--review",plan["review_sha256"],
+                       "--author","writer",body=self.request)
+        self.cite_prior(done)
+
+    def test_local_reuse_does_not_promote_a_partial_index(self):
+        self.event.update(method="index",coverage="partial",result="partial",gaps=["originals"])
+        self.before_next_visit()
+        self.assertEqual(self.shift()["handoff"]["verified_ranges"],0)
+
+    def test_changed_person_requires_review_but_an_unrelated_person_does_not(self):
+        self.before_next_visit()
+        self.change_file("registers/person-register.csv",b"P3,Three",b"P3,Unrelated")
+        self.assert_citation(True)
+        self.change_file("registers/person-register.csv",b"P1,One",b"P1,Changed")
+        self.assert_citation(False)
+        self.change_file("registers/person-register.csv",b"P1,Changed",b"P1,One")
+        self.assert_citation(False)
+
+    def test_changed_source_requires_review(self):
+        self.before_next_visit()
+        self.change_file("registers/artifact-register.csv",b"A1,Doc",b"A1,Correction")
+        self.assert_citation(False)
+
+    def create_note(self,text):
+        (self.work/"notes.md").write_text(text+"\n",encoding="utf-8")
+        self.cli(*self.manifest(self.report()))
+        self.rev=self.report()["revision"]
+
+    def test_changed_event_evidence_requires_review(self):
+        self.create_note("Original")
+        self.event.update(evidence=[dict(key="notes.md",version=self.rev)])
+        self.before_next_visit()
+        self.change_file("notes.md",b"Original",b"New")
+        self.assert_citation(False)
+
+    def test_restored_search_requires_a_continuously_present_origin(self):
+        self.create_note(Recovery.note(self,12))
+        self.args=["research","recover","--since",str(self.since)]
+        row,=self.call(*self.args)["rows"]
+        self.event.update(method="pages",gaps=[])
+        plan=Recovery.confirm(self,[row["origin"]])
+        self.cite_prior(Recovery.confirm(self,[row["origin"]],apply=plan["plan_sha256"]))
+        self.change_file("notes.md",b"\n",b"\nUnrelated update\n")
+        self.assert_citation(True)
+        self.change_file("notes.md",b"demo P1",b"demo P2")
+        self.assert_citation(False)
+        self.change_file("notes.md",b"demo P2",b"demo P1")
+        self.assert_citation(False)
+
+    def test_local_reuse_matches_a_prior_receipt_without_new_events(self):
+        plan=self.call("research","prepare","--claim","C1","--plan-stdin",body=self.plan)
+        done=self.call("research","record","--claim","C1","--review",plan["review_sha256"],
+                       "--author","writer",body=self.request)
+        original=self.shift()["handoff"]["events"][0]
+        ref=original["reuse_sha256"]
+        self.assertRegex(ref,r"^[a-f0-9]{64}$")
+        self.task.update(status="reused",reason="local review of the original report",reuse=[ref])
+        # A current event cannot also count as an earlier result.
+        self.assertEqual(self.shift()["handoff"]["tasks"][0]["receipt_state"],"unmatched")
+        self.since=done["revision"]
+        review=self.shift()["handoff"]
+        self.assertEqual(review["task_gaps"],0)
+        self.assertEqual(review["tasks"][0]["receipt_state"],"reused")
+        self.assertEqual(review["tasks"][0]["matched"],[self.event["id"]])
+        self.assertEqual((review["events"],review["versions"],review["pending_search_exports"]),([],0,1))
+        self.assertFalse(review["coverage_complete"])
+        for update in (dict(reader="other"),dict(claim="C2"),dict(reuse=["0"*64])):
+            with self.subTest(update=update),patch.dict(self.task,update):
+                rejected=self.shift()["handoff"]
+                self.assertEqual((rejected["task_gaps"],rejected["tasks"][0]["matched"]),(1,[]))
+        for update in (dict(events=["fresh"]),dict(reuse=[]),dict(reuse=[ref,ref]),dict(reuse=["bad"]),
+                       dict(status="reported"),dict(reason="")):
+            with self.subTest(update=update),patch.dict(self.task,update):
+                self.assertNotIn("handoff",self.shift(rc=2))
+        source=self.work/"registers/claims-register.csv"
+        source.write_bytes(source.read_bytes().replace(b"Test",b"Revised"))
+        self.cli(*self.manifest(self.report()))
+        self.assertEqual(self.shift()["handoff"]["tasks"][0]["receipt_state"],"unmatched")
+
     def test_stale_question_remains_visible(self):
         import test_research_questions
         helpers=test_research_questions.Questions
@@ -921,28 +1025,33 @@ class Handoff(ShiftCase):
         self.assertFalse(reply.get("current",False))
         self.assertNotIn("handoff",reply)
 
-    def interrupt_close(self,shift,write):
-        args=["close"]
-        if shift:
-            args.extend(["--since",str(self.rev)])
-        preview=self.call("project",*args)
+    def after_call(self,method,position,write):
         def hook(app,r):
             load=app.load
             calls=0
             def race(name,root):
                 mod=load(name,root)
-                if name=="shift_handoff":
-                    original=mod.backup_matches
+                if name==("shift_handoff" if method=="backup_matches" else "onboard_check"):
+                    original=getattr(mod,method)
                     def late(*args,**kw):
                         nonlocal calls
                         result=original(*args,**kw)
                         calls+=1
-                        if calls==(3 if shift else 2):
+                        if calls==position:
                             write()
                         return result
-                    original.__globals__["backup_matches"]=mod.backup_matches=late
+                    original.__globals__[method]=late
+                    setattr(mod,method,late)
                 return mod
             app.load=race
+        return hook
+
+    def interrupt_close(self,shift,write,after=None,method="backup_matches"):
+        args=["close"]
+        if shift:
+            args.extend(["--since",str(self.rev)])
+        preview=self.call("project",*args)
+        hook=self.after_call(method,after or (3 if shift else 2),write)
         state=self.interleave(hook,[*args,*preview["append_argv"]],command="project")
         self.assertFalse(state.get("closed",False))
         self.assertNotIn("handoff",state)
@@ -984,23 +1093,37 @@ class Handoff(ShiftCase):
         preview=self.shift(action="close")
         closed=self.shift(*preview["append_argv"],action="close")
         path=self.work/"new-record.txt"
-        def hook(app,r):
-            load=app.load
-            def race(name,root):
-                mod=load(name,root)
-                if name=="shift_handoff":
-                    original=mod.backup_matches
-                    def late(*args,**kw):
-                        result=original(*args,**kw)
-                        path.write_bytes(b"arrived during verification")
-                        return result
-                    original.__globals__["backup_matches"]=mod.backup_matches=late
-                return mod
-            app.load=race
-        state=self.interleave(hook,["handoff","--closed-with",closed["close_receipt"]],command="project")
-        self.assertTrue(path.exists())
-        self.assertFalse(state.get("current",False))
-        self.assertNotIn("handoff",state)
+        for method in ("backup_matches","index_status"):
+            with self.subTest(method=method):
+                hook=self.after_call(method,1,lambda:path.write_bytes(b"arrived during verification"))
+                try:
+                    state=self.interleave(hook,["handoff","--closed-with",closed["close_receipt"]],command="project")
+                    self.assertTrue(path.exists())
+                    self.assertFalse(state.get("current",False))
+                    self.assertNotIn("handoff",state)
+                finally:
+                    path.unlink(missing_ok=True)
+
+    def test_ordinary_close_refuses_late_change_after_index(self):
+        path=self.work/"new-record.txt"
+        path.write_bytes(b"start")
+        for change in (lambda:path.write_bytes(b"other"),path.unlink):
+            with self.subTest(change=change):
+                state=self.interrupt_close(False,change,1,"index_status")
+                self.assertFalse(state.get("index_verified",False))
+                self.assertEqual(state["next_action"],"review_changed_handoff")
+
+    def test_pending_close_identifies_changed_handoff(self):
+        plan=self.call("research","prepare","--claim","C1","--plan-stdin",body=self.plan)
+        self.call("research","record","--claim","C1","--review",plan["review_sha256"],
+                  "--author","writer",body=self.request)
+        def write():
+            note=dict(id="late-after-record",branch="journal",base=0,kind="check",status="active",
+                      summary="new report",source="demo",next="review")
+            self.cli("store","record","--author","late",data=canonical(note).decode())
+        state=self.interrupt_close(True,write,2)
+        self.assertEqual(state["next_action"],"review_changed_handoff")
+        self.assertGreater(self.report()["revision"],state["revision"])
 
     def test_receipt_requires_one_standalone_snapshot(self):
         preview=self.shift(action="close")

@@ -88,11 +88,27 @@ def store_status(target,app):
     return state
 
 
-def index_status(target,app):
+def catalog_stamp(idx):
+    """Detect a replaced index or a late commit. Never use stamps to bless unread data."""
+    path=idx.CACHE/"catalog.sqlite"
+    directory,main=idx._sqlite_guard["check_family"](path)
+    def stamp(info):
+        return info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns
+    def sidecar(ext):
+        try:
+            return stamp(Path(str(path)+ext).lstat())
+        except FileNotFoundError:
+            return None
+    return (directory.st_dev,directory.st_ino,stamp(main),sidecar("-wal"),sidecar("-journal"))
+
+
+def index_status(target,app,*,guards=None):
     idx = app.load("local_index",target.ROOT)
     state = dict(verified=False,revision=None)
     try:
         with closing(idx.open_private_db(idx.CACHE/"catalog.sqlite","ro")) as db:
+            if guards is not None:
+                before=catalog_stamp(idx)
             db.execute("begin")
             require(db.execute("pragma integrity_check").fetchall()==[("ok",)] and idx.sealed(db))
             state["revision"] = idx.revision(db)
@@ -108,6 +124,12 @@ def index_status(target,app):
                     stamp += ":"+idx.sha(idx.read(key))
                 require(stamp==saved[key])
             db.check_paths()
+        if guards is not None:
+            require(catalog_stamp(idx)==before)
+            # One close only. Check membership again after other slow reads.
+            def unchanged():
+                return dict(idx.inventory())==current and catalog_stamp(idx)==before
+            guards.append(unchanged)
         state["verified"] = True
     except (OSError,ValueError,sqlite3.Error,KeyError,TypeError):
         state["error"] = "verify_destination_index_and_inventory"
