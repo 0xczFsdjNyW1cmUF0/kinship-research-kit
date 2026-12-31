@@ -65,7 +65,7 @@ def process(v,s):
     return review(v,s,s.stdin(v.r))
 
 
-def review(v,s,identity,*,start=False,collect=None):
+def review(v,s,identity,*,start=False,collect=None,saved_only=False):
     """The interactive writer may stage one checkpoint inside its event transaction."""
     a,r,report=v.a,v.r,v.report
     query(identity,s)
@@ -91,6 +91,9 @@ def review(v,s,identity,*,start=False,collect=None):
         s.require(stored==prior,"checkpoint_changed")
         report.update(previous=prior["records"],next_offset=prior["next_offset"],
                       total=prior["total"],updated_at=prior["updated_at"],indexed_version=version)
+    if saved_only:
+        s.require(prior and not start and collect is None and a.apply is None,"no_matching_checkpoint")
+        return stored
     if a.remember:
         s.require(not a.inspect_extension,"check_checkpoint_mode")
         current,_,meta=load(*a.remember)

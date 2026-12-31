@@ -94,13 +94,18 @@ def prepare(c,v,msg,request,approval):
     return result
 
 
+def current_packet(c,v,saved,msg):
+    v.scans.extend(saved["scans"])
+    packet,pin=review(c,v,saved["request"])
+    c.s.require(pin==saved["packet_sha256"]==msg["packet_sha256"],"packet_changed")
+    return packet,pin
+
+
 def record(c,v,msg,approval):
     r,s=c.r,c.s
     saved=c.prepared
     request=saved["request"]
-    v.scans.extend(saved["scans"])
-    packet,pin=review(c,v,request)
-    s.require(pin==saved["packet_sha256"]==msg["packet_sha256"],"packet_changed")
+    packet,pin=current_packet(c,v,saved,msg)
     controls=[]
     if "gwar" in saved:
         s.require(msg.keys()=={"op","packet_sha256","seen","entry"},"check_index_report")
@@ -212,6 +217,44 @@ def resource(c,v):
     return dict(key="gwar",name="GWAR",aliases=[],collection="Heroes",locator_format="Index and position")
 
 
+def inspect_index(c,msg):
+    """Serve a bounded receipt. The client matches private bytes without sending hits."""
+    r,s=c.r,c.s
+    if c.prepared:
+        saved=c.prepared
+        s.require("gwar" in saved and msg.keys()=={"op","packet_sha256","file"}
+                  and type(msg["file"]) is list and len(msg["file"])==2,"check_index_report")
+        with visit(c,requests=[saved["request"]]) as v:
+            current_packet(c,v,saved,msg)
+            checkpoint,_=check_result(c,v,msg["file"])
+    else:
+        s.require(c.resumed and c.start==c.rev and msg.keys()=={"op","identity","edition"},
+                  "check_at_resumption")
+        with visit(c) as v:
+            v.a.edition=msg["edition"]
+            checkpoint=c.app.load("checkpoints",r.ROOT).review(v,s,msg["identity"],saved_only=True)
+    return dict(state="index_checked",checkpoint=checkpoint)
+
+
+def check_result(c,v,file):
+    """One validation path for initial reading, preview and commit."""
+    import json
+    s=c.s
+    spec=c.prepared["gwar"]
+    s.require("copy" not in spec or spec["copy"]==file[0],"wrong_working_copy")
+    index_options(v,spec)
+    v.a.remember=file
+    controls=[]
+    adapter=c.app.load("checkpoints",c.r.ROOT)
+    adapter.review(v,s,spec["identity"],collect=controls)
+    s.require(len(controls)==1 and v.report["state"]=="index","check_index_record")
+    checkpoint=json.loads(controls[0]["summary"])
+    first,last=spec["start"],checkpoint["next_offset"]
+    s.require(checkpoint["limit"]==spec["limit"] and first<=last
+              and last-first+1==v.report["additional"],"check_reviewed_positions")
+    return checkpoint,controls
+
+
 def index_record(c,v,entry):
     """Build a partial index observation. A collector dump is never page evidence."""
     spec=c.prepared["gwar"]
@@ -222,19 +265,9 @@ def index_record(c,v,entry):
               and entry["subjects_confirmed"] is True and type(entry["file"]) is list
               and len(entry["file"])==2 and entry["gaps"],"check_index_report")
     name,pin=entry["file"]
-    s.require("copy" not in spec or spec["copy"]==name,"wrong_working_copy")
-    index_options(v,spec)
-    v.a.remember=entry["file"]
-    controls=[]
-    adapter=c.app.load("checkpoints",r.ROOT)
-    adapter.review(v,s,spec["identity"],collect=controls)
-    s.require(len(controls)==1 and v.report["state"]=="index","check_index_record")
-    import json
-    checkpoint=json.loads(controls[0]["summary"])
+    checkpoint,controls=check_result(c,v,entry["file"])
     first,last=spec["start"],checkpoint["next_offset"]
-    s.require(checkpoint["limit"]==spec["limit"] and first<=last
-              and last-first+1==v.report["additional"] and entry["reviewed"]==f"{first}-{last}",
-              "check_reviewed_positions")
+    s.require(entry["reviewed"]==f"{first}-{last}","check_reviewed_positions")
     v.report["checkpoint"]=dict(name=name,sha256=pin,first=first,next_offset=last,total=checkpoint["total"],
                                  external_files_backed_up=False)
     event=dict(plan,id=entry["id"],operator=c.reader,shift=c.shift,date=entry["timestamp"][:10],

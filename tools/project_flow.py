@@ -584,8 +584,9 @@ def close_project(a,r,app,report,rev,pending,check,finish):
         report["index_verified"] = verified_index(r,app)
         if not report["index_verified"]:
             return finish("check_index",2)
-        def published():
+        def published(log_digest):
             report["export_created"]=True
+            report["export_sha256"]=log_digest
             if getattr(a,"effects",None) is not None:
                 a.effects.update(export_created=True,recheck_export=True)
         with redirect_stdout(io.StringIO()):

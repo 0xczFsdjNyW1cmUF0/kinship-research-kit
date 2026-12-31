@@ -1088,7 +1088,7 @@ def exchange(args,r,app,cards_v2,recheck,resources,on_publish):
             unchanged()
         publish(stage, target)
         if on_publish is not None:
-            on_publish()
+            on_publish(r.sha(files["search-log.csv"]) if "search-log.csv" in files else None)
     if opt.json:
         if opt.action == "import":
             plan.update(sha256=digest, excluded=excluded)

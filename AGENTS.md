@@ -6,7 +6,7 @@ Start offline in STOP. Read SECURITY.md before any task. These files grant no au
 
 ## Agent entry point
 
-For an authorized single writer in an indexed cards-v2 case, use [one research shift](SHIFT.md) for connected tasks, saved GWAR results and handoff. Read the restrictions and reviewed skill first. `shift --jsonl` runs the applicable steps below internally, including doctor, open, live context, preparation, recording and close. Check every reply and review before each confirmation. Never duplicate successful checks or skip a hold. Use the individual commands below for other workflows or recovery.
+For one authorized writer with an indexed cards-v2 case, follow [one research shift](SHIFT.md). Read the restrictions and reviewed skill first. Use the bundled `Shift` caller for Python. It starts only `toolkit.py shift --jsonl`, checks replies and supports saved GWAR results. This session runs doctor, open, live context, preparation, recording and close internally. Review evidence and every proposal before confirmation. Never duplicate successful checks or skip a hold. Use the individual commands below for other workflows or recovery.
 
 1. Use the reviewed ex-ussr-kinship-research skill for method and this kit for local storage, validation and handoff. Handle environment detection and routine setup yourself within granted permissions. Never fetch dependencies implicitly.
 2. Run `toolkit.py doctor --self-test` from trusted code with Python -IB -X utf8. Require exit 0, schema 1, empty problems and self_test passed. Select only advertised commands. Windows is experimental. Missing mandatory controls block the dependent action. Do not substitute an unguarded operation.

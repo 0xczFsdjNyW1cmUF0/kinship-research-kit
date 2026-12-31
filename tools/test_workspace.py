@@ -53,6 +53,7 @@ class Workspace(unittest.TestCase):
         pins = runpy.run_path(str(CODE/"tools/preflight.py"))["POLICY"]
         self.assertEqual(pins[name], sha256((CODE/name).read_bytes()).hexdigest())
         self.assertIn("SHIFT.md",release["FILES"])
+        self.assertIn("tools/shift_client.py",release["FILES"])
         self.assertEqual(pins["SHIFT.md"],sha256((CODE/"SHIFT.md").read_bytes()).hexdigest())
         for doc in ("README.md", "README.ru.md", "AGENTS.md"):
             self.assertIn("]("+name+")", (CODE/doc).read_text(encoding="utf-8"))
@@ -61,6 +62,7 @@ class Workspace(unittest.TestCase):
         info = json.loads(self.invoke("doctor", "--self-test"))
         self.assertEqual((info["schema"], info["problems"], info["self_test"]), (1, [], "passed"))
         self.assertFalse(info["network_authorized"])
+        self.assertEqual(info["shift"]["python_caller"],"tools/shift_client.py")
         profile = self.home/"settings"/"profile.json"
         profile.parent.mkdir(mode=0o700)
         profile.write_text(json.dumps({"workspace": str(self.w)}))

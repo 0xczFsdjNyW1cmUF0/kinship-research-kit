@@ -194,7 +194,8 @@ class Session:
         self.rev=self.start=opened["revision"]
         need("resume" not in msg or "receipt" in msg,"review_scratch_receipt")
         self.scratch(msg.get("receipt"))
-        if "resume" in msg:
+        self.resumed="resume" in msg
+        if self.resumed:
             self.initial["previous"]=self.resume(msg["resume"],pending)
         self.check()
         # Creating or checking private scratch can take time. Do not hand
@@ -235,7 +236,7 @@ class Session:
             args+=["--revision",str(self.rev),"--review-shift",approval]
         code,report=self.lifecycle("close",args,shift_manifest=manifest,shift_id=self.shift,
                                    effects=self.effects)
-        for key in ("backup_sha256","backup_verified","index_verified","export_created","close_receipt"):
+        for key in ("backup_sha256","backup_verified","index_verified","export_created","export_sha256","close_receipt"):
             if key in report:
                 self.effects[key]=report[key]
         step=report["next_action"]
@@ -275,6 +276,8 @@ class Session:
             need(msg==dict(op="confirm",plan_sha256=pin),"review_exact_plan")
             msg=msg0
             self.pending=None
+        elif op=="inspect_index":
+            return self.reports.inspect_index(self,msg)
         if op=="close":
             need(not self.prepared,"finish_prepared_search")
             return self.close(msg,raw)
@@ -284,7 +287,8 @@ class Session:
 
 def run(a,app):
     if a.args not in (["--jsonl"],["--jsonl","--registered"]):
-        print(json.dumps(dict(schema=1,network_authorized=False,usage="shift --jsonl",guide="SHIFT.md")))
+        print(json.dumps(dict(schema=1,network_authorized=False,usage="shift --jsonl",guide="SHIFT.md",
+                              python_caller="tools/shift_client.py")))
         return 0 if a.args in (["--help"],["--schema"],["-h"]) else 2
     session=Session(a,app)
     stream=sys.stdin.buffer

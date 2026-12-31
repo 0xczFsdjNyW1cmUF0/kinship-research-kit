@@ -26,6 +26,8 @@ tools/project_flow.py
 tools/benchmark_shift.py
 tools/test_shift.py
 tools/test_shift_session.py
+tools/test_shift_client.py
+tools/shift_client.py
 tools/shift_session.py
 tools/shift_reports.py
 tools/shift.py
