@@ -822,11 +822,13 @@ def record(db,author,payload):
 
 
 def write_cards(db, author, cards, expected=None, recheck=None, *, dispatch=False, decision=False, scan=False,
-                search_once=False, migrate_log=False, question=False, shift=False):
+                search_once=False, migrate_log=False, question=False, shift=False, controls=()):
     check_author(author)
     batch = expected is not None
     if search_once and (not batch or not cards or len(cards)%2):
         raise ValueError("incomplete search pairs")
+    if controls and (not search_once or dispatch or decision or scan or question or shift or migrate_log):
+        raise ValueError("expected search pairs before shift controls")
     history = events["History"]()
     seen, records = set(), []
     with db:
@@ -837,7 +839,8 @@ def write_cards(db, author, cards, expected=None, recheck=None, *, dispatch=Fals
         if batch and base != expected:
             raise ValueError("revision_conflict")
         extended = extended_format(db)
-        for line, payload in enumerate(cards, 1):
+        for line, payload in enumerate((*cards,*controls), 1):
+            control=line>len(cards)
             try:
                 validate_payload(payload, extended)
                 key = "@" + payload["id"]
@@ -849,17 +852,22 @@ def write_cards(db, author, cards, expected=None, recheck=None, *, dispatch=Fals
                                           (key,)).fetchone()
                     if previous and events["log_projection"](json.loads(previous[0])):
                         raise events["Invalid"]("immutable_log_projection")
-                if key.startswith(receipt) != (search_once and line%2==0):
+                if key.startswith(receipt) != (search_once and not control and line%2==0):
                     raise events["Invalid"]("reserved_namespace")
-                if search_once and line%2==0 and key!=receipt+sha(cards[line-2]["id"].encode()):
+                if search_once and not control and line%2==0 and key!=receipt+sha(cards[line-2]["id"].encode()):
                     raise events["Invalid"]("reserved_namespace")
                 if payload["base"] and head(db,receipt+sha(payload["id"].encode())):
                     raise events["Invalid"]("immutable_search_receipt")
+                # Control records can only follow a complete reviewed search pair.
+                # No extra event, ordinary note, receipt or unrelated namespace.
+                if control and (payload.get("schema") or payload["kind"]!="handoff" or payload["branch"]!="shift"
+                                or not key.startswith(("@krk-shift-gwar-","@krk-shift-frame-"))):
+                    raise events["Invalid"]("reserved_namespace")
                 paired_scan=shift and key.startswith("@krk-scan-") and payload["status"]=="pending"
                 if (key.startswith("@krk-dispatch-") != dispatch or
                         key.startswith("@krk-decision-") != decision or
                         key.startswith("@krk-question-") != question or
-                        key.startswith("@krk-shift-") != (shift and not paired_scan) or
+                        key.startswith("@krk-shift-") != (control or shift and not paired_scan) or
                         key.startswith("@krk-scan-") != (scan or paired_scan)):
                     raise events["Invalid"]("reserved_namespace")
                 if key in seen:
@@ -883,7 +891,7 @@ def write_cards(db, author, cards, expected=None, recheck=None, *, dispatch=Fals
             vid = add(db,key,data,author,payload["kind"],payload["branch"])
             records.append(dict(line=line,key=key,version=vid))
         check_fts(db,writing=True)
-        if dispatch or decision or scan or question or shift:
+        if dispatch or decision or scan or question or shift or controls:
             verify_documents(db,retired)
         if recheck is not None:
             recheck()
@@ -1794,6 +1802,14 @@ def search_session(source, recheck, requests, *, max_scratch_mib=SESSION_SHARED_
             print(text,flush=True)
 
 
+def delta_rows(db,since,limit,offset=0):
+    values=db.execute("select path,id,author,kind,branch,stamp from versions "
+                      "where id>? order by id desc limit ? offset ?",
+                      (since,limit+1,offset)).fetchall()
+    rows=[dict(zip(("key","version","author","kind","branch","stored_at"),row)) for row in values[:limit]]
+    return rows,len(values)>limit
+
+
 def delta_page(db,a,recheck):
     """Keep the text command intact. JSON continuations cannot shift to a newer tip."""
     db.execute("begin")
@@ -1813,11 +1829,7 @@ def delta_page(db,a,recheck):
         return sha(json.dumps(["delta-v1",workspace,rev,a.since,a.limit,offset]).encode())
     if (a.offset and a.continuation!=token(a.offset)) or (not a.offset and a.continuation is not None):
         return failed("delta_scope_changed")
-    values=db.execute("select path,id,author,kind,branch,stamp from versions "
-                      "where id>? order by id desc limit ? offset ?",
-                      (a.since,a.limit+1,a.offset)).fetchall()
-    rows=[dict(zip(("key","version","author","kind","branch","stored_at"),row)) for row in values[:a.limit]]
-    more=len(values)>a.limit
+    rows,more=delta_rows(db,a.since,a.limit,a.offset)
     argv=["store","delta",str(a.since),"--revision",str(rev),"--limit",str(a.limit),
           "--offset",str(a.offset+a.limit),"--continuation",token(a.offset+a.limit),"--json"] if more else None
     if recheck:
@@ -1828,6 +1840,44 @@ def delta_page(db,a,recheck):
     print(search_json(dict(schema=1,revision=rev,since=a.since,offset=a.offset,rows=rows,
                            incomplete=more,next_page_argv=argv,live="unchecked",network_authorized=False)))
     return 0
+
+
+def branch_context(db,branch,retired,*,no_handoff=False):
+    check_branch(branch)
+    key='CHECKPOINT-DETAILS.md'
+    saved = head(db,key)
+    if not saved:
+        raise ValueError("missing stored handoff")
+    v,h=saved
+    body=db.execute('select body from versions where id=?',(v,)).fetchone()[0]
+    if sha(body)!=h: raise ValueError('damaged handoff')
+    omit = no_handoff
+    if key in retired:
+        raise ValueError("retired handoff")
+    try:
+        (ROOT/key).lstat()
+    except FileNotFoundError:
+        matches = False
+    else:
+        matches = sha(read(key,exact=True)) == h
+    if omit:
+        print("INCOMPLETE: handoff omitted; stored cards only")
+    elif not matches:
+        raise ValueError("stale handoff CHECKPOINT-DETAILS.md; use store drift --json and review before import")
+    else:
+        lines=body.decode().splitlines()
+        marker='## '+branch
+        if marker in lines:
+            start=lines.index(marker)
+            print(key,v,'line',start+1)
+            for line in lines[start:]:
+                if line.startswith('## ') and line!=marker: break
+                print(line)
+        else: print('no section, check live queue and registers')
+    for path,vid,body in db.execute('select v.path,v.id,v.body from versions v join current c on c.id=v.id where v.branch=? order by v.id desc',(branch,)):
+        obj=json.loads(body)
+        print(path,vid,obj['status'],obj['summary'],obj['source'],obj['next'])
+    return
 
 
 def output(db,a):
@@ -1871,41 +1921,7 @@ def output(db,a):
     if a.cmd!='search':print('revision',rev,'offline leads only; stored snapshot, live unchecked')
     if a.cmd=='status': return
     if a.cmd=='context':
-        check_branch(a.branch)
-        key='CHECKPOINT-DETAILS.md'
-        saved = head(db,key)
-        if not saved:
-            raise ValueError("missing stored handoff")
-        v,h=saved
-        body=db.execute('select body from versions where id=?',(v,)).fetchone()[0]
-        if sha(body)!=h: raise ValueError('damaged handoff')
-        omit = getattr(a,"no_handoff",False)
-        if key in retired:
-            raise ValueError("retired handoff")
-        try:
-            (ROOT/key).lstat()
-        except FileNotFoundError:
-            matches = False
-        else:
-            matches = sha(read(key,exact=True)) == h
-        if omit:
-            print("INCOMPLETE: handoff omitted; stored cards only")
-        elif not matches:
-            raise ValueError("stale handoff CHECKPOINT-DETAILS.md; use store drift --json and review before import")
-        else:
-            lines=body.decode().splitlines()
-            marker='## '+a.branch
-            if marker in lines:
-                start=lines.index(marker)
-                print(key,v,'line',start+1)
-                for line in lines[start:]:
-                    if line.startswith('## ') and line!=marker: break
-                    print(line)
-            else: print('no section, check live queue and registers')
-        for path,vid,body in db.execute('select v.path,v.id,v.body from versions v join current c on c.id=v.id where v.branch=? order by v.id desc',(a.branch,)):
-            obj=json.loads(body)
-            print(path,vid,obj['status'],obj['summary'],obj['source'],obj['next'])
-        return
+        return branch_context(db,a.branch,retired,no_handoff=getattr(a,'no_handoff',False))
     if a.cmd=='search':
         if getattr(a,"brief",False):
             header = dict(schema=1,revision=rev,scope="current stored lines")

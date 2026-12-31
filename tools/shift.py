@@ -1,5 +1,5 @@
 """Shared guards for offline shift operations using the existing version store."""
-from contextlib import closing, redirect_stdout
+from contextlib import closing, redirect_stdout, ExitStack
 import datetime
 import io
 import json
@@ -97,15 +97,21 @@ class Scratch:
                 return data,stamp
         raw,pin=get()
         self.v.extra.append(lambda: get(pin))
+        def unchanged():
+            with self.module.pinned(self.path,self.folder,r.boundary["windows"]) as folder:
+                require(self.module.stamp(self.module.child(folder,name))==pin,"scratch_input_changed")
+        getattr(self.v,"end_checks",self.v.extra).append(unchanged)
         return raw,pin
 
 
 class Visit:
     """One verified read view. All writes still use a guarded immediate transaction."""
-    def __init__(self,a,r,app,check,report,db):
+    def __init__(self,a,r,app,check,report,db,*,precheck=None):
         self.a,self.r,self.app,self.check,self.report,self.db=a,r,app,check,report,db
         self.workspace=r.workspace_id()
         db.execute("begin")
+        if precheck:
+            precheck(db)
         with redirect_stdout(io.StringIO()):
             self.files,self.retired=r.verify_snapshot(db,not (getattr(a,"resume",None) or getattr(a,"cancel",None)))
         self.rev=r.revision(db)
@@ -113,19 +119,28 @@ class Visit:
         require(a.revision is None or a.revision==self.rev,"revision_changed")
         require(a.apply is None or a.revision is not None,"revision_required")
         self.extra=[]
+        self.end_checks=[]
+        self.scans=[]
 
     def guard(self,*,writing=False):
         self.check()
         self.db.check_paths()
         require(self.workspace==self.r.workspace_id(),"workspace_changed")
-        self.r.verify_documents(self.db,self.retired)
         for validate in self.extra:
+            validate()
+        self.check()
+        # The evidence inventory deliberately excludes the registers and
+        # work log. Reconcile the live versions after that independent pass.
+        self.r.verify_documents(self.db,self.retired)
+        # Scans recovered outside the catalog and reader files can change
+        # while the catalog, compatibility and source bytes are being checked.
+        require(self.r.review["scans_unchanged"](self.scans),"original_changed")
+        for validate in self.end_checks:
             validate()
         if not writing:
             with closing(self.r.connect(self.r.DB)) as latest:
                 require(self.r.revision(latest)==self.rev,"revision_changed")
         self.db.check_paths()
-        self.check()
 
     def plan(self,details):
         digest=self.r.sha(encode(["shift-v1",self.workspace,self.rev,self.report["compatibility"],
@@ -136,11 +151,11 @@ class Visit:
         self.report["plan_sha256"]=digest
         return self.a.apply is not None
 
-    def write(self,cards,*,search=False,exchange=None):
+    def write(self,cards,*,search=False,exchange=None,controls=()):
         require(self.a.author and self.a.revision is not None and cards,"review_author_and_revision")
         def apply(db,check=None):
             with redirect_stdout(io.StringIO()):
-                self.r.write_cards(db,self.a.author,cards,self.rev,check,shift=not search,search_once=search)
+                self.r.write_cards(db,self.a.author,cards,self.rev,check,shift=not search,search_once=search,controls=controls)
         with closing(sqlite3.connect(":memory:")) as preview:
             preview.execute("pragma trusted_schema=off")
             preview.execute("pragma foreign_keys=on")
@@ -148,20 +163,34 @@ class Visit:
             self.db.backup(preview)
             apply(preview)
             export=exchange(preview) if exchange else None
-        self.report["expected_revision"]=self.rev+len(cards)
-        if not self.plan([cards,export]):
+        self.report["expected_revision"]=self.rev+len(cards)+len(controls)
+        details=[cards,export]
+        if controls:
+            details.append(controls)
+        if not self.plan(details):
             return "review_shift_plan_then_apply"
         self.db.rollback()
         with redirect_stdout(io.StringIO()):
             self.r.private(self.r.ARCH)
             backup,checksum=self.r.backup(self.db)
-        self.report["backup"]=dict(file=backup.name,sha256=checksum,verified=True,external_files=False)
-        def final():
-            if exchange:
-                require(exchange(self.db)==export,"exchange_changed")
-            self.guard(writing=True)
-        apply(self.db,final)
-        self.report.update(written=True,revision=self.rev+len(cards),delta_since=self.rev)
+        snapshot=self.report["backup"]=dict(file=backup.name,sha256=checksum,verified=False,external_files=False)
+        matches=self.app.load("shift_handoff",self.r.ROOT).backup_matches
+        with ExitStack() as hold:
+            def final():
+                # Keep the actual standalone snapshot pinned across all live
+                # checks and the commit. Hash it before the last source pass.
+                checks=[]
+                require(backup==self.r.ARCH/backup.name and
+                        matches(self.r,self.app,backup.name,checksum,hold=hold,checks=checks),
+                        "check_shift_backup")
+                if exchange:
+                    require(exchange(self.db)==export,"exchange_changed")
+                self.guard(writing=True)
+                for verify in checks:
+                    verify()
+            apply(self.db,final)
+            self.report.update(written=True,revision=self.report["expected_revision"],delta_since=self.rev)
+        snapshot["verified"]=True
         return "verify_live_and_review_delta"
 
 

@@ -52,6 +52,8 @@ class Workspace(unittest.TestCase):
         self.assertIn(name, release["FILES"])
         pins = runpy.run_path(str(CODE/"tools/preflight.py"))["POLICY"]
         self.assertEqual(pins[name], sha256((CODE/name).read_bytes()).hexdigest())
+        self.assertIn("SHIFT.md",release["FILES"])
+        self.assertEqual(pins["SHIFT.md"],sha256((CODE/"SHIFT.md").read_bytes()).hexdigest())
         for doc in ("README.md", "README.ru.md", "AGENTS.md"):
             self.assertIn("]("+name+")", (CODE/doc).read_text(encoding="utf-8"))
 

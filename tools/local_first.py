@@ -140,7 +140,7 @@ def claim_index(r,app,db,hashes,*,snapshot=None,pinned=None):
     return revision,evidence,snapshot,lookup,scan_targets
 
 
-def report(a,r,app,db,hashes,*,index=None,collect=None):
+def report(a,r,app,db,hashes,*,index=None,collect=None,observed_scans=None):
     revision,evidence,snapshot,lookup,scan_targets = index or claim_index(r,app,db,hashes)
     key = a.claim if a.claim is not None else select_claim(snapshot,evidence,lookup)
     base = dict(schema=1,revision=revision,claim_id=key,authorized=False,kinship_verified=False,
@@ -156,7 +156,8 @@ def report(a,r,app,db,hashes,*,index=None,collect=None):
     scans = getattr(a,"question_scans",None)
     question = scans is not None
     if not question:
-        scans = list(r.review["scan_rows"](db))
+        # A shared observation must not change the separate question format.
+        scans = list(r.review["scan_rows"](db)) if observed_scans is None else observed_scans
     statuses = {"pending","unclear","stale"}
     if question:
         statuses.add("possible")

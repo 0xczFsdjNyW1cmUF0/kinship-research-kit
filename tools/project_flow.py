@@ -338,11 +338,11 @@ def check_questions(r,db,requests):
                 raise QuestionScope(reason,item,positions)
 
 
-def reviewed_question(r,db,reg,claim,plan,*,compact=False):
+def reviewed_question(r,db,reg,claim,plan,*,compact=False,scans=None):
     rows=[v for _,_,_,v in reg.get("claims",[]) if v["claim_id"].strip()==claim]
     if len(rows)!=1:
         raise ValueError("unknown claim")
-    ids,result=r.review["check"](db,plan,r.events,r.UNSAFE_CARD,reg)
+    ids,result=r.review["check"](db,plan,r.events,r.UNSAFE_CARD,reg,scans=scans)
     r.events["bind_log_candidates"](db,reg,result,r.review,plan["resource"])
     if not ids or not ids<=set(r.review["split_ids"](rows[0],"subject_person_ids")):
         raise ValueError("review search subjects")
@@ -573,6 +573,8 @@ def close_project(a,r,app,report,rev,pending,check,finish):
                   external_materials_included=False)
     if not a.brief:
         report["backup"] = str(path)
+    if getattr(a,"effects",None) is not None:
+        a.effects.update(backup_created=True,backup_sha256=backup_digest)
     stable()
     if not report["backup_verified"]:
         return finish("check_backup",2)
@@ -582,10 +584,13 @@ def close_project(a,r,app,report,rev,pending,check,finish):
         report["index_verified"] = verified_index(r,app)
         if not report["index_verified"]:
             return finish("check_index",2)
+        def published():
+            report["export_created"]=True
+            if getattr(a,"effects",None) is not None:
+                a.effects.update(export_created=True,recheck_export=True)
         with redirect_stdout(io.StringIO()):
-            r.case_format["run"](["export",str(a.export)],r,app,recheck=stable)
+            r.case_format["run"](["export",str(a.export)],r,app,recheck=stable,on_publish=published)
         stable()
-        report["export_created"] = True
     try:
         with ExitStack() as hold:
             report["backup_verified"]=handoff.backup_matches(r,app,path.name,backup_digest,hold=hold)
@@ -614,7 +619,7 @@ def close_project(a,r,app,report,rev,pending,check,finish):
                                   "export_to_new_directory","review_and_reconcile_csv",
                                   "rebuild_skill_snapshot","reopen_with_verified_snapshot"]
     report.update(ready=not pending,closed=not pending)
-    if details and not pending:
+    if details and (not pending or hasattr(a,"shift_manifest")):
         try:
             handoff.publish(a,r,app,report,path,details,digest,last_check)
         except (OSError,ValueError,sqlite3.Error):
@@ -624,8 +629,15 @@ def close_project(a,r,app,report,rev,pending,check,finish):
     return finish("reconcile_export" if pending else "closed",2 if pending else 0)
 
 
-def lifecycle(action,args,r,app,recheck,*,plan=None):
+def lifecycle(action,args,r,app,recheck,*,plan=None,shift_manifest=None,on_open=None,expected_visit_pin=None,
+              shift_id=None,effects=None,index_checks=None):
     a = options(action,args,app)
+    if shift_manifest is not None:
+        if action!="close" or not a.shift_stdin:
+            raise ValueError("unexpected shift manifest")
+        a.shift_manifest=shift_manifest
+        a.shift_id=shift_id
+        a.effects=effects
     shifted=getattr(a,"session",False) or getattr(a,"batch",False) or getattr(a,"plans_stdin",False)
     if action=="prepare" and not shifted and not (a.claim or "").strip():
         return stopped("manual_claim_link_required")
@@ -690,6 +702,8 @@ def lifecycle(action,args,r,app,recheck,*,plan=None):
         return finish(state["next_action"],0 if state["ready"] else 2)
     policy = app.load("agent_link",r.ROOT).inspect_instructions(r,app)
     visit_pin = r.sha(json.dumps([policy["review_sha256"],info],sort_keys=True).encode())
+    if expected_visit_pin is not None and visit_pin!=expected_visit_pin:
+        return finish("review_instruction_or_skill_change",2)
     if action in ("open","checkpoint"):
         report["checkpoint_adapter"]=compat.checkpoint_adapter(info)
     if action=="open":
@@ -826,6 +840,8 @@ def lifecycle(action,args,r,app,recheck,*,plan=None):
         retired=set(r.checked_retired_paths(db)) | r.check_document_paths(db,check_eligibility=True)
         r.verify_documents(db,retired)
         if action=="open":
+            if on_open is not None:
+                on_open(db,files,rev,retired)
             place_cards = app.load("place_cards",r.ROOT)
             places,invalid = place_cards.cards(db,r,scan)
             report["historical_places"] = dict(cards=len(places),invalid=invalid,person_required=False)
@@ -888,7 +904,7 @@ def lifecycle(action,args,r,app,recheck,*,plan=None):
             if r.revision(db)!=rev:
                 raise ValueError("revision changed")
     report.update(local_ready=True)
-    report["index_verified"] = app.load("onboard_check",r.ROOT).index_status(r,app)["verified"]
+    report["index_verified"] = verified_index(r,app,index_checks)
     if a.snapshot_dir:
         app.check_folder(a.snapshot_dir)
         r.boundary["location"](a.snapshot_dir)
@@ -951,7 +967,7 @@ def lifecycle(action,args,r,app,recheck,*,plan=None):
                   close_argv=["project","close","--json"])
     if counts["registered_bytes_verified"] or counts["component_sets"]:
         report["registered_claim_argv"] = ["lookup","--claim","CLAIM_ID","--registered"]
-    if pending:
+    if pending and on_open is None:
         return finish("reconcile_export",2)
     changed = any(counts[key] for key in ("registered_missing","registered_changed","snapshots_missing",
                                          "snapshots_changed","snapshots_invalid","components_missing",
@@ -971,5 +987,7 @@ def lifecycle(action,args,r,app,recheck,*,plan=None):
         return finish("refresh_index",0)
     if need_review:
         return finish("review_document_links",0)
+    if pending:
+        return finish("reconcile_export",2)
     report["ready"] = True
     return finish("prepare_research",0)

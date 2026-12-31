@@ -1,6 +1,6 @@
 # Kinship Research Kit
 
-[Русский](README.ru.md) · [Connect an agent](AGENT-SETUP.md) · [Guide](GUIDE.en.md)
+[Русский](README.ru.md) · [Connect an agent](AGENT-SETUP.md) · [One research shift](SHIFT.md) · [Guide](GUIDE.en.md)
 
 **[Use Kit without a skill or an AI agent](MANUAL.md)** · From your first note to a tested restore.
 

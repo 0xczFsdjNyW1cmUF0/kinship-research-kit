@@ -43,14 +43,14 @@ def reject_constant(_):
     raise ValueError("invalid JSON value")
 
 
-def read_input(a,r,load):
+def read_input(a,r,load,*,message=None):
     """Called before workspace inventory. Report only fixed schema fields and ordinals."""
     recording=getattr(a,"batch",False)
     compact=getattr(a,"plans_stdin",False)
     field="items" if recording else "requests"
     index=0
     try:
-        raw=sys.stdin.read(LIMIT+1)
+        raw=sys.stdin.read(LIMIT+1) if message is None else encode(message).decode("ascii")
         require(len(raw)<=LIMIT)
         payload=json.loads(raw,object_pairs_hook=r.unique_object,parse_constant=reject_constant)
         if compact:
@@ -117,9 +117,14 @@ def read_input(a,r,load):
                   file=sys.stderr,flush=True)
         return requests,rows if recording else None
     except Stop as exc:
+        if message is not None:
+            raise
         fail(exc)
     except (ValueError,TypeError,KeyError,RecursionError,OverflowError):
-        fail(Stop("invalid_search_packet","check_search_packet",item=index))
+        exc=Stop("invalid_search_packet","check_search_packet",item=index)
+        if message is not None:
+            raise exc from None
+        fail(exc)
     return None
 
 
@@ -138,14 +143,14 @@ def inventory(r,app,pins,retired):
     return base,pinned
 
 
-def evidence(r,app,db,req,snapshot,base,hashes,pinned):
+def evidence(r,app,db,req,snapshot,base,hashes,pinned,*,scans):
     local=app.load("local_first",r.ROOT)
     selected=pinned[req["claim"]] if req["registered"] else None
     index=local.claim_index(r,app,db,hashes,snapshot=snapshot,pinned=selected)
     args=SimpleNamespace(claim=req["claim"],registered=req["registered"],limit=5,
                          offset=0,bind_inventory=True)
     sections={}
-    probe=local.report(args,r,app,db,hashes,index=index,collect=sections)
+    probe=local.report(args,r,app,db,hashes,index=index,collect=sections,observed_scans=scans)
     for name in sections:
         probe.pop(name)
     digests=probe.pop("page_digests")
@@ -242,7 +247,7 @@ def range_summary(r,db,request,check,probe,overlap):
     return out
 
 
-def gather(a,r,app,db,retired,requests,session,rev):
+def gather(a,r,app,db,retired,requests,session,rev,*,scans):
     snapshot=app.load("evidence",r.ROOT).Snapshot(db,rev,r.case_format,r.boundary)
     reg=r.review["registers"](db,r.boundary,r.REGISTERS)
     flow=app.load("project_flow",r.ROOT)
@@ -252,7 +257,7 @@ def gather(a,r,app,db,retired,requests,session,rev):
     for req in requests:
         claim=snapshot.claim(req["claim"],brief=True)
         require(claim["state"]=="present","manual_claim_link_required","select_or_link_claim_manually")
-        checks.append(flow.reviewed_question(r,db,reg,req["claim"],req["plan"],compact=compact))
+        checks.append(flow.reviewed_question(r,db,reg,req["claim"],req["plan"],compact=compact,scans=scans))
         if req["registered"]:
             ids=set(claim["support"]+claim["against"])
             pins[req["claim"]]=[(item["line"],item["fields"]) for aid in sorted(ids)
@@ -267,7 +272,7 @@ def gather(a,r,app,db,retired,requests,session,rev):
     for slot,(req,check) in enumerate(zip(requests,checks,strict=True),1):
         key=(req["claim"],req["registered"])
         if key not in views:
-            views[key]=evidence(r,app,db,req,snapshot,base,hashes,pinned)
+            views[key]=evidence(r,app,db,req,snapshot,base,hashes,pinned,scans=scans)
         if compact:
             packets.append(range_summary(r,db,req,check,views[key][0],slot in overlaps))
         else:
@@ -407,14 +412,14 @@ def prepare_pairs(r,app,db,rows,packets):
     return cards,incoming,receipts
 
 
-def record(a,r,app,db,packets,rows,session,retired,guard,report):
+def record(a,r,app,db,packets,rows,session,retired,guard,report,observations):
     once=app.load("search_once",r.ROOT)
     require(r.extended_format(db),"cards_v2_required","upgrade_on_a_copy")
     r.check_author(a.author)
     cards,incoming,receipts=prepare_pairs(r,app,db,rows,packets)
     files=r.case_format["stored"](db)
     def exchange(connection):
-        raw,added,_=once.project(connection,r,files,new=incoming)
+        raw,added,_=once.project(connection,r,files,new=incoming,observations=observations)
         return r.sha(raw),added
     # Exercise the actual card validator, transaction and CSV projection on a
     # verified in-memory copy. A preview never opens the source for writing.
@@ -465,15 +470,20 @@ def process(a,r,app,check,report,policy,requests,rows):
             require(a.revision==rev,"revision_changed","review_current_revision",revision=rev)
         report.update(revision=rev,written=False)
         session=r.sha(encode(["research-session-v1",workspace,rev,policy,report["compatibility"],requests]))
-        packets,revalidate=gather(a,r,app,db,retired,requests,session,rev)
+        # One view for every claim and local report in this batch.
+        # Check the original bytes again before delivery or commit.
+        observations=[]
+        scans=list(r.review["scan_rows"](db,observations=observations))
+        packets,revalidate=gather(a,r,app,db,retired,requests,session,rev,scans=scans)
         def guard(*,writing=False):
             check()
             db.check_paths()
             require(os.path.samestat(root,r.ROOT.lstat()) and workspace==r.workspace_id(),
                     "workspace_changed","reopen_project")
-            r.verify_documents(db,retired)
             revalidate()
             check()
+            r.verify_documents(db,retired)
+            require(r.review["scans_unchanged"](observations),"inventory_changed","review_inventory_and_restart")
             if not writing:
                 with closing(r.connect(r.DB)) as latest:
                     current=r.revision(latest)
@@ -488,7 +498,7 @@ def process(a,r,app,check,report,policy,requests,rows):
             return ("review_holds_repeats_and_gaps",2) if review else ("prepare_full_scope",0)
         report.update(session_sha256=session,readers=len(requests),novelty_confirmed=False)
         if rows is not None:
-            return record(a,r,app,db,packets,rows,session,retired,guard,report)
+            return record(a,r,app,db,packets,rows,session,retired,guard,report,observations)
         complete=all(p["ready"] for p in packets)
         if a.into:
             report["deliveries"]=publish(a,r,app,packets,guard)

@@ -2,6 +2,8 @@
 
 Give the agent this file from a trusted copy of the kit. No particular model, plugin, server or database driver is required. The agent needs a trusted local command runner. If it cannot safely run commands, return a blocker. Never upload a workspace to enable access.
 
+**Already assigned a research shift?** After reading the required rules, follow [the short protocol](SHIFT.md) for one authorized writer with an indexed cards-v2 case. `shift --jsonl` includes the checks below. Keep its process open and review each reply. For setup, migration, multiple writers or an interrupted session use the relevant instructions here.
+
 ## First message
 
 > Stay offline in STOP. Read [SECURITY.md](SECURITY.md), [AGENTS.md](AGENTS.md), then the owner's current restrictions and role. Check the installation only. Report capabilities, missing safeguards and readiness in the owner's language. Do not initialize a case, start research, edit records or contact any service.

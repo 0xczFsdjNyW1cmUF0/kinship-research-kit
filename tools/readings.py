@@ -2,6 +2,40 @@
 import json
 
 
+def stored_questions(v,s,notes,missing):
+    """Match only questions already attached to these immutable search cards.
+    Recovery deliberately omits those cards, to avoid suggesting another event.
+    """
+    r,db=v.r,v.db
+    def scope(row):
+        return row["resource"],row["locator"],row["range"]
+    verified={}
+    allowed=set()
+    for frame in r.review["reading_groups"](db):
+        for question in frame["questions"]:
+            ref=question["source"]
+            origin=ref["origin"]
+            if origin not in missing or not ref["key"].startswith("@index-"):
+                continue
+            if origin not in verified:
+                identity={k:ref[k] for k in ("key","version","line","sha256")}
+                s.require(r.sha(s.encode(identity).encode())==origin and
+                          r.head(db,ref["key"])==(ref["version"],ref["sha256"]),"recheck_reading_source")
+                raw,=db.execute("select body from versions where id=?",(ref["version"],)).fetchone()
+                card=json.loads(raw,object_pairs_hook=r.unique_object)
+                s.require(r.sha(raw)==ref["sha256"] and card.get("searches")
+                          and r.review["active"](card) and any(
+                              n==ref["line"] and row.startswith(' "summary":')
+                              for n,row in enumerate(raw.decode().splitlines(),1)),"recheck_reading_source")
+                verified[origin]=(dict(ref,current=True),card["summary"])
+            allowed.add((origin,scope(frame),question["worker"],question["text"]))
+    for note in notes:
+        if note["origin"] in verified:
+            s.require((note["origin"],scope(note),note["worker"],note["question"]) in allowed,
+                      "recheck_reading_source")
+    return verified
+
+
 def process(v,s):
     r,a,db=v.r,v.a,v.db
     notes=s.stdin(r)
@@ -18,7 +52,14 @@ def process(v,s):
         wanted.add(note["origin"])
     recovery=v.app.load("search_recovery",r.ROOT)
     found={row["origin"]:(row,text) for row,text in recovery.sources(v,s,0) if row["origin"] in wanted}
+    if wanted-found.keys():
+        found.update(stored_questions(v,s,notes,wanted-found.keys()))
     s.require(wanted==found.keys(),"missing_reading_origin")
+    return group(v,s,notes,found)
+
+
+def group(v,s,notes,found,*,controls=None):
+    r,a,db=v.r,v.a,v.db
     scan=v.app.load("scan_review",r.ROOT)
     frames={}
     mapping=[]
@@ -104,6 +145,9 @@ def process(v,s):
         result.append(dict(frame="@"+name,task=frame["task"],status=state,questions=len(frame["questions"]),
                            superseded_media=frame.get("superseded_media",[])))
     v.report.update(mapping=mapping,frames=result,changes=len(cards),external_files_backed_up=False)
+    if controls is not None:
+        controls.extend(cards)
+        return "review_combined_questions"
     if not cards:
         s.require(a.apply is None,"already_recorded")
         return "review_existing_questions"

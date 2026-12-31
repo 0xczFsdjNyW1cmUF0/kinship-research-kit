@@ -73,18 +73,7 @@ def main(args,r,app):
         rows = {x["key"]:x for x in r.review["scan_rows"](db,legacy)}
         groups=list(r.review["reading_groups"](db))
         if not writing:
-            for group in groups:
-                if group["task"]:
-                    require(group["task"] in rows)
-                    rows[group["task"]].update(questions=group["questions"],related_media=group["media"],
-                                               superseded_media=group.get("superseded_media",[]))
-            readings=app.load("material_reading",r.ROOT).queue(db,r,app,retired=retired)
-            result = dict(schema=1,revision=revision,legacy_collisions=legacy,identity_authenticated=False,
-                          material_readings=readings,original_requests=[x for x in groups if not x["task"]],
-                          better_copy=[v["artifact_id"] for v in readings if v["status"] in {"unclear","unreadable"}],
-                          inspect_changed=[v["artifact_id"] for v in readings if v["status"] in {"stale_reading","invalid_review_record"}],
-                          pending=[x for x in rows.values() if x["status"] in ("pending","unclear","stale")],
-                          possible=[x for x in rows.values() if x["status"]=="possible"])
+            result=queue(db,r,app,retired,rows,groups,legacy)
             if a.all:
                 result["reviews"] = list(rows.values())
             print(json.dumps(result))
@@ -125,3 +114,20 @@ def main(args,r,app):
         version = r.write_cards(db,author,[card],expected=revision,recheck=recheck,scan=True)
         print(json.dumps(dict(schema=1,key=key,version=version,status=status,
                               coverage_complete=False,identity_authenticated=False)))
+
+
+def queue(db,r,app,retired,rows,groups,legacy):
+    revision=r.revision(db)
+    for group in groups:
+        if group["task"]:
+            require(group["task"] in rows)
+            rows[group["task"]].update(questions=group["questions"],related_media=group["media"],
+                                       superseded_media=group.get("superseded_media",[]))
+    readings=app.load("material_reading",r.ROOT).queue(db,r,app,retired=retired)
+    result = dict(schema=1,revision=revision,legacy_collisions=legacy,identity_authenticated=False,
+                  material_readings=readings,original_requests=[x for x in groups if not x["task"]],
+                  better_copy=[v["artifact_id"] for v in readings if v["status"] in {"unclear","unreadable"}],
+                  inspect_changed=[v["artifact_id"] for v in readings if v["status"] in {"stale_reading","invalid_review_record"}],
+                  pending=[x for x in rows.values() if x["status"] in ("pending","unclear","stale")],
+                  possible=[x for x in rows.values() if x["status"]=="possible"])
+    return result

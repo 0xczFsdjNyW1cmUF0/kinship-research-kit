@@ -877,12 +877,12 @@ def material_plan(opt, r, app, files, revision, *, incoming=None, conversion=Non
     return plan
 
 
-def run(args, r, app, *, cards_v2=True, recheck=None):
+def run(args, r, app, *, cards_v2=True, recheck=None, on_publish=None):
     with ExitStack() as resources:
-        return exchange(args,r,app,cards_v2,recheck,resources)
+        return exchange(args,r,app,cards_v2,recheck,resources,on_publish)
 
 
-def exchange(args,r,app,cards_v2,recheck,resources):
+def exchange(args,r,app,cards_v2,recheck,resources,on_publish):
     parser = argparse.ArgumentParser(prog="case")
     sub = parser.add_subparsers(dest="action", required=True)
     for cmd in ("inspect", "import", "export"):
@@ -928,6 +928,8 @@ def exchange(args,r,app,cards_v2,recheck,resources):
         if recheck is not None:
             recheck()
         target = other if opt.action=="export" else root
+        if opt.action=="export":
+            app.load("scratch",root).outside_cases(target,r)
         if app.load("skill_changes",root).protected_output(target,app):
             raise ValueError("keep output outside skill installation")
     if opt.action in ("import","export"):
@@ -1085,6 +1087,8 @@ def exchange(args,r,app,cards_v2,recheck,resources):
                 raise ValueError("export_verification_failed")
             unchanged()
         publish(stage, target)
+        if on_publish is not None:
+            on_publish()
     if opt.json:
         if opt.action == "import":
             plan.update(sha256=digest, excluded=excluded)

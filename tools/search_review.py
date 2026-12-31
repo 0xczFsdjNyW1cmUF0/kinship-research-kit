@@ -528,14 +528,14 @@ def validate_plan(plan, validators, unsafe):
     return plan_field("people",plan["people"],validators,unsafe)
 
 
-def check(db, plan, validators, unsafe, reg):
+def check(db, plan, validators, unsafe, reg, *, scans=None):
     ids = validate_plan(plan,validators,unsafe)
     names = resource_scope(db,plan["resource"])
     rows = matches(db, plan, aliases=names)
     order = ("unavailable","repeat_found","repeat_not_found","overlap","candidate")
     state = next((name for name in order if any(m["decision"] == name for m in rows)),"new")
     restrictions = list(access_holds(db,names))
-    restrictions.extend(scan_holds(db,plan,names=names))
+    restrictions.extend(scan_holds(db,plan,scans,names=names))
     legacy = []
     unassigned = []
     wanted = words(plan["query"])
@@ -600,7 +600,7 @@ def persons(reg):
     return {r["person_id"].strip():r["preferred_label"] for _,_,_,r in reg.get("people",[])}
 
 
-def person(db,reg,term,brief,*,scan_observations=None):
+def person(db,reg,term,brief,*,scan_observations=None,observed_scans=None):
     names = persons(reg)
     selected = [term] if term in names else [pid for pid,name in names.items() if norm(name)==norm(term)]
     report = dict(candidates=[dict(id=p,name=names[p]) for p in selected],claims=[],searches=[],
@@ -626,7 +626,7 @@ def person(db,reg,term,brief,*,scan_observations=None):
         if pid in split_ids(row,"target_person_ids"):
             report["logs"].append(dict(origin=origin(path,v,n),id=row["search_id"],result=row["result_status"],
                                        coverage="unknown",next=row.get("next_step","")))
-    scans = list(scan_rows(db,observations=scan_observations))
+    scans = list(scan_rows(db,observations=scan_observations)) if observed_scans is None else observed_scans
     for key,v,card in reviewed_cards(db):
         if not active(card):
             continue

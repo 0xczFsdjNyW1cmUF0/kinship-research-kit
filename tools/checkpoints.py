@@ -62,8 +62,12 @@ def parse(raw,identity,fingerprint,r,s):
 
 
 def process(v,s):
+    return review(v,s,s.stdin(v.r))
+
+
+def review(v,s,identity,*,start=False,collect=None):
+    """The interactive writer may stage one checkpoint inside its event transaction."""
     a,r,report=v.a,v.r,v.report
-    identity=s.stdin(r)
     query(identity,s)
     fp=r.sha(s.encode(identity).encode())
     s.require(re.fullmatch(r"[\w.+-]{1,100}",a.edition),"source_edition_required")
@@ -71,7 +75,7 @@ def process(v,s):
                   scope=COVERAGE,network_authorized=False)
     key=PREFIX+fp+"-"+r.sha(a.edition.encode())
     version,prior=s.current(v.db,r,key)
-    scratch=s.Scratch(v)
+    scratch=getattr(v,"scratch",None) or s.Scratch(v)
     owner=dict(schema=1,reader=a.reader,scratch=a.receipt,edition=a.edition,fingerprint=fp,adapter="gwar-v1")
     def load(name,pin):
         s.require(isinstance(name,str) and name.endswith(".json"),"checkpoint_json_required")
@@ -90,6 +94,7 @@ def process(v,s):
     if a.remember:
         s.require(not a.inspect_extension,"check_checkpoint_mode")
         current,_,meta=load(*a.remember)
+        s.require(a.fresh_since is None or s.moment(meta["updated_at"])>=s.moment(a.fresh_since),"checkpoint_too_old")
         if meta==prior:
             s.require(a.apply is None,"already_indexed")
             report.update(state="already_indexed",additional=0)
@@ -106,9 +111,15 @@ def process(v,s):
                       next_offset=meta["next_offset"],total=meta["total"],sha256=meta["sha256"])
         status="complete" if current["coverage"]["complete"] else "partial"
         card=s.control(key,version,meta,status,"Review source access and saved positions")
+        if collect is not None:
+            collect.append(card)
+            return "review_combined_checkpoint"
         return v.write([card])
     if not prior:
         other=v.db.execute("select 1 from current where path glob ?",("@"+PREFIX+fp+"-*",)).fetchone()
+        if not other and start:
+            report.update(state="new",previous=0,next_offset=0)
+            return "review_source_before_first_query"
         raise s.Refused("source_edition_changed" if other else "no_matching_checkpoint")
     s.require(0<a.limit<=2**63-1,"invalid_limit")
     s.require(a.fresh_since is None or s.moment(prior["updated_at"])>=s.moment(a.fresh_since),"checkpoint_too_old")

@@ -188,6 +188,10 @@
 !/tools/migrate.py
 !/tools/test_migrate.py
 !/tools/test_shift.py
+!/tools/test_shift_session.py
+!/tools/shift_session.py
+!/tools/shift_reports.py
+!/SHIFT.md
 !/tools/checkpoints.py
 !/tools/shift.py
 !/tools/search_recovery.py

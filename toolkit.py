@@ -324,7 +324,7 @@ def doctor(args):
             db.execute("CREATE VIRTUAL TABLE probe USING fts5(body)")
     except sqlite3.Error:
         problems.append("fts5")
-    available = ["investigate", "lookup", "project", "research", "start", "local-first", "onboard", "sync-registers", "skill-db", "search-once", "case", "init", "restore", "store", "index", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "normalize-search", "preflight", "versions"]
+    available = ["shift", "investigate", "lookup", "project", "research", "start", "local-first", "onboard", "sync-registers", "skill-db", "search-once", "case", "init", "restore", "store", "index", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "normalize-search", "preflight", "versions"]
     if not windows:
         available += ["pace", "library", "transfer", "disk"]
     report = dict(schema=1, platform=sys.platform, python=sys.version.split()[0],
@@ -379,6 +379,7 @@ def doctor(args):
         report["dispatch"] = 1
         report["catalog"] = 1
         report["catalog_capture"] = True
+        report["shift"]["session"] = ["shift","--jsonl"]
         report["project_open_argv"] = ["project","open","--json"]
         report["match_preview_argv"] = ["project","reconcile","--json","--brief"]
         report["places_argv"] = ["project","places","--discover","--brief","--json"]
@@ -481,7 +482,7 @@ def main():
     location=parser.add_mutually_exclusive_group()
     location.add_argument("--workspace", type=checked_path)
     location.add_argument("--profile", type=checked_path)
-    parser.add_argument("command", choices=["investigate","lookup", "doctor", "versions", "project", "research", "start", "local-first", "onboard", "sync-registers", "skill-db", "search-once", "case", "init", "restore", "store", "index", "pace", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "preflight", "transfer", "disk", "library", "normalize-search"])
+    parser.add_argument("command", choices=["shift","investigate","lookup", "doctor", "versions", "project", "research", "start", "local-first", "onboard", "sync-registers", "skill-db", "search-once", "case", "init", "restore", "store", "index", "pace", "gedcom", "catalog", "identity", "materials", "decisions", "branch", "scan-review", "fact", "duplicates", "draft", "mcp", "preflight", "transfer", "disk", "library", "normalize-search"])
     parser.add_argument("args", nargs=argparse.REMAINDER)
     a = parser.parse_args()
     investigation = a.command=="investigate"
@@ -550,8 +551,12 @@ def main():
         if a.command=="local-first":
             return load("local_first",CODE).main(a.args,None,app)
         return load({"start":"intake","onboard":"onboard","sync-registers":"register_sync"}[a.command],CODE).main(a.args,None,app,None)
+    if a.command=="shift" and a.args in (["--help"],["-h"],["--schema"]):
+        return load("shift_session",CODE).run(a,sys.modules[__name__])
     if not (a.workspace or a.profile):
         parser.error("--workspace or --profile required")
+    if a.command=="shift":
+        return load("shift_session",CODE).run(a,sys.modules[__name__])
     connected_visit = investigation and "--visit" in a.args
     if connected_visit:
         if "--claims" not in a.args or "--registered" not in a.args:
@@ -776,7 +781,7 @@ if __name__ == "__main__":
             stream.reconfigure(encoding="utf-8")
     if boundary:
         boundary["protect_output"]()
-    private_summary = ("investigate" in sys.argv or "--parent-at" in sys.argv
+    private_summary = ("shift" in sys.argv or "investigate" in sys.argv or "--parent-at" in sys.argv
                        or ("project" in sys.argv and any(k in sys.argv for k in ("places","reconcile","migrate")))
                        or ("lookup" in sys.argv and any(arg.partition("=")[0] in ("--claim","--person","--file","--event","--session") for arg in sys.argv))
                        or ("--session" in sys.argv and "relink" in sys.argv)

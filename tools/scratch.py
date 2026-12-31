@@ -86,6 +86,14 @@ def outside_cases(path, r):
         return fd
 
     def names(handle, folder, info):
+        # A reviewed manifest is scoped to one reader. Never create an
+        # inner scratch or deliver a case archive to another reader.
+        # A temporary root can itself be private scratch. TEMP and its
+        # ancestors never exempt a reader marker from this check.
+        if folder!=path and folder!=Path(path.anchor) and (windows or info.st_uid==os.getuid()):
+            with os.scandir(handle) as entries:
+                require(not any(e.name.casefold().startswith(MARKER) for e in entries),
+                        "destination_inside_scratch")
         # Probe only fixed names at home and in common system directories.
         # In an owned directory also reject mixed-case spellings on POSIX.
         if not windows and folder not in common and info.st_uid==os.getuid():

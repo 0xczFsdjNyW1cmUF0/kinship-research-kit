@@ -1,6 +1,6 @@
 # Kinship Research Kit
 
-[English](README.md) · [Подключить агента](AGENT-SETUP.md) · [Руководство](GUIDE.md)
+[English](README.md) · [Подключить агента](AGENT-SETUP.md) · [Смена агента](SHIFT.md) · [Руководство](GUIDE.md)
 
 **[Самостоятельная работа без скилла и ИИ-агента](MANUAL.ru.md)** — от первой заметки до восстановления из резервной копии.
 

@@ -553,8 +553,8 @@ class Sessions(unittest.TestCase):
         def wait_for_change():
             complete.set()
             resume.wait()
-        def delayed(*args):
-            packets,revalidate=original(*args)
+        def delayed(*args,**kwargs):
+            packets,revalidate=original(*args,**kwargs)
             if not before_publication:
                 wait_for_change()
                 return packets,revalidate
@@ -663,3 +663,94 @@ class Sessions(unittest.TestCase):
         self.assertEqual(self.report()["revision"],self.rev)
         self.assertEqual(json.loads(self.cli("store","summary","--json"))["events"],0)
         self.cli("store","verify","--live")
+
+    def test_change_in_claim_during_final_inventory_prevents_packet_and_commit(self):
+        pairs=[self.request_for(1)]
+        items=self.items(pairs)
+        preview=self.record(items)
+        path=self.work/"registers/claims-register.csv"
+        original=path.read_bytes()
+        changed=original.replace(b"C1,P1;P2,",b"C1,P2,")
+        self.assertNotEqual(original,changed)
+        for writing in (False,True):
+            with self.subTest(writing=writing):
+                argv=["toolkit.py","--workspace",str(self.work),"research"]
+                if writing:
+                    argv+=["record","--registered","--json","--batch","--revision",str(self.rev),
+                           "--author","writer","--apply",preview["plan_sha256"]]
+                    payload=dict(schema=1,items=items)
+                else:
+                    argv+=["prepare","--registered","--json","--session"]
+                    payload=dict(schema=1,requests=[pairs[0][0]])
+                api=runpy.run_path(str(test_drift.CODE/"toolkit.py"))
+                app=SimpleNamespace(**api)
+                load=app.load
+                counts=[]
+                def mutate(name,root):
+                    mod=load(name,root)
+                    if name=="research_session":
+                        inventory=mod.inventory
+                        def late(*args,**kw):
+                            counts.append(1)
+                            if len(counts)==(3 if writing else 2):
+                                path.write_bytes(changed)
+                            return inventory(*args,**kw)
+                        mod.inventory=late
+                    return mod
+                app.load=mutate
+                try:
+                    with patch.object(sys,"argv",argv),patch.object(sys,"stdin",io.StringIO(json.dumps(payload))), \
+                            patch.dict(sys.modules,{api["__name__"]:app}), \
+                            patch.dict(api["main"].__globals__,load=mutate),redirect_stdout(io.StringIO()) as out:
+                        code=api["main"]()
+                    self.assertEqual(path.read_bytes(),changed)
+                    self.assertEqual(code,2)
+                    result=json.loads(out.getvalue())
+                    self.assertFalse(result.get("written"))
+                    self.assertNotIn("packet",result)
+                finally:
+                    path.write_bytes(original)
+                self.assertEqual(self.report()["revision"],self.rev)
+                self.cli("store","verify","--live")
+
+    def test_temporary_return_of_scan_cannot_clear_a_live_hold(self):
+        import test_scan_review
+        self.cli("store","record","--author","writer",data=json.dumps(self.card))
+        example=test_scan_review.ScanReview
+        self.image="recovered-"+"a"*64+"/first.png"
+        self.raw,self.reason,self.answer=example.raw,example.reason,example.answer
+        image=self.work/self.image
+        image.parent.mkdir()
+        image.write_bytes(self.raw)
+        example.resolve(self,example.flag(self))
+        changed=self.raw+b"changed"
+        image.write_bytes(changed)
+        request=self.request_for(2,range="21-40",reviewed="21-40")[0]
+        normal=self.prepare([request],rc=2)["packet"]
+        self.assertIn("human_scan_review",normal["local_evidence"]["gaps"])
+        api=runpy.run_path(str(test_drift.CODE/"toolkit.py"))
+        app=SimpleNamespace(**api)
+        package=app.load("research_session",self.work)
+        load=app.load
+        app.load=lambda name,root: package if name=="research_session" else load(name,root)
+        actual=package.evidence
+        calls=[]
+        def temporarily_original(*args,**kwargs):
+            calls.append(1)
+            image.write_bytes(self.raw)
+            try:
+                return actual(*args,**kwargs)
+            finally:
+                image.write_bytes(changed)
+        package.evidence=temporarily_original
+        payload=dict(schema=1,requests=[request])
+        argv=["toolkit.py","--workspace",str(self.work),"research","prepare","--registered","--json","--session"]
+        with patch.object(sys,"argv",argv),patch.object(sys,"stdin",io.StringIO(json.dumps(payload))), \
+                patch.dict(sys.modules,{api["__name__"]:app}),redirect_stdout(io.StringIO()) as out:
+            code=api["main"]()
+        self.assertEqual(calls,[1])
+        self.assertEqual(code,2)
+        report=json.loads(out.getvalue())
+        self.assertFalse(report["ready"])
+        self.assertEqual(report["packet"],normal)
+        self.assertEqual(image.read_bytes(),changed)

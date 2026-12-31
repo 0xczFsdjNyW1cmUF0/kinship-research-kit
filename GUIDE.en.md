@@ -160,6 +160,10 @@ Read `plans` even on exit 2. A `repeat` covers the proposed interval, `open` sti
 
 ## A shift from assignment to handoff
 
+For an indexed cards-v2 case with one authorized coordinator, start `python3 -IB -X utf8 toolkit.py --workspace "$WORK" shift --jsonl`. The [short protocol](SHIFT.md) combines the environment and case checks, search preparation, verified recording and handoff. All source access stays outside Kit and requires separate permission.
+
+If a saved GWAR surname search covers 15 positions in the same edition, request `16-30`. Review the verified working copy before continuing. After reviewing new hits, confirm the event, checkpoint and questions for original scans together. Keep the returned `resume`, `scratch` and revision for the next shift. Code 2 with `reconcile_export` leaves CSV reconciliation open. For other refusals stop and check the case.
+
 The coordinator opens the case once and retains its starting revision `N`. The current revision `R` changes after each confirmed write. Assign a unique reader label and a separate private folder outside every case to each worker. Keep the coordinator’s own files separate. Run the following examples from the trusted installation. Each line is a separate step. Inspect its exit and full reply before the next step.
 
 ```sh

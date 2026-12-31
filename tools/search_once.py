@@ -169,6 +169,8 @@ def _project(db,r,files,*,new,prior,holds,scans,observations=None):
 
 def export(target,data,r,app,recheck):
     r.boundary["location"](target)
+    scratch=app.load("scratch",r.ROOT)
+    scratch.outside_cases(target,r)
     require(not app.load("skill_changes",r.ROOT).protected_output(target,app),"destination_inside_skill")
     require(not os.path.lexists(target) and not any(
         os.path.lexists(p/name) for p in target.parents for name in (".toolkit-v1",".research-store",".local-index",".research-archive")),
@@ -181,6 +183,7 @@ def export(target,data,r,app,recheck):
         app.write_new(stage/LOG,data)
         require(r.boundary["read_private"](stage/LOG)==data,"export_verification_failed")
         recheck()
+        scratch.outside_cases(target,r)
         r.case_format["publish"](stage,target)
 
 

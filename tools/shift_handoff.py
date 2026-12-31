@@ -27,7 +27,7 @@ def scan_digest(r,s,observations):
 def read_tasks(a,r,s):
     if not a.shift_stdin:
         return None
-    data=s.stdin(r)
+    data=a.shift_manifest if hasattr(a,"shift_manifest") else s.stdin(r)
     s.require(type(data) is dict and type(data.get("schema")) is int and data["schema"]==1
               and {"schema","tasks"}<=data.keys()<={"schema","tasks","pages","scratch","planned_end"},
               "invalid_shift_manifest")
@@ -253,14 +253,15 @@ def final_store(r,s,workspace,rev,dbpin,retired,index_guards=(),observations=())
         s.require(r.session_stamp(db)==initial,"revision_changed")
 
 
-def backup_matches(r,app,name,expected,*,hold=None):
+def backup_matches(r,app,name,expected,*,hold=None,checks=None):
     """Check a standalone restore input. Keep its identity pinned across the last live checks."""
     scratch=app.load("scratch",r.ROOT)
     try:
         if not re.fullmatch(r"snapshot-[0-9T+.-]+\.sqlite",name):
             return False
         with ExitStack() as stack:
-            folder=stack.enter_context(scratch.pinned(r.ARCH,r.ARCH.lstat(),r.boundary["windows"]))
+            directory=r.ARCH.lstat()
+            folder=stack.enter_context(scratch.pinned(r.ARCH,directory,r.boundary["windows"]))
             sidecars={name.casefold()+ext for ext in ("-wal","-shm","-journal")}
             def standalone():
                 if any(n.casefold() in sidecars for n in os.listdir(folder)):
@@ -273,6 +274,16 @@ def backup_matches(r,app,name,expected,*,hold=None):
             stream=stack.enter_context(scratch.checked_file(r,folder,name,info))
             if hashlib.file_digest(stream,"sha256").hexdigest()!=expected:
                 return False
+            if checks is not None:
+                if hold is None:
+                    return False
+                def same_file():
+                    standalone()
+                    current=scratch.child(folder,name)
+                    if (current.st_nlink!=1 or scratch.stamp(current)!=scratch.stamp(info)
+                            or not os.path.samestat(directory,r.ARCH.lstat())):
+                        raise ValueError("check_shift_backup")
+                checks.append(same_file)
             if hold is not None:
                 hold.enter_context(stack.pop_all())
         return True
@@ -407,13 +418,21 @@ def publish(a,r,app,report,path,summary,pin,stable):
                   store_sha256=stamp,verified_at=r.now(),index=index,closed=report["closed"],
                   backup=dict(file=path.name,sha256=report["backup_sha256"],external_files=False),
                   external_files_included=False,research_complete=False,handoff=summary,handoff_sha256=pin)
+        if hasattr(a,"shift_manifest"):
+            # Never persist reader directory paths. The scratch scope is
+            # already bound to this receipt through the handoff digest.
+            item["shift_id"]=a.shift_id
+            item["shift_tasks"]={k:v for k,v in a.shift_manifest.items() if k!="scratch"}
         raw=s.encode(item).encode()
         receipt=r.sha(raw)
         stable(index_guards)
         r.boundary["write_child"](r.ARCH,r.ARCH.lstat(),"shift-"+receipt+".json",raw)
         stable(index_guards)
-    report.update(close_receipt=receipt,research_complete=False,
-                  check_close_argv=["project","handoff","--closed-with",receipt,"--json"])
+    if hasattr(a,"shift_manifest"):
+        report["resume_sha256"]=receipt
+    if report["closed"]:
+        report.update(close_receipt=receipt,research_complete=False,
+                      check_close_argv=["project","handoff","--closed-with",receipt,"--json"])
 
 
 def read_receipt(a,r,app,check,policy,report,s):
