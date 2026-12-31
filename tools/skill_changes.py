@@ -1,6 +1,7 @@
 """Offline compatibility decisions. Never import or execute a discovered skill."""
 import argparse
 import csv
+from contextlib import ExitStack
 import hashlib
 import io
 from itertools import zip_longest
@@ -158,8 +159,122 @@ def protected_output(path,app,selected=None):
     return any(overlaps(path,root) for root in roots)
 
 
-def inspect(root,r,app):
+def _identity(info):
+    return (info.st_dev,info.st_ino,info.st_mode,info.st_size,info.st_nlink,
+            info.st_mtime_ns,info.st_ctime_ns)
+
+
+def _tree(files):
+    """Compile names only. A check never reuses any observed file metadata or bytes."""
+    tree = {"assets":{},"references":{},"scripts":{}}
+    for path,pin in files.items():
+        parts = path.split("/")
+        if (any(p in ("",".","..") or "\\" in p for p in parts)
+                or path!="SKILL.md" and (len(parts)<2 or parts[0] not in ("assets","references","scripts"))):
+            raise ValueError("invalid skill manifest")
+        branch = tree
+        for part in parts[:-1]:
+            branch = branch.setdefault(part,{})
+        branch[parts[-1]] = pin
+    return tree
+
+
+class _UnlistedDirectory(Exception):
+    """Delegate unusual layouts to the general, bounded-handle inspector."""
+
+
+def _matches_tree(path,tree,check_version):
+    """Read the whole approved release through pinned directories on POSIX."""
+    if not path.is_absolute() or path.resolve(strict=True)!=path:
+        return False
+    flags = os.O_RDONLY|os.O_NOFOLLOW
+    nodes = []
+    with ExitStack() as stack:
+        def entry(parent,key):
+            return os.stat(key,dir_fd=parent,follow_symlinks=False)
+
+        def directory(parent,key,expected,before):
+            if not stat.S_ISDIR(before.st_mode):
+                raise ValueError("changed skill directory")
+            access = (getattr(os,"O_PATH",0) or getattr(os,"O_SEARCH",0)) if parent is None else 0
+            fd = os.open(key,flags|os.O_DIRECTORY|access,dir_fd=parent)
+            stack.callback(os.close,fd)
+            if _identity(os.fstat(fd))!=_identity(before):
+                raise ValueError("changed skill directory")
+            nodes.append((parent,key,_identity(before)))
+            # The root can contain unrelated docs and VCS files. The three
+            # contract directories must also be checked for new entries.
+            if parent is not None:
+                for name in set(os.listdir(fd))-expected.keys():
+                    info = entry(fd,name)
+                    if not stat.S_ISDIR(info.st_mode):
+                        raise ValueError("added skill input")
+                    if name!="__pycache__":
+                        raise _UnlistedDirectory
+                    nodes.append((fd,name,_identity(info)))
+            for name,pin in expected.items():
+                try:
+                    info = entry(fd,name)
+                except FileNotFoundError:
+                    if pin=={}:
+                        continue
+                    raise
+                if isinstance(pin,dict):
+                    directory(fd,name,pin,info)
+                    continue
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_size>8*1024**2:
+                    raise ValueError("unsafe skill input")
+                identity = _identity(info)
+                src = os.open(name,flags|os.O_NONBLOCK,dir_fd=fd)
+                try:
+                    if _identity(os.fstat(src))!=identity:
+                        raise ValueError("changed skill input")
+                    raw = os.read(src,info.st_size+1)
+                    if (len(raw)!=info.st_size or hashlib.sha256(raw).hexdigest()!=pin
+                            or _identity(os.fstat(src))!=identity):
+                        raise ValueError("changed skill input")
+                    if parent is None and name=="SKILL.md" and not check_version(raw):
+                        raise ValueError("unrecognized skill version")
+                finally:
+                    os.close(src)
+                nodes.append((fd,name,identity))
+
+        directory(None,path,tree,entry(None,path))
+        # Catch replacement, relinking and a late edit during a different read.
+        return (all(_identity(entry(fd,name))==observed for fd,name,observed in reversed(nodes))
+                and path.resolve(strict=True)==path)
+
+
+def reviewed(root,r,app):
+    """One compatibility decision plus a fresh, content-checked comparison for each guard."""
     known = contract()
+    location = installation(root,app)
+    info = _inspect(root,r,app,known)
+    if os.name!="posix" or info["mode"]!="compatible":
+        return info,lambda: inspect(root,r,app)==info
+    tree = _tree(select_contract(known,info["baseline"])["files"])
+    prior = json.loads(json.dumps(info))
+
+    def version(raw):
+        return app.load("preflight",r.ROOT).declared_version(raw)==prior["version"]
+
+    def unchanged():
+        try:
+            return (prior==info and app.KIT_VERSION==prior["kit_version"]
+                    and installation(root,app)==location and not overlaps(location,r.ROOT)
+                    and contract()==known and _matches_tree(location,tree,version))
+        except _UnlistedDirectory:
+            return inspect(root,r,app)==prior
+        except (OSError,ValueError,RuntimeError,OverflowError):
+            return False
+    return info,unchanged
+
+
+def inspect(root,r,app):
+    return _inspect(root,r,app,contract())
+
+
+def _inspect(root,r,app,known):
     declared = None
     changed,missing,columns = [],[],{}
     affected = set()

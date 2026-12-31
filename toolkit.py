@@ -1,6 +1,6 @@
 """Private offline research workspace. Run with python3 -IB toolkit.py."""
 import argparse
-from contextlib import closing, redirect_stderr
+from contextlib import ExitStack, closing, redirect_stderr
 from types import SimpleNamespace
 import hashlib
 import io
@@ -303,6 +303,49 @@ def versions(args):
     return int(bool(result["problems"]))
 
 
+def probe_passed(stderr,code,test,group):
+    """A skip, a different test, or a partial report cannot establish readiness."""
+    import re
+    lines=[line for line in stderr.splitlines() if line]
+    return (code==0 and len(lines)==4
+            and lines[0]==f"{test} ({group}.{test}) ... ok".encode("ascii")
+            and re.fullmatch(rb"-+",lines[1]) is not None
+            and re.fullmatch(rb"Ran 1 test in [0-9]+(?:\.[0-9]+)?s",lines[2]) is not None
+            and lines[3]==b"OK")
+
+
+def probe_installation():
+    """Run both original CLI exercises in fresh, independent interpreters."""
+    import tempfile
+    running=[]
+    failures=[]
+    with ExitStack() as stack:
+        try:
+            for group,test in (("test_platforms.Platforms","test_core"),("test_case.Exchange","test_roundtrip")):
+                home=stack.enter_context(tempfile.TemporaryDirectory())
+                env=dict(os.environ,HOME=home,USERPROFILE=home,NO_COLOR="1")
+                env.pop("KRK_SKILL_ROOT",None)
+                env.pop("FORCE_COLOR",None)
+                # Pipes can stall a failing second probe while the first is running.
+                stream=stack.enter_context(tempfile.TemporaryFile(dir=home))
+                proc=subprocess.Popen([sys.executable,"-IB","-X","utf8","-m","unittest","discover",
+                                       "-s","tools","-p",group.split(".")[0]+".py","-v","-k",test],
+                                      cwd=CODE,env=env,stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.DEVNULL,stderr=stream)
+                running.append((proc,test,group,stream))
+            for proc,test,group,stream in running:
+                code=proc.wait()
+                stream.seek(0)
+                if not probe_passed(stream.read(),code,test,group):
+                    failures.append(test)
+        finally:
+            for proc,*_ in running:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+    return failures
+
+
 def doctor(args):
     """Report runtime capabilities without reading a private workspace."""
     parser = argparse.ArgumentParser(prog="doctor")
@@ -338,19 +381,11 @@ def doctor(args):
         "required_revision","required_tag","mode","full_integration","next_action","update_required",
         "compatibility_basis","observed_sha256","agent_action") if key in skill}
     if options.self_test and not problems:
-        report["self_test"] = "passed"
-        import tempfile
-        for pattern, test in (("test_platforms.py", "test_core"), ("test_case.py", "test_roundtrip")):
-            with tempfile.TemporaryDirectory() as home:
-                env = dict(os.environ, HOME=home, USERPROFILE=home)
-                env.pop("KRK_SKILL_ROOT",None)
-                proc = subprocess.run([sys.executable, "-IB", "-X", "utf8", "-m", "unittest",
-                                       "discover", "-s", "tools", "-p", pattern, "-k", test],
-                                      cwd=CODE, capture_output=True, env=env)
-            if proc.returncode or b"Ran 1 test " not in proc.stderr:
-                problems.append(test)
-                report["self_test"] = "failed"
-                break
+        try:
+            problems.extend(probe_installation())
+        except OSError:
+            problems.append("self-test-unavailable")
+        report["self_test"] = "failed" if problems else "passed"
     report["commands"] = [] if problems else available
     if "store" in report["commands"]:
         report["scratch"] = ["store","scratch","NEW_DIRECTORY","--json"]

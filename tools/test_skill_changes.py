@@ -1,6 +1,7 @@
 """Drift can be simulated without installing or running the upstream package."""
 import hashlib
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -14,6 +15,152 @@ class Changes(unittest.TestCase):
     setUp = test_case.Exchange.setUp
     cli = test_case.Exchange.cli
     inspect = test_case.Exchange.inspect
+
+    def review_fixture(self,version="1.91.0"):
+        root=self.home/"visible"
+        data={"SKILL.md":b'---\nmetadata:\n  version: "1.91.0"\n---\n',
+              "references/research.md":b"method", "scripts/locales/ru.json":b"labels",
+              "assets/notes.txt":b"form", "scripts/collector.py":b"fixture"}
+        for k,raw in data.items():
+            f=root/k
+            f.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+            f.write_bytes(raw)
+        contract=dict(version="1.91.0",revision="a"*40,columns={},alternatives={},
+                      files={k:hashlib.sha256(raw).hexdigest() for k,raw in data.items()})
+        fake=patch.object(skill_changes,"contract",side_effect=lambda:json.loads(json.dumps(contract)))
+        fake.start()
+        self.addCleanup(fake.stop)
+        (root/"SKILL.md").write_bytes(data["SKILL.md"].replace(b"1.91.0",version.encode()))
+        r=SimpleNamespace(ROOT=self.src)
+        app=SimpleNamespace(KIT_VERSION="test",load=lambda *a:preflight,RESEARCH_SKILL="fixture")
+        return root,r,app,data,contract
+
+    def test_exact_review_hashes_each_file_at_every_boundary(self):
+        root,r,app,data,contract=self.review_fixture()
+        digest=hashlib.sha256
+        with patch.dict(os.environ,KRK_SKILL_ROOT=str(root)):
+            info,check=skill_changes.reviewed(None,r,app)
+            self.assertEqual(info,skill_changes.inspect(root,r,app))
+            self.assertEqual(info["mode"],"compatible")
+            for _ in range(2):
+                reads=[]
+                def count(raw=b""):
+                    reads.append(raw)
+                    return digest(raw)
+                with patch.object(hashlib,"sha256",side_effect=count):
+                    self.assertTrue(check())
+                self.assertTrue(all(v in reads for v in data.values()))
+            path=root/"scripts/locales/ru.json"
+            old=path.stat()
+            path.write_bytes(b"edited")
+            os.utime(path,ns=(old.st_atime_ns,old.st_mtime_ns))
+            self.assertFalse(check())
+            path.write_bytes(b"labels")
+            surprise=root/"scripts/new.py"
+            surprise.write_bytes(b"extra")
+            self.assertFalse(check())
+            surprise.unlink()
+            self.assertTrue(check())
+            with patch.dict(os.environ,KRK_SKILL_ROOT=str(self.home/"absent")):
+                self.assertFalse(check())
+            contract["revision"]="f"*40
+            self.assertFalse(check())
+
+    def test_review_rejects_late_rewrite_and_directory_substitution(self):
+        root,r,app,data,_=self.review_fixture()
+        _,check=skill_changes.reviewed(root,r,app)
+        original=hashlib.sha256
+        target=root/"SKILL.md"
+        if os.name!="posix":
+            with patch.object(skill_changes,"inspect",wraps=skill_changes.inspect) as fallback:
+                self.assertTrue(check())
+                target.write_bytes(b"changed")
+                self.assertFalse(check())
+                self.assertEqual(fallback.call_count,2)
+            return
+        seen=[]
+        def changed(raw=b""):
+            if raw in data.values():
+                seen.append(raw)
+                if len(seen)==len(data):
+                    target.write_bytes(b"changed")
+            return original(raw)
+        with patch.object(hashlib,"sha256",side_effect=changed):
+            self.assertFalse(check())
+        self.assertIn(b"labels",seen)
+        target.write_bytes(data["SKILL.md"])
+        self.assertTrue(check())
+        nested=root/"scripts/locales"
+        nested.rename(self.home/"moved")
+        nested.symlink_to(self.home/"moved",target_is_directory=True)
+        self.assertFalse(check())
+        nested.unlink()
+        (self.home/"moved").rename(nested)
+        self.assertTrue(check())
+        os.link(nested/"ru.json",self.home/"extra")
+        self.assertFalse(check())
+        (self.home/"extra").unlink()
+        (root/"scripts/__pycache__").symlink_to(self.src,target_is_directory=True)
+        self.assertFalse(check())
+
+    def test_nonexact_review_preserves_diagnostics_and_detects_added_skill(self):
+        root,r,app,_,_=self.review_fixture("1.91.1")
+        info,check=skill_changes.reviewed(root,r,app)
+        self.assertEqual(info["mode"],"data_compatible")
+        self.assertTrue(check())
+        (root/"references/research.md").write_text("different")
+        self.assertFalse(check())
+        with patch.dict(os.environ,KRK_SKILL_ROOT=str(root)):
+            del os.environ["KRK_SKILL_ROOT"]
+            with patch.object(Path,"home",return_value=self.home):
+                missing,still_absent=skill_changes.reviewed(None,r,app)
+                self.assertEqual(missing["mode"],"standalone")
+                self.assertTrue(still_absent())
+                os.environ["KRK_SKILL_ROOT"]=str(root)
+                self.assertFalse(still_absent())
+
+    def test_exact_review_requires_the_current_version_check(self):
+        root,r,app,_,_=self.review_fixture()
+        info,check=skill_changes.reviewed(root,r,app)
+        self.assertEqual(info["mode"],"compatible")
+        for change in (None,"1.91.1",OSError("cannot read version")):
+            def version(raw):
+                if isinstance(change,Exception):
+                    raise change
+                return change
+            with self.subTest(change=change),patch.object(preflight,"declared_version",side_effect=version):
+                self.assertFalse(check())
+
+    def test_empty_directories_do_not_cost_one_handle_each(self):
+        root,r,app,_,_=self.review_fixture()
+        scripts=root/"scripts"
+        for i in range(40):
+            (scripts/str(i)/"empty").mkdir(parents=True)
+        info,check=skill_changes.reviewed(root,r,app)
+        self.assertEqual(info["mode"],"compatible")
+        if os.name!="posix":
+            self.assertTrue(check())
+            (scripts/"35/empty/added").write_bytes(b"new")
+            self.assertFalse(check())
+            return
+        opened=set()
+        original_open,original_close=os.open,os.close
+        def opening(*args,**kw):
+            if len(opened)>10:
+                raise OSError("no handles left")
+            fd=original_open(*args,**kw)
+            if args[1]&os.O_DIRECTORY:
+                opened.add(fd)
+            return fd
+        def closing(fd):
+            opened.discard(fd)
+            original_close(fd)
+        with patch.object(os,"open",side_effect=opening),patch.object(os,"close",side_effect=closing):
+            self.assertTrue(check())
+            self.assertFalse(opened)
+            (scripts/"35/empty/added").write_bytes(b"new")
+            self.assertFalse(check())
+            self.assertFalse(opened)
 
     def test_skill_handle_and_path_metadata(self):
         import os

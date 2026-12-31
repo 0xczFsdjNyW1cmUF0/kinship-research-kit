@@ -63,6 +63,64 @@ def load_tests(loader, tests, pattern):
 class Platforms(unittest.TestCase):
     setUp = isolate_skill_home
 
+    def test_self_check_rejects_skipped_ambiguous_or_wrong_test(self):
+        check=runpy.run_path(str(CODE/"toolkit.py"))["probe_passed"]
+        ok=b"test_core (test_platforms.Platforms.test_core) ... ok\n\n------\nRan 1 test in 1.022s\n\nOK\n"
+        self.assertTrue(check(ok,0,"test_core","test_platforms.Platforms"))
+        self.assertTrue(check(ok.replace(b"\n",b"\r\n"),0,"test_core","test_platforms.Platforms"))
+        self.assertFalse(check(ok,1,"test_core","test_platforms.Platforms"))
+        for raw in (ok+ok,ok.replace(b"OK",b"OK (skipped=1)"),
+                    ok.replace(b"OK",b"OK (expected failures=1)"),
+                    ok.replace(b" ... ok",b" ... skipped"),
+                    ok.replace(b"Ran 1 test",b"Ran 11 tests"),ok.replace(b"test_core",b"test_other")):
+            self.assertFalse(check(raw,0,"test_core","test_platforms.Platforms"))
+
+    def test_self_checks_are_independent_and_reap_failed_launch(self):
+        from unittest.mock import patch
+        api=runpy.run_path(str(CODE/"toolkit.py"))
+        execute=api["probe_installation"]
+        parent=dict(os.environ)
+        def run(break_second):
+            children=[]
+            class Probe:
+                def __init__(self,argv,**options):
+                    self.options=options
+                    self.home=Path(options["env"]["HOME"])
+                    self.running=True
+                    self.test=argv[-1]
+                    self.terminated=False
+                    if break_second and children:
+                        raise OSError("probe unavailable")
+                    children.append(self)
+                def wait(self):
+                    if len(children)!=2 and not self.terminated:
+                        raise AssertionError("an earlier child must not delay the other")
+                    self.running=False
+                    return 0
+                def poll(self):
+                    return None if self.running else 0
+                def kill(self):
+                    self.terminated=True
+            with patch.object(subprocess,"Popen",Probe):
+                if break_second:
+                    with self.assertRaises(OSError):
+                        execute()
+                else:
+                    # No valid result was emitted by either process.
+                    self.assertEqual(execute(),["test_core","test_roundtrip"])
+            self.assertEqual(len(children),1 if break_second else 2)
+            self.assertEqual(len({p.home for p in children}),len(children))
+            for child in children:
+                self.assertFalse(child.running)
+                self.assertFalse(child.home.exists())
+                env=child.options["env"]
+                self.assertNotIn("KRK_SKILL_ROOT",env)
+                self.assertEqual(env["USERPROFILE"],str(child.home))
+                self.assertEqual(env.get("TMPDIR"),parent.get("TMPDIR"))
+            self.assertEqual(os.environ,parent)
+        run(False)
+        run(True)
+
     def test_isolated_skill_home(self):
         from unittest.mock import patch
         outer = dict(HOME="outside", USERPROFILE="outside", KRK_SKILL_ROOT="outside")

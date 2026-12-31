@@ -654,7 +654,7 @@ def lifecycle(action,args,r,app,recheck,*,plan=None,shift_manifest=None,on_open=
     if action=="migrate-log":
         isolated_log()
     compat = app.load("skill_changes",r.ROOT)
-    info = compat.inspect(a.skill_root,r,app)
+    info,same_skill = compat.reviewed(a.skill_root,r,app)
     report = dict(schema=1,ready=False,local_ready=False,network_authorized=False,
                   kinship_verified=False,coverage_complete=False,compatibility=info)
     def finish(step,code):
@@ -672,7 +672,7 @@ def lifecycle(action,args,r,app,recheck,*,plan=None,shift_manifest=None,on_open=
         if action=="migrate-log":
             isolated_log()
         recheck_policy()
-        if info!=compat.inspect(a.skill_root,r,app):
+        if not same_skill():
             raise ValueError("skill changed during operation")
         actual=app.manifest(r)
         if expected_archive is not None and actual!=expected_archive:
@@ -738,7 +738,7 @@ def lifecycle(action,args,r,app,recheck,*,plan=None,shift_manifest=None,on_open=
         def guard():
             recheck()
             recheck_policy()
-            if info!=compat.inspect(a.skill_root,r,app):
+            if not same_skill():
                 raise ValueError("skill changed during migration")
         code,result = capture(app.load("intake",r.ROOT).main,options_in,r,app,guard,visit_pin)
         report.update(result)

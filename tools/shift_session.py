@@ -69,7 +69,7 @@ class Session:
         self.reports=app.load("shift_reports",self.root)
         self.links=app.load("agent_link",self.root)
         self.skills=app.load("skill_changes",self.root)
-        self.info=self.skills.inspect(None,r,app)
+        self.info,self.same_skill=self.skills.reviewed(None,r,app)
         need(self.skills.allows_local(self.info),"review_skill_compatibility")
         instructions=self.links.inspect_instructions(r,app)
         need(not instructions["conflict"],"review_instruction_conflicts")
@@ -97,7 +97,7 @@ class Session:
     def check(self):
         self.selector()
         self.links.recheck_instructions(self.r,self.app,self.policy)
-        need(self.info==self.skills.inspect(None,self.r,self.app),"skill_changed")
+        need(self.same_skill(),"skill_changed")
         need(self.r.read(self.app.MARK,exact=True)==self.archive==self.app.manifest(self.r),
              "archive_changed")
 
