@@ -17,8 +17,8 @@ We replayed the two agent-written workflows in alternating order on a shared Deb
 
 | Workflow | Median of four replays | Direct commands | Repeated entries | Leads with complete references |
 |---|---:|---:|---:|---:|
-| Skill alone | 1.89 s | 10 | 0 | 4/4 |
-| Skill with Kit | 49.74 s | 82 | 0 | 4/4 |
+| Skill alone | 2.13 s | 10 | 0 | 4/4 |
+| Skill with Kit | 56.30 s | 82 | 0 | 4/4 |
 
 The assisted workflow ran checks, prepared assignments, saved receipts and checked the handoff. The skill-only workflow used files for much of this work. The time difference includes these choices. It cannot be attributed to an individual Kit command. In an additional check outside the timing, Kit accepted two earlier receipts for the local answer, rejected a different reader and gave no new coverage for that answer.
 
