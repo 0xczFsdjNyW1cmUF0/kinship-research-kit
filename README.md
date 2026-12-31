@@ -12,15 +12,15 @@ Use Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-u
 
 **Spend tokens on the next question.** Send `{"claim":"C1"}` to `investigate --registered` for supporting and conflicting evidence. For related claims use `investigate --visit --registered --ids-only --rollup --claims C1 C2` on a reviewed case. One visit checks up to 100 claims, groups their search history and previews the handoff. Expand the relevant pages only. [Worked example](AGENT-SETUP.md) · [Measurements and limits](#results-on-real-data)
 
-**Split work without losing a lead.** Check up to 32 plans together. Kit catches mismatched people before opening the archive. For a search already in progress, it can validate the skill’s saved GWAR results and show where to continue. [From assignment to handoff](GUIDE.en.md#a-shift-from-assignment-to-handoff)
+**Hand off a search without repeating it.** Kit can check 32 plans together. During an authorized [research shift](SHIFT.md), one process checks the case, prepares searches, saves reviewed results and verifies the handoff. The next reader can continue from the skill’s saved GWAR results. [How to split the work](GUIDE.en.md#a-shift-from-assignment-to-handoff)
 
 > **Ask your agent**
 >
-> Yesterday’s search stopped at 85 results. Which records do we still need to check?
+> We saved 15 of the 35 hits yesterday. Can you check the next 15 and keep the first download?
 >
 > **Example answer**
 >
-> I verified the saved results against the same query and edition. **Continue at 86.** There are 42 entries left in this index. The hospital index adds 47 more. One candidate still needs someone to read the original scan.
+> I verified the query and edition, preserved the original file and continued on a copy. **Entries 16–30 are saved.** Five remain, starting at 31. The index points to records we still need to read.
 
 ## What changes in practice
 
@@ -51,37 +51,38 @@ Use Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-u
 
 ## What the agent saves and what it costs
 
-**On 50,000 synthetic files, five questions took 6.56 s in one verified session versus 8.70 s for five scans.** For a separate two-term search, the Kit response used 889 tokens versus 5,071 for whole matching files, about 82% less. Matching lines alone used 717. These figures measure what the agent reads at that step.
+**On 50,000 synthetic files, five questions took 6.72 s in one verified search session versus 9.36 s for five scans.** For a separate two-term search, the Kit response used 889 tokens versus 5,071 for whole matching files, about 82% less. Matching lines alone used 717. These figures measure what the agent reads at that step.
 
-**Two shifts, one interrupted search.** The skill already resumes a saved search. In a six-task trial with skill 1.91.0, both workflows retrieved 174 index entries once, found all four leads and kept two namesakes out. Kit also recorded four search receipts and flagged the outstanding export. An index match earned no credit for reading a scan.
+**Two shifts, one interrupted search.** The skill already resumes a saved search. In a six-task trial with skill 1.91.0, both workflows retrieved 174 index entries once, found all four leads and kept two namesakes out. Kit also recorded four search receipts, queued a request for the missing original and flagged the outstanding CSV reconciliation. No index hit counted as a page read.
 
-**The extra checks cost time.** Replaying both shifts took 2.13 s with the skill alone and 56.30 s with Kit. The agents preparing the workflows used 1.62 million and 6.90 million tokens respectively, including cached input. This small trial showed no overall token saving. [Timing, token counts and test limits](examples/research-benchmark.md#two-shifts-on-one-question)
+**Cost of the complete workflow.** Across both shifts, the agents ran 8 commands with the skill alone and 9 with Kit. Median replay time was 1.49 s and 29.38 s respectively. Preparing the scripts took 1.43 million and 4.02 million agent tokens, including cached input. The skill alone used fewer total tokens in this trial. [What we counted](examples/research-benchmark.md#two-shifts-on-one-question)
 
 <details>
 <summary>Compare search time and response size on 1,000 to 50,000 documents</summary>
 
-We measured RC.6 with the same skill 1.91.0 output on a shared Debian x86-64 VM. We searched for two terms together, then asked five questions in sequence. The first three figures after the file count are response tokens. Times are median milliseconds over two runs including startup and verification. We excluded index creation and checked that the matches agreed.
+We measured RC.6 with the same skill 1.91.0 output on a shared Debian x86-64 VM. We searched for two terms together, then asked five questions in sequence. The first three figures after the file count show response tokens measured with `o200k_base`, including the same 371 tokens from the skill in each total. Times are median milliseconds over two runs including startup and verification. We excluded index creation and checked that the matches agreed.
 
 | Files | Full files | Lines | Kit | Scan | Kit batch | 5 scans | Kit session |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 93 | 399 | 451 | 481 |
-| 10000 | 5071 | 717 | 889 | 307 | 1329 | 2003 | 1799 |
-| 50000 | 5071 | 717 | 889 | 1549 | 6033 | 8701 | 6559 |
+| 1000 | 4951 | 711 | 877 | 93 | 402 | 412 | 506 |
+| 10000 | 5071 | 717 | 889 | 379 | 1242 | 1853 | 1640 |
+| 50000 | 5071 | 717 | 889 | 2333 | 5836 | 9362 | 6722 |
 
 <!-- KRK benchmark 0.1.0-rc.6 -->
 
-For five follow-ups, the verified session saved **10% on 10,000 files and 25% on 50,000**. Scanning was quicker on 1,000 files and for two terms together at all three sizes. Kit checks the revision and the matching files. Results vary with hardware, load and archive contents. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
+For five follow-ups, the verified session saved **11% on 10,000 files and 28% on 50,000**. Scanning was quicker on 1,000 files and for two terms together at all three sizes. Kit checks the revision and the matching files. Results vary with hardware, load and archive contents. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
 
 </details>
 
 ## Before a search
 
-Ask your agent to follow [setup](AGENT-SETUP.md), run `project open --json` and review the local scope. Append the commands below to `python3 -IB -X utf8 toolkit.py --profile "$PROFILE"`. The last column shows illustrative response fields.
+Follow [setup](AGENT-SETUP.md) and check the permitted scope. The [shift protocol](SHIFT.md) includes the self-test and project opening. For separate calls run `doctor --self-test` without a workspace, then `project open --json` on your case. Append the commands below to `python3 -IB -X utf8 toolkit.py --profile "$PROFILE"`. Responses are excerpts.
 
 ### Interactive search
 
 | Task | Command | Response excerpt |
 |---|---|---|
+| [Run one authorized shift](SHIFT.md) on an indexed cards-v2 case | `shift --jsonl` | `"state":"review_record"` before confirmation. `"state":"reconcile_export"` means CSV reconciliation remains open. |
 | Check the skill 1.91.0 request journal | `case audit --json` | `"events":4,"questions":2` in the worked example |
 | Check two spellings together | `lookup Ivanov Ivakov --locators` | `"locators_only":true` |
 | Let one answer guide the next | `lookup --follow` and send `{"term":"Ivanov"}` | `"scope":"verified memory snapshot"` |
