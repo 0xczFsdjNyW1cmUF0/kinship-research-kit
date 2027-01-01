@@ -40,6 +40,7 @@ class Session:
         self.step=0
         self.pending=None
         self.prepared=None
+        self.reader_view=None
         self.offset=0
         self.done=False
         self.effects={}
@@ -207,6 +208,8 @@ class Session:
         if self.initial["delta"]["incomplete"]:
             self.offset=len(self.initial["delta"]["rows"])
         opening,self.initial=self.initial,None
+        if self.resumed:
+            self.reader_view=self.retired,self.observations
         del self.observations,self.retired
         return dict(opening,state="open",scratch=self.reader_dir,doctor_passed=True,
                     live_verified=True,compatibility=self.info,material_status=opened["material_status"],
@@ -270,6 +273,8 @@ class Session:
         if self.offset:
             need(msg=={"op":"more"},"read_all_changes")
             return self.reports.changes(self)
+        if op not in ("inspect_index","verify_reader"):
+            self.reader_view=None
         raw=None
         if self.pending:
             pin,op,msg0,raw=self.pending
@@ -281,11 +286,16 @@ class Session:
         elif op=="verify_reader":
             # The caller has now finished reading the pinned files. Recheck
             # its live scope without reopening the search or reissuing a write.
-            need(self.resumed and not self.prepared and self.start==self.rev and
+            need(self.reader_view is not None and not self.prepared and self.start==self.rev and
                  msg==dict(op=op,reader=self.reader,receipt=self.reader_dir["receipt"]),
                  "check_at_resumption")
             self.check()
             self.scratch(msg["receipt"])
+            # Data version is unchanged even if the live CSV or an external
+            # original changed during decoding. Reconcile both before release.
+            retired,observations=self.reader_view
+            self.r.verify_documents(self.idle,retired)
+            need(self.r.review["scans_unchanged"](observations),"original_changed")
             return dict(state="reader_checked",reader=self.reader,receipt=msg["receipt"])
         if op=="close":
             need(not self.prepared,"finish_prepared_search")

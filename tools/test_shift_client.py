@@ -268,6 +268,15 @@ class Client(test_shift.ShiftCase):
         self.assertEqual(caught.exception.reply["state"],"stopped")
         self.assertIsNone(s.carry)
 
+    def test_batch_rejects_live_claim_drift_during_decoding(self):
+        def alter():
+            path=self.work/"registers/claims-register.csv"
+            initial=path.read_bytes()
+            revised=initial.replace(b"C1,P1;P2,",b"C1,P2,")
+            self.assertNotEqual(initial,revised)
+            path.write_bytes(revised)
+        self._batch_changed(alter)
+
     def test_batch_checks_live_profile_after_reading(self):
         self._batch_changed(lambda:self.profile.write_text("{}"))
 
