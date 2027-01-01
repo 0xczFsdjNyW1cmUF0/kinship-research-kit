@@ -66,6 +66,17 @@ class Client(test_shift.ShiftCase):
         self.assertEqual(s.last_receipt["file"],[path.name,test_shift.digest(raw)])
         return s.last_receipt["file"]
 
+    def test_short_extension_cannot_change_period(self):
+        with self.assertRaisesRegex(client.Stopped,"review_index_history"):
+            with client.Shift(workspace=self.work) as s:
+                s.open(**self.opening)
+                original=self.reviewed_index(s,1,2,2)
+                scope=dict(self.criteria(),period="1901")
+                p=s.index_plan("C1",**scope,first=3,last=4,access="allowed")
+                s.index_target(p,seen=[pg["sha256"] for pg in p["pages"]],previous_file=original)
+                self.fail("mixed periods allowed a working copy")
+        self.assertFalse(list(self.scratch.glob("extension-*.json")))
+
     def test_short_flow_rechecks_reader_before_releasing_first_target(self):
         with self.assertRaises(client.Stopped):
             with client.Shift(profile=self.profile) as s:

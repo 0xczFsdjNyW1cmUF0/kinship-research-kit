@@ -23,6 +23,8 @@ with Shift(workspace=CASE) as s:
         old = s.review_saved_range("C1", **scope)
         review_saved(old)
         previous_file = old["file"]
+        if old["next"] is None:
+            intervals = []
         tasks.append(dict(id="prior", reader="r1", claim="C1", events=[],
                           status="reused", reason=why, reuse=old["reuse"]))
 
@@ -43,6 +45,8 @@ with Shift(workspace=CASE) as s:
         save_receipt(receipt)
         previous_file = receipt["file"]
         events.append(receipt["event"])
+        if receipt["saved"] == receipt["total"]:
+            break
 
     if events:
         tasks.append(dict(id="new", reader="r1", claim="C1", events=events,
@@ -55,7 +59,7 @@ save_private(s.handoff)
 
 **First visit.** Use a new private READER folder outside cases, `carry=None`, `resume_reports=False` and e.g. `intervals=[(1,15),(16,30)]`. Use `Shift(profile=PROFILE)` for a private profile. One CLI process checks doctor, live documents, references, index, revisions, scratch and receipts. Check `visit["compatibility"]["mode"]` (compatible, or reviewed data_compatible), `checkpoint_adapter.collector_matches` before using the skill collector, `material_status.complete`, revision, context (text), deltas[].rows[], queue (pending, original_requests, better_copy, inspect_changed), pending_search_exports.
 
-**Next visit.** New shift ID, same reader, folder and `carry=handoff["carry"]`. Check visit.previous, pending exports and unfinished tasks. For the same question use `resume_reports=True`. Kit checks every file, prefix, interval, scope and receipt. Read old.hits and old.parts[] (file, event, reviewed, reuse_sha256). Cite the relevant files. Use all returned reuse references for the full range. old.next is the next unsaved position or None if exhausted. For reuse alone use an empty intervals list. For a different collection start at 1 with previous_file=None.
+**Next visit.** New shift ID, same reader, folder and `carry=handoff["carry"]`. Check visit.previous, pending exports and unfinished tasks. For the same question use `resume_reports=True`. Kit checks every file, prefix, interval, scope and receipt. Read old.hits and old.parts[] (file, event, reviewed, reuse_sha256). Cite the relevant files. Use all returned reuse references for the full range. old.next is the next unsaved position or None if exhausted. For reuse alone use an empty intervals list. Continue with the same claim, people, period and edition. A filtered search cannot settle a broader question. For a different collection start at 1 with previous_file=None.
 
 ## Review checklist
 

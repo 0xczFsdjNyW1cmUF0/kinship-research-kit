@@ -187,6 +187,7 @@ class Shift:
         self._resumed=False
         self._job=None
         self._references={}
+        self._ranges={}
         self.active=False
         self.last={}
         self.handoff=None
@@ -418,7 +419,10 @@ class Shift:
     def review_saved_range(self,claim,*,people,surname,period,kind,edition):
         """Revalidate originals and contiguous, receipt-backed prior index results."""
         scope=dict(claim=claim,people=people,period=period)
-        return self._saved([(surname,KINDS[kind],edition)],scope=scope)
+        answer=self._saved([(surname,KINDS[kind],edition)],scope=scope)
+        key=_digest([claim,people,surname,period,kind,edition])
+        self._ranges[key]=(answer["next"],list(answer["file"]))
+        return answer
 
     @_operation
     def index_plan(self,claim,*,people,surname,period,kind,edition,first,last,access,fresh_since=None):
@@ -426,6 +430,11 @@ class Shift:
         _require(type(first) is int and type(last) is int and 1<=first<=last<2**63
                  and type(surname) is str and surname.strip()==surname and not surname.startswith("-")
                  and kind in KINDS and access=="allowed","check_index_scope")
+        key=_digest([claim,people,surname,period,kind,edition])
+        if first>1:
+            if key not in self._ranges and self._resumed and self.revision==self._initial:
+                self.review_saved_range(claim,people=people,surname=surname,period=period,kind=kind,edition=edition)
+            _require(key in self._ranges and self._ranges[key][0]==first,"review_index_history")
         plan=dict(people=people,period=period,query=surname,variants=[],range=f"{first}-{last}",
                   resource="gwar",resource_version=edition,locator=KINDS[kind])
         options={"access":access}
@@ -439,7 +448,9 @@ class Shift:
                   local=packet["local_evidence"],repeat=packet["repeat_check"],
                   previous=cp["previous"],previous_file=cp.get("previous_file"),total=cp.get("total"),
                   limit=last,revision=self.revision,extend=raw["state"]=="extend")
-        self._job=dict(view=_digest(view),raw=raw)
+        if first>1:
+            _require(view["previous_file"]==self._ranges[key][1],"check_previous_file")
+        self._job=dict(view=_digest(view),raw=raw,key=key)
         return view
 
     @_operation
@@ -652,6 +663,9 @@ class Shift:
             if "checkpoint" in reply:
                 cp=reply["checkpoint"]
                 item.update(file=[cp["name"],cp["sha256"]],saved=cp["next_offset"],total=cp["total"])
+            if self._job is not None:
+                following=item["saved"]+1 if item["saved"]<item["total"] else None
+                self._ranges[self._job["key"]]=(following,list(item["file"]))
             self._receipts.append(json.loads(_encode(item)))
             self._projected=reply["export_sha256"]
             self._review=self._job=None
