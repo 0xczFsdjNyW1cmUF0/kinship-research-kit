@@ -1,84 +1,78 @@
 # One research shift
 
-Use this contract for **one authorized writer in an indexed cards-v2 case**. Read [SECURITY.md](SECURITY.md), [AGENTS.md](AGENTS.md), the reviewed skill and local restrictions. Start offline in STOP. Nothing here authorizes visits, uploads or tree edits.
+Use this page for one authorized writer with an indexed cards-v2 case. Start offline in STOP. Read [SECURITY.md](SECURITY.md), [AGENTS.md](AGENTS.md), local rules and the reviewed skill. Use the public fields below directly. There is no need to read implementation files or run separate checks for this workflow.
 
-The Python caller runs one `toolkit.py shift --jsonl` process. It checks both doctor tests, the live case, skill, index, references, repeats, page order, file hashes, receipts, backups and exports. **Use these fields directly.** No source inspection or separate CLI checks are needed in a routine shift. Stop on any mismatch.
+## A saved surname search
 
-## Two searches and a handoff
-
-Run trusted code outside the case with `python3 -IB -X utf8`. KIT, CASE and READER are trusted absolute paths. Use a new private reader folder outside all cases, or resume as described below. For a profile use `Shift(profile=PROFILE)`. Supply the assignment and callbacks. Each review must stop on a blocker. Here `prior=None` and `intervals=[(1,15),(16,30)]` for an authorized surname search.
+From trusted code outside the case, run Python `-IB -X utf8`. Supply absolute paths, authorized intervals and the review functions. Each review must inspect its input and stop on discrepancies. The collector runs separately under the operator's permissions. Kit never contacts a source.
 
 ```python
-import os, runpy
+import runpy
 from pathlib import Path
 api = runpy.run_path(str(Path(KIT) / "tools/shift_client.py"))
 Shift, Stopped = api["Shift"], api["Stopped"]
+scope = dict(people=["P1"], surname=surname, kind="reports",
+             period="1914-1918", edition=edition)
+tasks, events, previous_file = [], [], None
 
 with Shift(workspace=CASE) as s:
-    opened = s.open(id=shift_id, author="writer", reader="r1", branch="P1",
-                    scratch=READER, previous=prior)
-    review_visit(opened)
-    events = []
+    visit = s.open(id=shift_id, author="writer", reader="r1", branch="P1",
+                   scratch=READER, previous=carry)
+    review_visit(visit)
+    if resume_reports:
+        old = s.review_saved_range("C1", **scope)
+        review_saved(old)
+        previous_file = old["file"]
+        tasks.append(dict(id="prior", reader="r1", claim="C1", events=[],
+                          status="reused", reason=why, reuse=old["reuse"]))
+
     for first, last in intervals:
-        plan = dict(people=["P1"], query=surname, variants=[], period="1914-1918",
-                    resource="gwar", locator="chelovek_donesenie",
-                    resource_version=edition, range=f"{first}-{last}")
-        p = s.prepare("C1", plan, gwar={"access": "allowed"})
-        review_scope(p["people"], p["packet"])
+        p = s.index_plan("C1", **scope, first=first, last=last, access="allowed")
+        review_scope(p)
         seen = []
-        for page in p["packet"]["pages"]:
-            review_page(page["local_evidence"])
-            seen.append(page["page_sha256"])
+        for page in p["pages"]:
+            review_page(page["evidence"])
+            seen.append(page["sha256"])
+        target = s.index_target(p, seen=seen, previous_file=previous_file)
+        code = collect(target["args"])
+        batch = s.index_rows(exit_code=code)
+        draft = s.index_record(describe(batch))
+        review_record(draft)
+        s.confirm(draft)
+        receipt = s.last_receipt
+        save_receipt(receipt)
+        previous_file = receipt["file"]
+        events.append(receipt["event"])
 
-        review_checkpoint(p["checkpoint"])
-        if p["state"] == "extend":
-            name = s.confirm(p)["checkpoint"]["copy"]
-        else:
-            name = f"reports-{last}.json"
-            if os.path.lexists(s.folder / name):
-                raise RuntimeError("select a new file")
-        code = collect(plan, s.folder / name, last)
-        batch = s.checkpoint(name, exit_code=code)
-        entry = describe(batch["data"], first)
-        entry.update(file=batch["file"], reviewed=batch["reviewed"])
-        proposed = s.record(p, seen=seen, entry=entry)
-        review_record(proposed)
-        recorded = s.confirm(proposed)
-        remember(s.last_receipt)
-        events.append(recorded["event"])
-
-    tasks = [dict(id="task1", reader="r1", claim="C1", events=events, status="reported")]
-    end = s.close(tasks, export=NEW_EXPORT)
+    if events:
+        tasks.append(dict(id="new", reader="r1", claim="C1", events=events,
+                          status="reported"))
+    end = s.close(tasks, export=NEW_EXPORT, strict=True)
     review_handoff(end["handoff"])
     s.confirm(end)
-    save(s.handoff)
+save_private(s.handoff)
 ```
 
-## What to review
+**First visit.** Use a new private READER folder outside cases, `carry=None`, `resume_reports=False` and e.g. `intervals=[(1,15),(16,30)]`. Use `Shift(profile=PROFILE)` for a private profile. One CLI process checks doctor, live documents, references, index, revisions, scratch and receipts. Check `visit["compatibility"]["mode"]` (compatible, or reviewed data_compatible), `checkpoint_adapter.collector_matches` before using the skill collector, `material_status.complete`, revision, context (text), deltas[].rows[], queue (pending, original_requests, better_copy, inspect_changed), pending_search_exports.
 
-Replies are dicts. Dots denote nested keys.
+**Next visit.** New shift ID, same reader, folder and `carry=handoff["carry"]`. Check visit.previous, pending exports and unfinished tasks. For the same question use `resume_reports=True`. Kit checks every file, prefix, interval, scope and receipt. Read old.hits and old.parts[] (file, event, reviewed, reuse_sha256). Cite the relevant files. Use all returned reuse references for the full range. old.next is the next unsaved position or None if exhausted. For reuse alone use an empty intervals list. For a different collection start at 1 with previous_file=None.
 
-- **Open.** For the reviewed skill check `compatibility.mode` (`compatible`, or `data_compatible` after review) and `checkpoint_adapter.collector_matches` before using its collector. Review `revision`, `context` (text), `deltas[].rows[]` (key, version, kind, branch, author), `material_status.complete`, `queue` (pending, original_requests, better_copy, inspect_changed) and `pending_search_exports`. Delta pages are gathered automatically.
-- **Scope.** `people` follows plan order. Check `candidates[]` (id, name), `claims[]` (claim_id, status), `searches[]` (id, coverage, reviewed), CSV `logs[]` (id, result), `unconfirmed`, `records` and `gaps`. The caller requires the same plan, a new search and no overlap. Read each page’s subjects, support, against, confirmed_searches, unconfirmed_searches and scan_holds. Check relevant originals.
-- **Collect separately.** Supply `gwar` only with permission. Check `checkpoint.identity`, `previous` (saved count), `limit` and `fingerprint`. Preserve the first file. Extend only the confirmed copy. The reviewed 1.91.0 collector accepts `search --surname NAME --kind reports --max-records END --out FILE`. END is cumulative. Hospitals use `hospitals` and `chelovek_gospital`. Pass the actual exit code. The caller checks 0 for complete results or 3 for a limit.
-- **Interpret.** `batch.file` is [basename, SHA-256] under `s.folder`. Read `batch.data.hits[first-1:]` through `data.next_offset`, keeping the gap to `data.total`. Match by (_index, _type, _id). Type `report` can belong to `chelovek_donesenie`. Separate namesakes. The index establishes neither kinship nor absence.
-- **Describe.** Return a dict with unique `id`, ISO 8601 `timestamp` with offset, `goal`, `summary`, `next`, nonempty list `gaps` and `subjects_confirmed=True` after verifying the target. For missing originals add `questions=[dict(locator=shelf_mark, range=frame, question=text)]`. Require human reading of unclear scans. Review `request.card.searches[0]`, `expected_revision` and optional `frames[]` (status `needs_original`, questions count). Only confirmation writes. Index events retain partial coverage.
-- **Other sources.** Omit `gwar`, keep page review and pass `request=` with the [full event](AGENT-SETUP.md) instead of `entry=`. Registered evidence needs permission and `registered=True` on both `Shift` and `prepare`.
+## Review checklist
 
-## Close and continue
+Replies are dicts. Dots below stand for nested keys. Keep the underlying files privately.
 
-Save `s.last_receipt` promptly. Each confirmed record includes event ID, claim, plan, timestamp, gaps, receipt, revision, backup_sha256, frames and, for indexes, file, reviewed, saved and total. Keep downloads separately.
+- **Scope.** Check p.plan, p.repeat, p.local.gaps, p.people in requested order. Each person has candidates[] (id, name), claims[] (claim_id, status), searches[] (id, coverage, reviewed when present), logs[] (id, result), records, unconfirmed and gaps. Pages contain subjects (IDs), support and against (artifact_id, locator, group), confirmed_searches and unconfirmed_searches (id), scan_holds. CSV leads may be unconfirmed even with a person ID. Review their content and scope before deciding. Never skip a hold.
+- **Collection.** Review p.previous (count), p.total (None initially), p.limit and p.previous_file. Calling index_target explicitly approves only the reviewed copy or new path. The copy hash is available only after approval. Kit checks all page hashes and verifies the copy against the previous [basename, SHA-256]. The fields copy and copy_sha256 belong only to the raw confirmed extension. Use target.path in the reader folder. Pass target.args unchanged to the authorized GWAR collector. Supported kinds are reports, hospitals, awards and pows. Pass its actual exit code (0 complete, 3 limited). Never overwrite the original.
+- **Findings.** batch.hits contains just the new positions. For a requested 31–50 ending at 35, batch.reviewed is "31-35" and batch.saved equals batch.total (35). Read the relevant originals. Deduplicate by (_index, _type, _id). Keep namesakes separate. Have describe return a description dict with unique id, ISO timestamp with offset, goal, summary, next, nonempty gaps list and subjects_confirmed=True after checking the target. For unread originals include `questions=[dict(locator=shelf, range=frame, question=text)]`. Require human reading of unclear scans. Never infer absence or kinship from the index.
+- **Record.** Review draft.request.card.searches[0], expected_revision and optional frames[] (status needs_original, questions count). Only confirm writes. The caller verifies the exact proposal, file, actual interval, receipt and backup. Save each receipt privately with event, file, plan, reviewed, saved, total, gaps and revision.
+- **Close.** Assign each new event once. Use separate task IDs with the correct claim and reader. Use partial, quota, blocked or interrupted with a reason for gaps. Strict mode checks matching receipts including multiple reused events. Inspect tasks[] (receipt_state, matched, gap), queues.missing_originals, pages and pending_search_exports. Omit export or choose a new external directory. After verified exit save s.handoff with carry, receipts, tasks, queues, checkpoints, pages, state and export_sha256. Code 0 means closed. Code 2 with reconcile_export leaves CSV exchange pending. Keep the live CSV unchanged.
 
-For partial, quota, interrupted or blocked tasks include a reason. Review `end.handoff.tasks[]` (receipt_state, matched, gap), `events[]` (id, claim, reader, binding_current, reuse_sha256), unassigned_events, unlinked_events, queues.missing_originals and pending_search_exports. Omit export or choose a new external directory outside cases and reader folders.
+Catch Stopped outside the context. Preserve exc.reply, last receipts and file effects privately. Never retry confirmation. Reconcile outcome_unknown and follow [recovery procedures](AGENT-SETUP.md). End in STOP.
 
-After verified exit save `s.handoff` as private JSON alongside findings and next steps. It includes `carry`, `state`, `receipts`, `tasks`, `queues`, `pages`, `checkpoints`, `pending_search_exports` and `export_sha256` (null without export). Code 0 means `closed`. Code 2 with `reconcile_export` leaves CSV exchange pending. Keep the live CSV unchanged.
+## Other callers
 
-On resumption use a fresh shift ID, the same reader and folder, and the saved **carry** as `previous`. Check the reverified `opened["previous"]["events"]`, pending exchange and unfinished pages. Before preparing or writing, `s.saved_index(surname, locator, edition)` checks an exact prior result, even a complete one. It returns `data` and `file`. For several use `s.saved_indexes([(surname, locator, edition), ...])`. One read transaction returns results in order after all checks. Split groups above 32 queries or 128 MiB of input. Cite reuse with `status="reused", events=[], reason=why, reuse=[ref]` using matching reader and claim `reuse_sha256` values.
+For exact file access without asserting the earlier review scope use `s.saved_index(surname, locator, edition)` or `s.saved_indexes([(surname, locator, edition), ...])` immediately after resuming. Each result contains data and file. Limit groups to 32 files and 128 MiB. For a longer chain retain all originals and review the earlier receipts separately.
 
-Catch `Stopped` outside the context. Inspect `exc.reply` privately. Preserve the last successful revision, receipts, backups and file effects. `outcome_unknown` requires reconciliation. Never retry confirmation. Earlier writes may survive. Follow [recovery procedures](AGENT-SETUP.md) and end in STOP.
+For other sources use `s.prepare(claim, plan)`, review all packet.pages and call `s.record(preview, seen=hashes, request=event_request)` with the [full request](AGENT-SETUP.md). Registered materials require permission and registered=True on both Shift and prepare.
 
-## Raw protocol
-
-Other languages can use `toolkit.py --workspace CASE shift --jsonl` with one UTF-8 object per line up to 4 MiB. Use `op` with open, prepare, record and close. Record requires packet_sha256, seen and entry or request. Only confirm with the exact plan_sha256 can apply a preview. Read more while delta.incomplete. Resume with since, receipt and resume. To inspect an index use inspect_index with identity and edition, queries containing those pairs, or packet_sha256 and file for a prepared result. Require index_checked. Match the private bytes, then verify_reader with reader and receipt for resumed results.
-
-Require schema 1, consecutive steps, expected states, code 0 except the final pending exchange and a constant revision except after a verified record. Require network_authorized, coverage_complete and kinship_verified to be false. Stop on inconsistency. Close stdin and verify exit. See the [caller](tools/shift_client.py) for exact validation.
+For non-Python clients use `toolkit.py --workspace CASE shift --jsonl`. Send one UTF-8 object per line up to 4 MiB. Require schema 1, consecutive steps, a constant revision except after verified writes, and network_authorized, coverage_complete and kinship_verified all false. Read all delta pages. Confirm only a reviewed plan_sha256. Check exit and stop on any inconsistency. See the [reference caller](tools/shift_client.py) for the full wire protocol.
