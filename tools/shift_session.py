@@ -155,8 +155,9 @@ class Session:
         with ExitStack() as hold:
             need(self.handoff.backup_matches(r,self.app,backup["file"],backup["sha256"],hold=hold),
                  "check_previous_backup")
+            self.saved_events={}
             report,digest,stable=self.handoff.collect(a,r,self.app,self.check,self.visit_pin,
-                                                     expected=self.rev,guards=s)
+                                                     expected=self.rev,guards=s,indexes=self.saved_events)
             need(digest==item["handoff_sha256"] and report==item["handoff"]
                  and item["store_sha256"]==report["store_sha256"]
                  and not report.get("reading_holds"),"changed_handoff")
@@ -275,12 +276,15 @@ class Session:
             return self.reports.changes(self)
         if op not in ("inspect_index","verify_reader"):
             self.reader_view=None
+            self.saved_events=None
         raw=None
         if self.pending:
             pin,op,msg0,raw=self.pending
             need(msg==dict(op="confirm",plan_sha256=pin),"review_exact_plan")
             msg=msg0
             self.pending=None
+        elif op=="index_target":
+            return self.reports.index_target(self,msg)
         elif op=="inspect_index":
             return self.reports.inspect_index(self,msg)
         elif op=="verify_reader":

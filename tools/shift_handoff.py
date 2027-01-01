@@ -198,7 +198,7 @@ def check_dependencies(db,r,reg,recovery,proofs,retired,since):
     return valid
 
 
-def event_rows(db,r,proofs,since,stale,s,workspace,include_prior,valid,holds):
+def event_rows(db,r,proofs,since,stale,s,workspace,include_prior,valid,holds,*,indexes=None):
     records,prior={},{}
     previous=set()
     for key,vid,card,is_current in r.review["cards"](db,history=True):
@@ -216,6 +216,12 @@ def event_rows(db,r,proofs,since,stale,s,workspace,include_prior,valid,holds):
         if (current and proof.get("receipt") and e["result"] in ("found","not_found","partial")
                 and e["id"] not in holds and not e.get("coverage_conflict")):
             ref=r.sha(s.encode(["previous-receipt-v1",workspace,key,vid,e,proof]).encode())
+        if (indexes is not None and ref and e.get("method")=="index" and e["resource"]=="gwar"
+                and key=="@index-"+e["id"] and proof["version"]==vid+1 and reader==e["operator"]
+                and binding.get("claim") and e["coverage"]==e["result"]=="partial"):
+            # Only a paired event and receipt may precede the checkpoint
+            # control in this writer's transaction. No client-supplied log.
+            indexes[vid+2]=(binding["claim"],e,ref)
         if vid<=since:
             if ref and proof["version"]<=since:
                 prior[ref]=dict(id=e["id"],claim=binding.get("claim"),question=binding.get("question"),reader=reader)
@@ -291,7 +297,7 @@ def backup_matches(r,app,name,expected,*,hold=None,checks=None):
         return False
 
 
-def collect(a,r,app,check,policy,*,expected=None,guards=None):
+def collect(a,r,app,check,policy,*,expected=None,guards=None,indexes=None):
     s=guards or app.load("shift",r.ROOT)
     data=read_tasks(a,r,s) or {}
     intake=app.load("intake",r.ROOT)
@@ -355,9 +361,9 @@ def collect(a,r,app,check,policy,*,expected=None,guards=None):
                 meta=json.loads(card["summary"])
                 checkpoints.append(dict(key=key,version=vid,reader=meta["reader"],
                                         next_offset=meta["next_offset"],total=meta["total"],verified_now=False))
-        reuse=any(item.get("status")=="reused" for item in data.get("tasks",()))
+        reuse=indexes is not None or any(item.get("status")=="reused" for item in data.get("tasks",()))
         valid=check_dependencies(db,r,reg,recovery,sources,retired,0 if reuse else a.since)
-        events,prior=event_rows(db,r,sources,a.since,stale,s,workspace,reuse,valid,holds)
+        events,prior=event_rows(db,r,sources,a.since,stale,s,workspace,reuse,valid,holds,indexes=indexes)
         jobs,unassigned=tasks(data,r,s,events,prior)
         catalog=intake.catalog(r,app)
         scope=r.sha(s.encode(catalog).encode())

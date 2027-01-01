@@ -13,6 +13,8 @@ from types import SimpleNamespace
 
 
 TOOLS=Path(__file__).resolve().parent
+KINDS={"reports":"chelovek_donesenie","hospitals":"chelovek_gospital",
+       "awards":"chelovek_nagrazhdenie","pows":"chelovek_plen"}
 
 
 class Stopped(RuntimeError):
@@ -183,6 +185,8 @@ class Shift:
         self.revision=self.carry=self._pending=self._review=None
         self._initial=self._checkpoint=self._projected=self.export_sha256=None
         self._resumed=False
+        self._job=None
+        self._references={}
         self.active=False
         self.last={}
         self.handoff=None
@@ -300,6 +304,8 @@ class Shift:
         self._receipt=reply["scratch"]["receipt"]
         if previous is not None:
             _require(self._receipt==opts["receipt"] and since==self.revision and "previous" in reply)
+            self._references={e["reuse_sha256"]:e["id"] for e in reply["previous"]["events"]
+                              if e.get("reuse_sha256") and e["reader"]==reader and e["binding_current"]}
         self._initial=self.revision
         self._resumed=previous is not None
         self._reader,self._branch,self._id=reader,branch,id
@@ -328,7 +334,7 @@ class Shift:
         """Check multiple results together. Return nothing until the last file checks out."""
         return self._saved(queries)
 
-    def _saved(self,queries):
+    def _saved(self,queries,*,scope=None):
         _require(self._resumed and self.revision==self._initial and not self._pending and not self._review,
                  "check_at_resumption")
         _require(type(queries) in (tuple,list) and 1<=len(queries)<=32,"check_saved_queries")
@@ -340,7 +346,13 @@ class Shift:
             identity=dict(source="gwar",query=dict(last_name=surname),entities=[locator])
             requests.append(dict(identity=identity,edition=edition))
         _require(len({_digest(q) for q in requests})==len(requests),"duplicate_saved_query")
-        if len(requests)==1:
+        if scope is not None:
+            request,=requests
+            reply=self._ask("inspect_index",("index_checked",),scope=scope,**request)
+            items=reply["checkpoints"]
+            _require(reply["scope"]==scope and type(items) is list and 1<=len(items)<=32,"review_index_history")
+            requests=[request]*len(items)
+        elif len(requests)==1:
             reply=self._ask("inspect_index",("index_checked",),**requests[0])
             items=[reply["checkpoint"]]
         else:
@@ -351,6 +363,8 @@ class Shift:
         parser,guards=_module("checkpoints"),_module("shift")
         unique=SimpleNamespace(unique_object=_unique)
         answers=[]
+        parts=[]
+        covered=0
         remaining=128*1024*1024
         for request,item in zip(requests,items):
             identity=request["identity"]
@@ -366,7 +380,16 @@ class Shift:
             del raw
             _require(item["records"]==len(data["hits"]) and item["limit"]==data["coverage"]["limit"]
                      and all(item[k]==data[k] for k in ("next_offset","updated_at","total")))
-            answers.append(dict(file=[item["name"],item["sha256"]],data=data))
+            file=[item["name"],item["sha256"]]
+            if scope is None:
+                answers.append(dict(file=file,data=data))
+            else:
+                end=item["next_offset"]
+                _require(end>covered and item["reviewed"]==f"{covered+1}-{end}"
+                         and _pin(item["reuse_sha256"]) and type(item["event"]) is str,"review_index_history")
+                parts.append(dict(event=item["event"],reviewed=item["reviewed"],
+                                  file=file,reuse_sha256=item["reuse_sha256"]))
+                covered=end
         if len(items)>1:
             # One file may have changed while a later one was being decoded.
             for item in items:
@@ -382,7 +405,94 @@ class Shift:
                 _require(info.st_nlink==1 and _digest(scratch.stamp(info),ascii=False)==item["identity"],
                          "checkpoint_changed")
         _require(self.folder.resolve(strict=True)==self.folder,"check_reader_file")
+        if scope is not None:
+            refs={x["reuse_sha256"]:x["event"] for x in parts}
+            _require(len(refs)==len(set(refs.values()))==len(parts)
+                     and all(self._references.get(k,v)==v for k,v in refs.items()),"review_index_history")
+            self._references.update(refs)
+            return dict(file=list(file),hits=data["hits"],parts=parts,reuse=list(refs),saved=covered,
+                        total=data["total"],next=covered+1 if covered<data["total"] else None)
         return answers
+
+    @_operation
+    def review_saved_range(self,claim,*,people,surname,period,kind,edition):
+        """Revalidate originals and contiguous, receipt-backed prior index results."""
+        scope=dict(claim=claim,people=people,period=period)
+        return self._saved([(surname,KINDS[kind],edition)],scope=scope)
+
+    @_operation
+    def index_plan(self,claim,*,people,surname,period,kind,edition,first,last,access,fresh_since=None):
+        """Prepare a reviewed single-collection surname search. No copy or external action."""
+        _require(type(first) is int and type(last) is int and 1<=first<=last<2**63
+                 and type(surname) is str and surname.strip()==surname and not surname.startswith("-")
+                 and kind in KINDS and access=="allowed","check_index_scope")
+        plan=dict(people=people,period=period,query=surname,variants=[],range=f"{first}-{last}",
+                  resource="gwar",resource_version=edition,locator=KINDS[kind])
+        options={"access":access}
+        if fresh_since is not None:
+            options["fresh_since"]=fresh_since
+        raw=self.prepare(claim,plan,gwar=options)
+        cp=raw["checkpoint"]
+        pages=[dict(sha256=x["page_sha256"],evidence=x["local_evidence"]) for x in raw["packet"]["pages"]]
+        packet=raw["packet"]
+        view=dict(claim=claim,plan=plan,kind=kind,people=raw["people"],pages=pages,
+                  local=packet["local_evidence"],repeat=packet["repeat_check"],
+                  previous=cp["previous"],previous_file=cp.get("previous_file"),total=cp.get("total"),
+                  limit=last,revision=self.revision,extend=raw["state"]=="extend")
+        self._job=dict(view=_digest(view),raw=raw)
+        return view
+
+    @_operation
+    def index_target(self,view,*,seen,previous_file=None):
+        """Explicitly approve a reviewed copy, or select an unused name. Never run a collector."""
+        job=self._job
+        _require(job and "name" not in job and job["view"]==_digest(view)
+                 and self._review==_digest(job["raw"]),"review_exact_preview")
+        _require(seen==[p["sha256"] for p in view["pages"]],"review_all_pages")
+        _require(previous_file==view["previous_file"],"check_previous_file")
+        if view["extend"]:
+            cp=self.confirm(job["raw"])["checkpoint"]
+            name=cp["copy"]
+        else:
+            target=self._ask("index_target",("target_checked",),packet_sha256=self._packet,seen=seen)
+            name=target["name"]
+            _require(target["packet_sha256"]==self._packet and target["reader"]==self._reader
+                     and target["receipt"]==self._receipt and type(name) is str
+                     and re.fullmatch(r"index-[0-9a-f]{32}\.json",name),"review_index_target")
+            self._copy=name
+            scratch,r=_reader_controls()
+            _require(self.folder.resolve(strict=True)==self.folder,"check_reader_file")
+            with scratch.pinned(self.folder,self._folder,r.boundary["windows"]) as parent:
+                try:
+                    scratch.child(parent,name)
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise _Invalid("select_new_output")
+        job.update(name=name,seen=list(seen))
+        path=self.folder/name
+        return dict(path=path,args=["search","--surname",view["plan"]["query"],"--kind",view["kind"],
+                                    "--max-records",str(view["limit"]),"--out",str(path)])
+
+    @_operation
+    def index_rows(self,*,exit_code):
+        """Only newly returned hits. Planned and observed ranges can differ."""
+        job=self._job
+        _require(job and "name" in job and "file" not in job,"review_index_target")
+        batch=self.checkpoint(job["name"],exit_code=exit_code)
+        data=batch["data"]
+        job.update(file=list(batch["file"]),reviewed=batch["reviewed"])
+        return dict(file=batch["file"],reviewed=batch["reviewed"],saved=data["next_offset"],
+                    total=data["total"],hits=data["hits"][self._checkpoint["previous"]:])
+
+    @_operation
+    def index_record(self,description):
+        """Bind an interpretation to the reviewed pages, verified file and actual interval."""
+        job=self._job
+        _require(job and "file" in job and type(description) is dict
+                 and not ({"file","reviewed"} & description.keys()),"review_index_result")
+        entry=dict(description,file=job["file"],reviewed=job["reviewed"])
+        return self.record(job["raw"],seen=job["seen"],entry=entry)
 
     @_operation
     def prepare(self,claim,plan,*,gwar=None,registered=False):
@@ -402,6 +512,7 @@ class Shift:
                  and packet["network_authorized"] is False and packet["kinship_verified"] is False
                  and len(reply["people"])==len(plan["people"]))
         _pages(packet)
+        self._job=None
         self._review=_digest(reply)
         self._packet=reply["packet_sha256"]
         self._scope=json.loads(_encode(dict(claim=claim,plan=plan)))
@@ -415,6 +526,9 @@ class Shift:
             self._checkpoint=json.loads(_encode(cp))
             if reply["state"]=="extend":
                 _require(cp["state"]=="extend" and cp["remaining"]==min(end,cp["total"])-start+1>0)
+                previous=cp["previous_file"]
+                _require(type(previous) is list and len(previous)==2 and type(previous[0]) is str
+                         and _pin(previous[1]),"check_previous_file")
                 return self._preview(reply)
             _require(cp["state"]=="new" and cp["previous"]==0)
         _require(reply["state"]=="review")
@@ -426,7 +540,7 @@ class Shift:
         cp=self._checkpoint
         _require(type(exit_code) is int and exit_code in (0,3),"check_collector_exit")
         _require(self._review and not self._pending and cp
-                 and (self._copy==name if cp["state"]=="extend" else self._copy is None))
+                 and (self._copy==name if self._copy is not None else cp["state"]=="new"))
         raw=_reader_file(self.folder,self._folder,name)
         file=[name,sha256(raw).hexdigest()]
         reply=self._ask("inspect_index",("index_checked",),file=file,packet_sha256=self._packet)
@@ -473,7 +587,8 @@ class Shift:
         return self._preview(reply)
 
     @_operation
-    def close(self,tasks,*,export=None,pages=None,planned_end=None):
+    def close(self,tasks,*,export=None,pages=None,planned_end=None,strict=False):
+        _require(type(strict) is bool)
         _require(self.revision is not None and not self._review and not self._pending)
         opts={k:v for k,v in (("pages",pages),("planned_end",planned_end)) if v is not None}
         self._export=export is not None
@@ -483,6 +598,20 @@ class Shift:
         reply=self._ask("close",("review_close",),tasks=tasks,**opts)
         _require(_pin(reply["handoff_sha256"]) and reply["handoff"]["revision"]==self.revision)
         _match_handoff(reply,tasks,self._receipts,self._initial,self._reader,self._id,pages or [],planned_end)
+        if strict:
+            h=reply["handoff"]
+            _require(not (h["unassigned_events"] or h["unlinked_events"]),"check_task_receipts")
+            for row in h["tasks"]:
+                if row["status"]=="reused":
+                    expected=[self._references.get(ref) for ref in row["reuse"]]
+                    _require(row["receipt_state"]=="reused" and all(expected) and row["matched"]==expected
+                             and row["gap"] is None,"check_task_receipts")
+                elif row["events"]:
+                    _require(row["receipt_state"]=="recorded" and row["matched"]==row["events"],
+                             "check_task_receipts")
+                else:
+                    _require(row["status"]!="reported" and row["gap"] and row["receipt_state"]=="missing",
+                             "check_task_receipts")
         return self._preview(reply)
 
     @_operation
@@ -505,6 +634,8 @@ class Shift:
             cp=reply["checkpoint"]
             _require(all(cp[k]==v for k,v in self._checkpoint.items()))
             self._copy=cp["copy"]
+            _require(self._copy!=cp["previous_file"][0] and cp["copy_sha256"]==cp["previous_file"][1],
+                     "check_previous_file")
             raw=_reader_file(self.folder,self._folder,self._copy)
             _require(sha256(raw).hexdigest()==cp["copy_sha256"])
         elif op=="review_record":
@@ -523,7 +654,7 @@ class Shift:
                 item.update(file=[cp["name"],cp["sha256"]],saved=cp["next_offset"],total=cp["total"])
             self._receipts.append(json.loads(_encode(item)))
             self._projected=reply["export_sha256"]
-            self._review=None
+            self._review=self._job=None
         else:
             pending=reply["pending_search_exports"]
             _require(reply["handoff_sha256"]==preview["handoff_sha256"]

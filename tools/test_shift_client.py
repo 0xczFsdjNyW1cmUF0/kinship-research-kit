@@ -28,6 +28,142 @@ class Client(test_shift.ShiftCase):
         self.opening=dict(branch="P1",reader="reader",author="writer",id="shift-1",scratch=self.scratch)
         self.identity=dict(source="gwar",query={"last_name":"Учебная"},entities=["chelovek_donesenie"])
 
+    def criteria(self):
+        return dict(people=["P1"],surname="Учебная",kind="reports",edition="v1",period="1900")
+
+    def reviewed_index(self,s,first,last,saved,previous=None):
+        p=s.index_plan("C1",**self.criteria(),first=first,last=last,access="allowed")
+        self.assertEqual(p["previous"],first-1)
+        self.assertEqual(p["previous_file"],previous)
+        pages=p["pages"]
+        self.assertEqual(p["plan"]["range"],f"{first}-{last}")
+        self.assertIn("P1",[x for pg in pages for x in pg["evidence"]["subjects"]])
+        target=s.index_target(p,seen=[pg["sha256"] for pg in pages],previous_file=previous)
+        path=target["path"]
+        self.assertEqual(target["args"],["search","--surname","Учебная","--kind","reports",
+                                         "--max-records",str(last),"--out",str(path)])
+        if previous:
+            self.assertNotEqual(path.name,previous[0])
+            self.assertEqual(test_shift.digest(path.read_bytes()),previous[1])
+        else:
+            self.assertFalse(path.exists())
+        payload=self.snap(saved,5)
+        payload["coverage"]["limit"]=last
+        raw=test_shift.canonical(payload)
+        path.write_bytes(raw)
+        batch=s.index_rows(exit_code=0 if saved==5 else 3)
+        self.assertEqual(batch["hits"],payload["hits"][first-1:])
+        self.assertEqual(batch["reviewed"],f"{first}-{saved}")
+        self.assertEqual((batch["saved"],batch["total"]),(saved,5))
+        desc=self.note("ignored","ignored",ident=f"a{first}")
+        del desc["file"],desc["reviewed"]
+        draft=s.index_record(desc)
+        self.assertEqual(draft["written"],False)
+        self.assertEqual(draft["event"],f"a{first}")
+        self.assertEqual(draft["checkpoint"]["next_offset"],saved)
+        s.confirm(draft)
+        self.assertEqual(s.last_receipt["reviewed"],batch["reviewed"])
+        self.assertEqual(s.last_receipt["file"],[path.name,test_shift.digest(raw)])
+        return s.last_receipt["file"]
+
+    def test_short_flow_rechecks_reader_before_releasing_first_target(self):
+        with self.assertRaises(client.Stopped):
+            with client.Shift(profile=self.profile) as s:
+                s.open(**self.opening)
+                p=s.index_plan("C1",**self.criteria(),first=1,last=2,access="allowed")
+                next(self.scratch.glob(".krk-scratch-*")).rename(self.scratch/"moved")
+                s.index_target(p,seen=[x["sha256"] for x in p["pages"]])
+                self.fail("stale collector arguments escaped")
+        self.assertFalse(list(self.scratch.glob("*.json")))
+
+    def test_range_rejects_filtered_search_for_general_question(self):
+        with client.Shift(workspace=self.work) as s:
+            s.open(**self.opening)
+            filtered=dict(self.index()["plan"],filters="Officers only")
+            review=s.prepare("C1",filtered,gwar={"access":"allowed"})
+            original=self.scratch/"first.json"
+            raw=test_shift.canonical(self.snap(2,5))
+            original.write_bytes(raw)
+            s.checkpoint(original.name,exit_code=3)
+            note=self.note(test_shift.digest(raw),original.name)
+            s.confirm(s.record(review,entry=note,seen=reviewed(review)))
+            s.confirm(s.close([dict(id="Q1",reader="reader",claim="C1",events=["a1"],status="reported")]))
+        with self.assertRaisesRegex(client.Stopped,"review_index_history"):
+            with client.Shift(profile=self.profile) as follow:
+                follow.open(**dict(self.opening,id="shift-2"),previous=s.carry)
+                self.assertEqual(follow.saved_index("Учебная","chelovek_donesenie","v1")["data"]["next_offset"],2)
+                follow.review_saved_range("C1",**self.criteria())
+                self.fail("narrow review was reused as a broad one")
+
+    def test_short_index_flow_and_receipts_across_three_visits(self):
+        with client.Shift(workspace=self.work) as s:
+            s.open(**self.opening)
+            original=self.reviewed_index(s,1,2,2)
+            copy=self.reviewed_index(s,3,4,4,original)
+            t=dict(id="Q1",reader="reader",claim="C1",events=["a1","a3"],status="reported")
+            s.confirm(s.close([t],strict=True))
+        self.assertEqual(test_shift.digest((self.scratch/original[0]).read_bytes()),original[1])
+        with client.Shift(profile=self.profile) as follow:
+            follow.open(**dict(self.opening,id="shift-2"),previous=s.carry)
+            used=follow.review_saved_range("C1",**self.criteria())
+            self.assertEqual((used["next"],used["total"],used["saved"]),(5,5,4))
+            self.assertEqual(used["file"],copy)
+            self.assertEqual(used["hits"],self.snap(4,5)["hits"])
+            self.assertEqual([x["file"] for x in used["parts"]],[original,copy])
+            self.assertEqual([x["reviewed"] for x in used["parts"]],["1-2","3-4"])
+            self.assertEqual(len(set(used["reuse"])),2)
+            self.assertEqual(follow.receipts,[])
+            latest=self.reviewed_index(follow,5,8,5,copy)
+            reused=dict(t,id="Q2",status="reused",reason="Saved results",events=[],reuse=used["reuse"])
+            end=follow.close([reused,dict(t,id="Q3",events=["a5"])],strict=True)
+            self.assertEqual(end["handoff"]["tasks"][0]["matched"],["a1","a3"])
+            follow.confirm(end)
+        with client.Shift(workspace=self.work) as last:
+            last.open(**dict(self.opening,id="shift-3"),previous=follow.carry)
+            full=last.review_saved_range("C1",**self.criteria())
+            self.assertIsNone(full["next"])
+            self.assertEqual(full["file"],latest)
+            self.assertEqual(len(full["reuse"]),3)
+            last.confirm(last.close([dict(reused,id="Q4",reuse=full["reuse"])],strict=True))
+            self.assertEqual(last.handoff["tasks"][0]["matched"],["a1","a3","a5"])
+            self.assertEqual(last.handoff["pending_search_exports"],3)
+            self.assertEqual(last.handoff["verified_ranges"],0)
+
+    def test_short_flow_rejects_missing_page_before_creating_copy(self):
+        carry=self.first()
+        with self.assertRaisesRegex(client.Stopped,"review_all_pages"):
+            with client.Shift(workspace=self.work) as s:
+                s.open(**dict(self.opening,id="shift-2"),previous=carry)
+                p=s.index_plan("C1",**self.criteria(),first=3,last=4,access="allowed")
+                s.index_target(p,seen=[],previous_file=p["previous_file"])
+        self.assertFalse(list(self.scratch.glob("extension-*.json")))
+
+    def test_short_flow_requires_verified_source_before_copy(self):
+        carry=self.first()
+        with self.assertRaisesRegex(client.Stopped,"check_previous_file"):
+            with client.Shift(workspace=self.work) as s:
+                s.open(**dict(self.opening,id="shift-2"),previous=carry)
+                p=s.index_plan("C1",**self.criteria(),first=3,last=4,access="allowed")
+                s.index_target(p,seen=[x["sha256"] for x in p["pages"]],previous_file=["first.json","0"*64])
+        self.assertFalse(list(self.scratch.glob("extension-*.json")))
+
+    def test_range_rejects_another_claim_even_for_same_index(self):
+        carry=self.first()
+        with self.assertRaisesRegex(client.Stopped,"review_index_history"):
+            with client.Shift(workspace=self.work) as s:
+                s.open(**dict(self.opening,id="shift-2"),previous=carry)
+                s.review_saved_range("C2",**self.criteria())
+
+    def test_strict_handoff_refuses_unmatched_reuse(self):
+        carry=self.first()
+        with self.assertRaisesRegex(client.Stopped,"check_task_receipts"):
+            with client.Shift(workspace=self.work) as s:
+                s.open(**dict(self.opening,id="shift-2"),previous=carry)
+                t=dict(id="Q2",reader="reader",claim="C1",events=[],reuse=["f"*64],
+                       status="reused",reason="Earlier work")
+                s.close([t],strict=True)
+        self.assertIsNone(s.handoff)
+
     def test_receipt_bundle_and_original_queue_need_no_second_scan(self):
         with client.Shift(workspace=self.work) as s:
             initial=s.open(**self.opening)

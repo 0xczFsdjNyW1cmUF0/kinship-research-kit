@@ -193,7 +193,7 @@ def start_index(c,v,msg,saved,result,approval):
     s.require(rep["state"] in ("new","extend"),"reuse_local_results")
     s.require(rep["previous"]==spec["start"]-1,"check_index_range")
     detail={k:rep[k] for k in ("previous","total","next_offset","updated_at","remaining","fingerprint",
-                                "copy","copy_sha256") if k in rep}
+                                "previous_file","copy","copy_sha256") if k in rep}
     result["checkpoint"]=dict(detail,identity=identity,limit=spec["limit"],state=rep["state"])
     if rep["state"]=="extend":
         if not approval:
@@ -217,6 +217,20 @@ def resource(c,v):
     return dict(key="gwar",name="GWAR",aliases=[],collection="Heroes",locator_format="Index and position")
 
 
+def index_target(c,msg):
+    """Fence the first collection after page review. Extension copies have their own confirmation."""
+    saved,s=c.prepared,c.s
+    s.require(saved and "gwar" in saved and saved["gwar"]["start"]==1
+              and "copy" not in saved["gwar"] and msg.keys()=={"op","packet_sha256","seen"},
+              "review_index_target")
+    with visit(c,requests=[saved["request"]]) as v:
+        packet,pin=current_packet(c,v,saved,msg)
+        s.require(msg["seen"]==[p["page_sha256"] for p in packet["pages"]],"review_all_pages")
+        name="index-"+os.urandom(16).hex()+".json"
+    saved["gwar"]["copy"]=name
+    return dict(state="target_checked",packet_sha256=pin,reader=c.reader,receipt=c.reader_dir["receipt"],name=name)
+
+
 def inspect_index(c,msg):
     """Serve a bounded receipt. The client matches private bytes without sending hits."""
     r,s=c.r,c.s
@@ -230,11 +244,12 @@ def inspect_index(c,msg):
     else:
         s.require(c.resumed and c.start==c.rev,"check_at_resumption")
         batch=msg.keys()=={"op","queries"}
+        history=msg.keys()=={"op","identity","edition","scope"}
         if batch:
             requests=msg["queries"]
             s.require(type(requests) is list and 1<=len(requests)<=32,"check_saved_queries")
         else:
-            s.require(msg.keys()=={"op","identity","edition"},"check_at_resumption")
+            s.require(history or msg.keys()=={"op","identity","edition"},"check_at_resumption")
             requests=[dict(identity=msg["identity"],edition=msg["edition"])]
         adapter=c.app.load("checkpoints",r.ROOT)
         seen=set()
@@ -252,7 +267,13 @@ def inspect_index(c,msg):
             items=[]
             for request in requests:
                 v.a.edition=request["edition"]
-                items.append(adapter.review(v,s,request["identity"],saved_only=True))
+                if history:
+                    items=adapter.review(v,s,request["identity"],saved_only=True,
+                                         history=(msg["scope"],c.saved_events))
+                else:
+                    items.append(adapter.review(v,s,request["identity"],saved_only=True))
+        if history:
+            return dict(state="index_checked",scope=msg["scope"],checkpoints=items)
         if batch:
             return dict(state="index_checked",checkpoints=items)
         checkpoint=items[0]

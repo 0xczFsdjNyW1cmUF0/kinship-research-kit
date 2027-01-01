@@ -61,11 +61,52 @@ def parse(raw,identity,fingerprint,r,s):
     return data
 
 
+def verified_history(v,s,key,head,latest,data,load,scope,indexes):
+    """Match the whole contiguous prefix to the writer's verified receipts."""
+    fail="review_index_history"
+    r=v.r
+    s.require(type(scope) is dict and scope.keys()=={"claim","period","people"}
+              and type(scope["claim"]) is str and type(scope["period"]) is str
+              and type(scope["people"]) is list and scope["people"] and indexes is not None,fail)
+    rows=[]
+    previous=covered=0
+    for vid,raw in v.db.execute("select id,body from versions where path=? order by id",("@"+key,)):
+        s.require(len(rows)<32,"split_saved_queries")
+        card=json.loads(raw,object_pairs_hook=r.unique_object)
+        s.require(card["id"]==key and card["kind"]=="handoff" and card["base"]==previous and vid in indexes,fail)
+        claim,event,ref=indexes[vid]
+        meta=json.loads(card["summary"],object_pairs_hook=r.unique_object)
+        end=meta["next_offset"]
+        s.require(claim==scope["claim"] and event["operator"]==v.a.reader
+                  and event["people"]==scope["people"] and event["period"]==scope["period"]
+                  and event["query"]==data["query"]["last_name"] and not event["variants"]
+                  and not ({"filters","fonds","inventory","sampling_step"} & event.keys())
+                  and event.get("resource_version")==v.a.edition and data["entities"]==[event["locator"]]
+                  and covered<end<=latest["next_offset"] and event["reviewed"]==f"{covered+1}-{end}"
+                  and event["range"]==f'{covered+1}-{meta["limit"]}',fail)
+        # A regular saved file can share the same query. Only accept the
+        # exact file cited by the search card preceding this receipt.
+        body,=v.db.execute("select body from versions where id=?",(vid-2,)).fetchone()
+        source=json.loads(body,object_pairs_hook=r.unique_object)
+        s.require(source["source"]==meta["name"]+" SHA-256 "+meta["sha256"],fail)
+        if vid==head:
+            s.require(meta==latest,fail)
+        else:
+            old,_,actual=load(meta["name"],meta["sha256"])
+            s.require(actual==meta and old["total"]==data["total"]
+                      and old["started_at"]==data["started_at"]
+                      and s.encode(old["hits"])==s.encode(data["hits"][:end]),fail)
+        rows.append(dict(meta,event=event["id"],reviewed=event["reviewed"],reuse_sha256=ref))
+        previous,covered=vid,end
+    s.require(previous==head and rows,fail)
+    return rows
+
+
 def process(v,s):
     return review(v,s,s.stdin(v.r))
 
 
-def review(v,s,identity,*,start=False,collect=None,saved_only=False):
+def review(v,s,identity,*,start=False,collect=None,saved_only=False,history=None):
     """The interactive writer may stage one checkpoint inside its event transaction."""
     a,r,report=v.a,v.r,v.report
     query(identity,s)
@@ -98,6 +139,8 @@ def review(v,s,identity,*,start=False,collect=None,saved_only=False):
                       total=prior["total"],updated_at=prior["updated_at"],indexed_version=version)
     if saved_only:
         s.require(prior and not start and collect is None and a.apply is None,"no_matching_checkpoint")
+        if history is not None:
+            return verified_history(v,s,key,version,stored,previous,load,*history)
         return stored
     if a.remember:
         s.require(not a.inspect_extension,"check_checkpoint_mode")
@@ -144,6 +187,8 @@ def review(v,s,identity,*,start=False,collect=None,saved_only=False):
     # Exclusive name per saved predecessor, independent of the requested extension.
     # A second reader/limit cannot create another working copy of the same position.
     name="extension-"+r.sha(s.encode([key,version,prior]).encode())[:32]+".json"
+    if start:
+        report["previous_file"]=[prior["name"],prior["sha256"]]
     if a.inspect_extension:
         s.require(a.apply is None,"check_checkpoint_mode")
         scratch.read(name,prior["sha256"])
