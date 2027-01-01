@@ -24,7 +24,12 @@ REQUIRED = set(TABLES) - {"claims-history.csv"}
 REQUESTS = "requests/request-register.csv"
 # A separate optional journal. It does not belong in registers/ or the skill's SQLite schema.
 EXCHANGE = {**TABLES, REQUESTS:"requests"}
-EXTRA = {"case-intake.yaml", "sources/index.csv", REQUESTS}
+# The optional book ledger describes copies, not people or confirmed searches.
+BOOK_FILES = frozenset(("book-coverage.csv","registers/book-coverage.csv","sources/book-coverage.csv"))
+BOOK_COLUMNS = frozenset(("reference copy_or_link office_or_title years record_types entries_range entries_read "
+                          "frames_total frames_read illegible to_recheck missing_face_count missing_face_list "
+                          "missing_entries certification status notes").split())
+EXTRA = {"case-intake.yaml", "sources/index.csv", REQUESTS} | BOOK_FILES
 REQUEST_STATUSES = frozenset(("planned drafted awaiting_approval sending_unconfirmed sent "
     "delivery_failed registered awaiting_reply review_pending clarification_needed documents_needed "
     "awaiting_cost_approval partial_reply full_reply not_found refused referred paused closed").split())
@@ -274,6 +279,44 @@ def audit(files, boundary):
         if value not in ids[target]:
             raise ValueError(f"{loc} unknown reference in {column}")
     return {name: len(ids[kind]) for name, kind in EXCHANGE.items() if name in files}
+
+
+def book_summary(files):
+    """Report what each copy's register says. Frame counts never confer page coverage."""
+    import csv
+    from collections import Counter
+    paths=BOOK_FILES.intersection(files)
+    if not paths:
+        return {}
+    totals=Counter()
+    review=unparsed=0
+    for name in paths:
+        try:
+            stream=io.StringIO(files[name].decode("utf-8-sig"),newline="")
+            rows=csv.reader(stream,strict=True)
+            header=next(rows,[])
+            if (not BOOK_COLUMNS<=set(header) or len(set(k.casefold() for k in header))!=len(header)
+                    or any(not k or k!=k.strip() or "\0" in k for k in header)):
+                raise ValueError("unrecognized book register")
+            counts=Counter()
+            flagged=0
+            for values in rows:
+                if not values:
+                    continue
+                if len(values)!=len(header) or any("\0" in v for v in values):
+                    raise ValueError("inconsistent book row")
+                row=dict(zip(header,values))
+                status=row["status"].strip()
+                counts[status if status in ("not-started","partial","read") else "unknown"]+=1
+                flagged+=any(row[field].strip() not in ("","0") for field in
+                             ("illegible","to_recheck","missing_face_count","missing_face_list","missing_entries"))
+            totals.update(counts)
+            review+=flagged
+        except (ValueError,csv.Error):
+            # Preserve even an unrecognized sheet byte-for-byte, never count a prefix.
+            unparsed+=1
+    return dict(book_coverage=dict(files=len(paths),unparsed_files=unparsed,copies=sum(totals.values()),
+                                   by_status=dict(totals),with_review_notes=review,verified_search=False))
 
 
 def request_summary(files,boundary):
@@ -976,7 +1019,7 @@ def exchange(args,r,app,cards_v2,recheck,resources,on_publish):
                 _,projection = relationships(files[RELATIONS],boundary)
                 projection.update(projected=projection["corrected"],corrected=0,live_csv_changed=False)
                 print(json.dumps(dict(schema=1, revision=r.revision(db), rows=counts,
-                                      relationships=projection, **request_summary(files,boundary),
+                                      relationships=projection, **request_summary(files,boundary), **book_summary(files),
                                       references_valid=True, kinship_verified=False)))
             elif not opt.json:
                 print("revision", r.revision(db), "references checked", counts)
@@ -1004,7 +1047,7 @@ def exchange(args,r,app,cards_v2,recheck,resources,on_publish):
         if opt.action == "inspect":
             if opt.json:
                 print(json.dumps(dict(schema=1, sha256=digest, rows=counts, excluded=excluded,
-                                      **request_summary(files,boundary),
+                                      **request_summary(files,boundary), **book_summary(files),
                                       columns=column_report(files,boundary),importable=True,
                                       scope=plan["scope"] if opt.with_materials else "recognized_files_only",
                                       first_run_argv=(["case","import",str(other),digest,"--with-materials","--json",

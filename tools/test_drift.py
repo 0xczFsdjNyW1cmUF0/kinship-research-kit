@@ -62,6 +62,21 @@ class Drift(unittest.TestCase):
         self.assertIn("clean", self.cli("store", "status", "--live", profile=True))
         self.cli("store", "verify", "--live")
 
+    def test_adopt_untracked_book_journal_only_after_review(self):
+        path=self.work/"registers/book-coverage.csv"
+        raw=b"reference,notes\r\nR,unreviewed\r\n"
+        path.write_bytes(raw)
+        self.cli("store","verify","--live",rc=1)
+        plan=self.report()
+        self.assertEqual(plan["counts"]["new"],1)
+        args=self.manifest(plan)
+        path.write_bytes(raw+b"R2,changed\r\n")
+        self.cli(*args,rc=1)
+        self.assertEqual(self.report()["revision"],plan["revision"])
+        self.cli(*self.manifest(self.report()))
+        self.cli("store","verify","--live")
+        self.assertEqual(path.read_bytes(),raw+b"R2,changed\r\n")
+
     def test_import_damaged_index(self):
         from contextlib import closing
         import sqlite3

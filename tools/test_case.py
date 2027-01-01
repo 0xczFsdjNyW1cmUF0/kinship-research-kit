@@ -50,6 +50,56 @@ class Exchange(unittest.TestCase):
     def create(self):
         self.cli("case","import",self.src,self.inspect(),profile=True)
 
+    def test_book_coverage_copies_preserved_without_search_credit(self):
+        import csv,io
+        header=("reference,copy_or_link,office_or_title,years,record_types,entries_range,entries_read,"
+                "frames_total,frames_read,illegible,to_recheck,missing_face_count,missing_face_list,"
+                "missing_entries,certification,status,notes,custom").split(",")
+        body=io.StringIO(newline="")
+        writer=csv.DictWriter(body,fieldnames=header)
+        writer.writeheader()
+        for source,state in (("paper","read"),("scan","partial"),("film","not-started")):
+            writer.writerow(dict(reference="Demo 1",copy_or_link=source,status=state,
+                                 frames_total="42",frames_read="42" if source!="film" else "",
+                                 to_recheck="9, 17" if source=="scan" else "",
+                                 missing_face_count="1" if source=="scan" else "0",
+                                 notes="Книга\nс продолжением",custom="keep"))
+        raw=body.getvalue().encode("utf-8-sig")
+        name="book-coverage.csv"
+        (self.src/name).write_bytes(raw)
+        plan=json.loads(self.cli("case","inspect",self.src,"--json"))
+        self.assertIn(name,plan["included"])
+        self.assertNotIn(name,plan["rows"])
+        self.assertEqual(plan["book_coverage"]["copies"],3)
+        self.assertEqual(plan["book_coverage"]["by_status"],{"read":1,"partial":1,"not-started":1})
+        self.assertEqual(plan["book_coverage"]["with_review_notes"],1)
+        self.assertFalse(plan["book_coverage"]["verified_search"])
+        self.assertNotIn("Книга",str(plan))
+        (self.src/name).write_bytes(raw+b"\n")
+        self.cli("case","import",self.src,plan["sha256"],ok=False)
+        self.assertFalse(self.w.exists())
+        (self.src/name).write_bytes(raw)
+        self.create()
+        audit=json.loads(self.cli("case","audit","--json"))
+        self.assertEqual(audit["book_coverage"],plan["book_coverage"])
+        dest=self.home/"export"
+        self.cli("case","export",dest,profile=True)
+        self.assertEqual((dest/name).read_bytes(),raw)
+        self.assertEqual((self.src/name).read_bytes(),raw)
+        self.assertEqual((dest/"search-log.csv").read_bytes(),(self.src/"search-log.csv").read_bytes())
+
+    def test_preserve_unknown_coverage_without_guessing_rows(self):
+        name="book-coverage.csv"
+        raw=b"reference,copy_or_link,status,status\r\nR,A,read,unknown\r\n"
+        (self.src/name).write_bytes(raw)
+        self.create()
+        info=json.loads(self.cli("case","audit","--json"))["book_coverage"]
+        self.assertEqual(info["unparsed_files"],1)
+        self.assertFalse(info["verified_search"])
+        dest=self.home/"new"
+        self.cli("case","export",dest)
+        self.assertEqual((dest/name).read_bytes(),raw)
+
     def test_claim_utf8_report(self):
         name = "claims-register.csv"
         text = "Сведения о рождении"

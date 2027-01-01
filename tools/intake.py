@@ -253,6 +253,11 @@ def restrict(r,app,scan,group,existing,*,ranking=False,tree=None,registered_only
     reserved = (app.load("local_index",r.ROOT).SKIP-{"gedcom-working","originals"}
                 | app.load("onboard_move",r.ROOT).RESERVED)
     journal = r.case_format["request_path"](scan["files"],group)
+    # The optional books are case documents. Include them in a registers-only
+    # transfer only where the same case exchange would own the exact path.
+    boundaries = r.case_format["other_roots"](scan["files"],group)
+    books = {(root/name).as_posix() for name in r.case_format["BOOK_FILES"]
+             if boundaries.isdisjoint((root/name).parents)}
     def include(key):
         path = Path(key)
         ancestry = path.parts[:-1] if path.name==".krk-collection.json" else path.parts
@@ -260,7 +265,7 @@ def restrict(r,app,scan,group,existing,*,ranking=False,tree=None,registered_only
             return False
         if path.parent.as_posix()==group and path.name in groups[group]:
             return True
-        if key==journal:
+        if key==journal or key in books:
             return True
         if key in additional:
             return True

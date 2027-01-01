@@ -1443,7 +1443,8 @@ class Contracts(ShiftCase):
         import skill_changes
         def compatible(version,mode="compatible"):
             return skill_changes.checkpoint_adapter(dict(mode=mode,baseline=version))
-        self.assertTrue(compatible("1.91.0")["collector_matches"])
+        for v in ("1.91.0","1.92.0","1.93.0"):
+            self.assertTrue(compatible(v)["collector_matches"])
         self.assertTrue(compatible("1.89.0","data_compatible")["collector_matches"])
         self.assertFalse(compatible("1.84.0")["collector_matches"])
         self.assertFalse(compatible("1.99.0")["collector_matches"])

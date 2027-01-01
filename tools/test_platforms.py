@@ -465,10 +465,10 @@ class Versions(unittest.TestCase):
                 text = original.replace('version: "1.80.0"',f'version: "{version}"')
                 self.assertNotEqual(text,original)
                 doc.write_text(text)
-            for version in ("1.84.0","1.85.0","1.91.0"):
+            for version in ("1.84.0","1.85.0","1.91.0","1.92.0","1.93.0"):
                 declare(version)
                 self.assertEqual(self.versions(root)["case_compatibility"]["status"],"tested")
-            declare("1.92.0")
+            declare("1.94.0")
             untested = self.versions(root)["case_compatibility"]
             self.assertEqual(untested["status"],"unverified")
             self.assertTrue(untested["inspect_required"])

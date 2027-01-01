@@ -80,6 +80,74 @@ class SearchOnce(unittest.TestCase):
         self.run_once(rc=1)
         self.assertEqual(self.report()["revision"],self.rev)
 
+    def test_unread_stays_visible_without_negative_credit(self):
+        self.event.update(result="unread",reviewed=None,coverage="unknown")
+        self.rev=self.run_once()["revision"]
+        target=self.home/"unread"
+        self.run_once(target)
+        new=list(csv.DictReader((target/"search-log.csv").read_text().splitlines()))[-1]
+        self.assertEqual(new["result_status"],"partial")
+        scope=json.loads(new["filters"])
+        self.assertEqual(scope["coverage"],"unknown")
+        self.assertEqual(scope["reading"],"unread")
+        # A new owner sees only the skill files, without the original cards.
+        raw=self.home/"source"
+        (raw/"search-log.csv").write_bytes((target/"search-log.csv").read_bytes())
+        self.work=self.home/"reimport"
+        digest=json.loads(self.cli("case","inspect",raw,"--json"))["sha256"]
+        self.cli("case","import",raw,digest)
+        parts=self.cli("store","backup").splitlines()[-1].rsplit(" ",1)
+        self.work=self.home/"new-owner"
+        self.cli("restore",*parts,"--cards-v2")
+        rev=json.loads(self.cli("store","drift","--json"))["revision"]
+        args=["research","migrate-log","--json","--brief","--author","writer","--revision",str(rev)]
+        plan=json.loads(self.cli(*args,rc=2))
+        self.assertEqual(plan["historical_warnings"][0]["reason"],"history_only_review_required")
+        self.assertEqual(plan["historical_warnings"][0]["original_status"],"unread")
+        self.assertFalse(json.loads(self.cli(*args,"--history-only-line","3"))["conflicts"])
+        check={k:self.event[k] for k in "people resource query locator period range variants".split()}
+        check["query"]="Another question"
+        checked=json.loads(self.cli("store","check-search","--json",data=json.dumps(check)))
+        self.assertEqual(checked["historical_warnings"][0]["original_status"],"unread")
+        self.assertFalse(checked["network_authorized"])
+
+    def test_followup_with_referenced_material_uses_skill_status(self):
+        self.request.update(followups=["followup="+"c"*20],artifact_ids=["A1"])
+        self.rev=self.run_once()["revision"]
+        target=self.home/"followup"
+        self.run_once(target)
+        row=list(csv.DictReader((target/"search-log.csv").read_text().splitlines()))[-1]
+        self.assertEqual(row["result_status"],"not-found")
+        self.assertEqual(row["artifact_ids"],"A1")
+        self.assertEqual(json.loads(row["filters"])["followups"],self.request["followups"])
+
+    def test_legacy_negative_keeps_its_exact_csv_and_receipt(self):
+        from contextlib import closing, redirect_stdout
+        import io, runpy
+        from pathlib import Path
+        load=runpy.run_path(str(Path(__file__).resolve().parents[1]/"toolkit.py"))["load"]
+        r=load("research",self.work)
+        meta={k:v for k,v in self.request.items() if k!="card"}
+        event=load("search_once",self.work)
+        receipt=event.receipt(r,self.card,meta,legacy=True)
+        self.assertNotIn("csv_status",json.loads(receipt["summary"]))
+        with closing(r.connect(r.DB,True)) as db,redirect_stdout(io.StringIO()):
+            r.write_cards(db,"writer",[self.card,receipt],self.rev,search_once=True)
+        self.rev+=2
+        out=self.home/"legacy"
+        self.assertEqual(self.run_once(out)["added"],1)
+        result=(out/"search-log.csv").read_bytes()
+        rows=list(csv.DictReader(result.decode().splitlines()))
+        self.assertEqual(rows[1]["result_status"],"not_found")
+        self.path.write_bytes(result)
+        self.cli(*self.manifest(self.report()))
+        self.rev=self.report()["revision"]
+        self.assertEqual(self.run_once(self.home/"again")["added"],0)
+        self.assertEqual(self.path.read_bytes(),result)
+        self.path.write_bytes(result.replace(b"not_found",b"not-found"))
+        self.cli("sync-registers","--json",rc=1)
+        self.assertIn("search_log_conflict",self.stderr)
+
     def test_roundtrip(self):
         raw = self.path.read_bytes()
         base = self.rev
@@ -99,6 +167,7 @@ class SearchOnce(unittest.TestCase):
         self.assertEqual(rows[0]["query"],"")
         self.assertEqual(rows[1]["target_person_ids"],"P1")
         self.assertEqual(rows[1]["research_goal"],"Поиск, тест")
+        self.assertEqual(rows[1]["result_status"],"not-found")
         self.assertEqual(rows[1]["query"],self.event["query"])
         scope = json.loads(rows[1]["filters"])
         for field in ("range","period","variants","locator","coverage","reviewed"):
@@ -107,7 +176,7 @@ class SearchOnce(unittest.TestCase):
         self.cli(*self.manifest(self.report()))
         self.rev = self.report()["revision"]
         self.assertEqual(self.run_once(self.home/"again")["added"],0)
-        self.path.write_bytes(result.replace(b"not_found",b"blocked"))
+        self.path.write_bytes(result.replace(b"not-found",b"blocked"))
         self.cli("sync-registers","--json",rc=1)
         self.assertIn("search_log_conflict",self.stderr)
         self.cli(*self.manifest(self.report()),rc=1)

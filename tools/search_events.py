@@ -99,6 +99,15 @@ def log_digest(row):
 
 def log_warning(row, line):
     status = row["result_status"].strip().casefold()
+    if status=="partial":
+        # A skill CSV can be the only remaining copy of a Kit receipt.
+        # This marker adds a review hold, never any evidence or coverage.
+        try:
+            scope=json.loads(row.get("filters") or "{}")
+        except (ValueError,TypeError,RecursionError):
+            scope=None
+        if isinstance(scope,dict) and scope.get("reading")=="unread":
+            status="unread"
     if status in ("blocked","unread"):
         return dict(line=line,original_status=status,query_present=bool(row.get("query","").strip()),
                     unassigned=not any(s.strip() for s in re.split("[;,]",row["target_person_ids"])))

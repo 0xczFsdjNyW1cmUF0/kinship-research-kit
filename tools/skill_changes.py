@@ -122,6 +122,10 @@ def read_optional(path):
 
 
 def area(name):
+    if name=="assets/book-coverage.csv":
+        return "coverage"
+    if name=="scripts/register_edit.py":
+        return "registers"
     if name in ("assets/request-register.csv","references/correspondence.md"):
         return "correspondence"
     if name in ("assets/report.template.html","references/reporting.md",
@@ -311,10 +315,13 @@ def _inspect(root,r,app,known):
                                        and bool(raw.decode("utf-8-sig").strip()))
                 if name in known["columns"]:
                     header = next(csv.reader(io.StringIO(raw.decode("utf-8-sig")),strict=True),[])
-                    kind = ("requests" if name=="assets/request-register.csv"
-                            else r.case_format["TABLES"][Path(name).name])
-                    required = set(r.boundary["FIELDS"][kind].split())
                     previous = set(known["columns"][name])
+                    if name=="assets/book-coverage.csv":
+                        required = previous
+                    else:
+                        kind = ("requests" if name=="assets/request-register.csv"
+                                else r.case_format["TABLES"][Path(name).name])
+                        required = set(r.boundary["FIELDS"][kind].split())
                     current = set(header)
                     columns[name] = dict(added=len(current-previous),removed=sorted(previous-current),
                                          missing_required=sorted(required-current))

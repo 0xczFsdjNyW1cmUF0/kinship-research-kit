@@ -93,6 +93,26 @@ class Intake(unittest.TestCase):
         self.cli("case","export",self.home/"undo","--original-relations")
         self.assertEqual((self.home/"undo"/name).read_bytes(),original)
 
+    def test_selected_book_journals_stay_with_their_group(self):
+        journals=("book-coverage.csv","registers/book-coverage.csv","sources/book-coverage.csv")
+        for i,name in enumerate(journals):
+            path=self.src/name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(("reference,notes\r\nR%d,keep\r\n"%i).encode())
+        self.create()
+        self.src=self.w
+        self.w=self.home/"isolated"
+        other=self.src/"other"/"registers"
+        shutil.copytree(self.src/"registers",other)
+        (other/"book-coverage.csv").write_bytes(b"reference,notes\r\nR7,foreign\r\n")
+        args=("--group","registers")
+        plan=self.start(*args)
+        self.start(*args,"--apply",plan["plan_sha256"])
+        self.assertEqual(sorted(p.relative_to(self.w).as_posix() for p in self.w.rglob("book-coverage.csv")),
+                         sorted(journals))
+        for name in journals:
+            self.assertEqual((self.w/name).read_bytes(),(self.src/name).read_bytes())
+
     def test_active_registers_first_wal_read(self):
         self.create()
         self.src = self.w

@@ -34,7 +34,7 @@ os.umask(0o077)
 CODE = Path(__file__).resolve().parent
 TOOLS = CODE / "tools"
 KIT_VERSION = "0.1.0-rc.6"
-CASE_FORMATS = tuple(f"1.{minor}.0" for minor in range(79,92))
+CASE_FORMATS = tuple(f"1.{minor}.0" for minor in range(79,94))
 RESEARCH_SKILL = "ex-ussr-kinship-research"
 MARK = ".toolkit-v1"
 GUARD = ".research-ui-guard"

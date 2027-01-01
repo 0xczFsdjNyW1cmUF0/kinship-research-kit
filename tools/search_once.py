@@ -26,7 +26,16 @@ def event_scope(event):
             "range","reviewed","coverage","resource_version","repeat_reason","method","gaps","sampling_step") if k in event}
 
 
-def row_for(r, card, meta, *, historical=False):
+def csv_outcome(event,meta):
+    """Keep the original event, declare only a necessary exchange spelling in new receipts."""
+    if event["result"]=="not_found" and not meta.get("blocker") and (
+            "followups" not in meta or meta.get("artifact_ids")):
+        return "not-found"
+    if event["result"]=="unread":
+        return "blocked" if meta.get("blocker") else "partial"
+
+
+def row_for(r, card, meta, *, historical=False, legacy=False):
     fields = {"research_goal","language_locale","artifact_ids","blocker"}
     require(isinstance(meta,dict) and set(meta) in (fields,fields|{"followups"}))
     require(card.get("schema")==2 and card["base"]==0 and len(card["searches"])==1
@@ -58,6 +67,10 @@ def row_for(r, card, meta, *, historical=False):
         if status=="not_found" and not artifacts and not meta["blocker"]:
             require(event["coverage"]=="complete","invalid_followup_scope")
             status = "not-found"
+    if not legacy:
+        status=csv_outcome(event,meta) or status
+        if event["result"]=="unread":
+            scope["reading"]="unread"
     return dict({k:meta[k] for k in fields},search_id=event["id"],timestamp=event["timestamp"],
                 target_person_ids=";".join(people),query=event["query"],
                 source_or_domain=event["resource"],filters=json.dumps(scope,ensure_ascii=False,sort_keys=True,separators=(",",":")),
@@ -73,10 +86,12 @@ def claim_binding(db,r,claim,reader=None):
     return dict(schema=1,claim=claim,key=key,version=vid,sha256=digest,reader=reader,origins=[])
 
 
-def receipt(r, card, meta,binding=None):
+def receipt(r, card, meta,binding=None,*,legacy=False):
     payload = dict(key="@"+card["id"],digest=r.sha(json.dumps(card,sort_keys=True).encode()),meta=meta)
     if binding is not None:
         payload["binding"]=binding
+    if not legacy and (status:=csv_outcome(card["searches"][0],meta)):
+        payload["csv_status"]=status
     return dict(id=PREFIX+r.sha(card["id"].encode()),branch=card["branch"],kind="handoff",
                 base=0,status="recorded",source=payload["key"],next="Review CSV exchange",
                 summary=json.dumps(payload,ensure_ascii=False,sort_keys=True))
@@ -132,8 +147,11 @@ def _project(db,r,files,*,new,prior,holds,scans,observations=None):
                 saved=db.execute("select digest from versions where id=? and path=? and id<?",
                                  (ref["version"],ref["key"],vid-1)).fetchone()
                 require(saved and saved[0]==ref["sha256"],"invalid_search_binding")
-        require(doc==receipt(r,card,payload["meta"],binding))
-        row = row_for(r,card,payload["meta"],historical=key not in incoming)
+        # An earlier receipt without the projection marker must still reproduce
+        # its original CSV bytes. Never accept a spelling change on an existing row.
+        legacy=key not in incoming and "csv_status" not in payload
+        require(doc==receipt(r,card,payload["meta"],binding,legacy=legacy))
+        row = row_for(r,card,payload["meta"],historical=key not in incoming,legacy=legacy)
         event, = card["searches"]
         if event["coverage"]=="complete":
             for hold in r.review["scan_holds"](db,event,scans):

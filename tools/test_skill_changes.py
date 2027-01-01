@@ -218,11 +218,11 @@ class Changes(unittest.TestCase):
 
     def test_release_file_sets(self):
         manifest = skill_changes.contract()
-        self.assertEqual(manifest["version"],"1.91.0")
-        self.assertEqual(manifest["revision"],"f146bc76363cf47bcfc1661cddf82090864eb250")
+        self.assertEqual(manifest["version"],"1.93.0")
+        self.assertEqual(manifest["revision"],"8138e80ae53f7ea5ac9427cae0b698ff4632e393")
         versions = {"1.80.0":74,"1.81.0":74,"1.82.0":74,"1.83.0":80,"1.84.0":85,
                     "1.85.0":85,"1.86.0":85,"1.87.0":85,"1.88.0":93,"1.89.0":97,
-                    "1.90.0":98,"1.91.0":98}
+                    "1.90.0":98,"1.91.0":98,"1.92.0":102,"1.93.0":102}
         self.assertEqual(set(manifest["alternatives"])|{manifest["version"]},set(versions))
         for version,count in versions.items():
             with self.subTest(version=version):
@@ -236,15 +236,27 @@ class Changes(unittest.TestCase):
                 self.assertEqual("scripts/coverage_checkpoint.py" in selected["files"],count>=93)
                 self.assertEqual("scripts/report_maps.py" in selected["files"],count>=98)
                 self.assertTrue(selected["columns"].keys()<=selected["files"].keys())
-                self.assertEqual(len(selected["columns"]),5+(count>=97))
+                self.assertEqual(len(selected["columns"]),5+(count>=97)+2*(count>=102))
+                for path in ("assets/claims-history.csv","assets/book-coverage.csv","scripts/register_edit.py"):
+                    self.assertEqual(path in selected["files"],count>=102)
                 for name,digest in selected["files"].items():
                     self.assertRegex(digest,r"^[a-f0-9]{64}$")
                     if name in manifest["columns"] or name=="scripts/build_register_db.py":
                         self.assertEqual(digest,manifest["files"][name])
         self.assertEqual(manifest,skill_changes.contract())
 
+    def test_books_require_the_pinned_fields(self):
+        root=self.fake()
+        table="assets/book-coverage.csv"
+        (root/table).write_bytes(b"reference,private_column\n")
+        report=json.loads(self.cli("project","compat","--skill-root",root,"--json",root=self.src,ok=False))
+        self.assertEqual(report["mode"],"disabled")
+        self.assertIn("frames_read",report["columns"][table]["missing_required"])
+        self.assertNotIn("private_column",str(report))
+
     def test_components_and_correspondence_schema(self):
-        for name,scope in (("assets/request-register.csv","correspondence"),
+        for name,scope in (("assets/book-coverage.csv","coverage"),("scripts/register_edit.py","registers"),
+                           ("assets/request-register.csv","correspondence"),
                            ("references/correspondence.md","correspondence"),
                            ("assets/report.template.html","reporting"),
                            ("scripts/report_maps.py","reporting"),
