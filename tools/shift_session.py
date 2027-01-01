@@ -311,7 +311,7 @@ class Session:
 def run(a,app):
     if a.args not in (["--jsonl"],["--jsonl","--registered"]):
         print(json.dumps(dict(schema=1,network_authorized=False,usage="shift --jsonl",guide="SHIFT.md",
-                              python_caller="tools/shift_client.py")))
+                              python_caller="tools/shift_client.py",index_caller="tools/index_shift.py")))
         return 0 if a.args in (["--help"],["--schema"],["-h"]) else 2
     session=Session(a,app)
     stream=sys.stdin.buffer

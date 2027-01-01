@@ -432,6 +432,7 @@ def doctor(args):
         report["catalog_capture"] = True
         report["shift"]["session"] = ["shift","--jsonl"]
         report["shift"]["python_caller"] = "tools/shift_client.py"
+        report["shift"]["index_caller"] = "tools/index_shift.py"
         report["project_open_argv"] = ["project","open","--json"]
         report["match_preview_argv"] = ["project","reconcile","--json","--brief"]
         report["places_argv"] = ["project","places","--discover","--brief","--json"]

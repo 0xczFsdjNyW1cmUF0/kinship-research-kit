@@ -191,9 +191,12 @@
 !/tools/test_shift_session.py
 !/tools/test_shift_client.py
 !/tools/shift_client.py
+!/tools/test_index_shift.py
+!/tools/index_shift.py
 !/tools/shift_session.py
 !/tools/shift_reports.py
 !/SHIFT.md
+!/SHIFT-API.md
 !/tools/checkpoints.py
 !/tools/shift.py
 !/tools/search_recovery.py

@@ -425,7 +425,7 @@ class Shift:
         return answer
 
     @_operation
-    def index_plan(self,claim,*,people,surname,period,kind,edition,first,last,access,fresh_since=None):
+    def index_plan(self,claim,*,people,surname,period,kind,edition,first,last,access,fresh_since=None,registered=False):
         """Prepare a reviewed single-collection surname search. No copy or external action."""
         _require(type(first) is int and type(last) is int and 1<=first<=last<2**63
                  and type(surname) is str and surname.strip()==surname and not surname.startswith("-")
@@ -440,11 +440,11 @@ class Shift:
         options={"access":access}
         if fresh_since is not None:
             options["fresh_since"]=fresh_since
-        raw=self.prepare(claim,plan,gwar=options)
+        raw=self.prepare(claim,plan,gwar=options,registered=registered)
         cp=raw["checkpoint"]
         pages=[dict(sha256=x["page_sha256"],evidence=x["local_evidence"]) for x in raw["packet"]["pages"]]
         packet=raw["packet"]
-        view=dict(claim=claim,plan=plan,kind=kind,people=raw["people"],pages=pages,
+        view=dict(claim=claim,plan=plan,kind=kind,registered=packet["registered"],people=raw["people"],pages=pages,
                   local=packet["local_evidence"],repeat=packet["repeat_check"],
                   previous=cp["previous"],previous_file=cp.get("previous_file"),total=cp.get("total"),
                   limit=last,revision=self.revision,extend=raw["state"]=="extend")

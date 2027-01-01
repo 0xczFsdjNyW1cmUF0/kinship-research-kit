@@ -15,7 +15,7 @@ FILES = """
 .github/ISSUE_TEMPLATE/feature.yml
 .github/ISSUE_TEMPLATE/feedback.yml
 .github/workflows/check.yml
-.gitattributes .gitignore AGENTS.md AGENT-SETUP.md SHIFT.md LICENSE README.md README.ru.md MANUAL.md MANUAL.ru.md GUIDE.md GUIDE.en.md SECURITY.md
+.gitattributes .gitignore AGENTS.md AGENT-SETUP.md SHIFT.md SHIFT-API.md LICENSE README.md README.ru.md MANUAL.md MANUAL.ru.md GUIDE.md GUIDE.en.md SECURITY.md
 examples/benchmark.json examples/research-benchmark.md examples/card.json examples/sample.txt release.py toolkit.py
 examples/place-source.md examples/place-card.json
 tools/skill_db.py
@@ -28,6 +28,8 @@ tools/test_shift.py
 tools/test_shift_session.py
 tools/test_shift_client.py
 tools/shift_client.py
+tools/test_index_shift.py
+tools/index_shift.py
 tools/shift_session.py
 tools/shift_reports.py
 tools/shift.py
