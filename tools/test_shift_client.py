@@ -255,6 +255,27 @@ class Client(test_shift.ShiftCase):
                 self.fail("caller accepted a record pointing at a different collection")
         self.assertEqual(self.report()["revision"],self.rev)
 
+    def test_cannot_relabel_verified_empty_index_as_a_positive_total(self):
+        with self.assertRaises(client.Stopped):
+            with client.Shift(profile=self.profile) as s:
+                s.open(**self.opening)
+                packet=s.prepare("C1",self.index()["plan"],gwar={"access":"allowed"})
+                name="empty.json"
+                snap=self.snap(0,0)
+                snap["coverage"]["limit"]=2
+                (self.scratch/name).write_bytes(test_shift.canonical(snap))
+                data=s.checkpoint(name,exit_code=0)
+                self.assertIsNone(data["reviewed"])
+                original=s._ask
+                def swapped(*args,**kw):
+                    v=original(*args,**kw)
+                    v["checkpoint"]["total"]=1
+                    return v
+                with patch.object(s,"_ask",swapped):
+                    s.record(packet,seen=reviewed(packet),entry=self.note(data["file"][1],name,interval=None))
+                self.fail("caller accepted a different total")
+        self.assertEqual(self.report()["revision"],self.rev)
+
     def test_close_rejects_replaced_event_before_returning_preview(self):
         with self.assertRaises(client.Stopped):
             with client.Shift(workspace=self.work) as s:
@@ -484,6 +505,42 @@ class Client(test_shift.ShiftCase):
                 self.profile.write_text("{}")
                 s.checkpoint("a.json",exit_code=3)
         self.assertEqual(caught.exception.reply["state"],"stopped")
+
+    def swapped_checkpoint(self,*,before_inspection=False,empty=False):
+        with self.assertRaisesRegex(client.Stopped,"checkpoint_changed"):
+            with client.Shift(profile=self.profile) as s:
+                s.open(**self.opening)
+                packet=s.prepare("C1",self.index()["plan"],gwar={"access":"allowed"})
+                name="input.json"
+                path=self.scratch/name
+                snapshot=self.snap(0,0) if empty else self.snap(2,5)
+                snapshot["coverage"]["limit"]=2
+                raw=test_shift.canonical(snapshot)
+                path.write_bytes(raw)
+                def replace():
+                    replacement=self.scratch/"second.json"
+                    replacement.write_bytes(raw)
+                    os.replace(replacement,path)
+                ask=s._ask
+                def before(*args,**kwargs):
+                    if before_inspection and args[0]=="inspect_index":
+                        replace()
+                    return ask(*args,**kwargs)
+                with patch.object(s,"_ask",before):
+                    observed=s.checkpoint(name,exit_code=0 if empty else 3)
+                if before_inspection:
+                    self.fail("checkpoint changed while the client passed it to the writer")
+                replace()
+                entry=self.note(observed["file"][1],name,interval=observed["reviewed"])
+                s.record(packet,seen=reviewed(packet),entry=entry)
+                self.fail("the writer accepted a replacement after inspection")
+        self.assertEqual(self.report()["revision"],self.rev)
+
+    def test_same_bytes_replacement_between_read_and_inspect(self):
+        self.swapped_checkpoint(before_inspection=True)
+
+    def test_same_bytes_replacement_after_empty_findings(self):
+        self.swapped_checkpoint(empty=True)
 
     def test_checkpoint_rejects_replaced_start_before_interpretation(self):
         carry=self.first()

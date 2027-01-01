@@ -221,6 +221,10 @@ class IndexShift:
         batch=s.index_rows(exit_code=code)
         description=yield from _ask("findings",dict(batch,task=task))
         _check(type(description) is dict,"check_interpretation")
+        if "questions" in description:
+            _check(type(description["questions"]) is list,"check_reading_batch")
+            if not description["questions"]:
+                del description["questions"]
         description.setdefault("timestamp",when)
         description.setdefault("id","gwar-"+_digest([self._opening["id"],self._opening["reader"],task["id"]])[:32])
         draft=s.index_record(description)

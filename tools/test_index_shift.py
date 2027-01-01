@@ -110,6 +110,7 @@ class Scenario(unittest.TestCase):
         original=self.case.note
         def describe(*args):
             note=original(*args)
+            note["questions"]=[]
             if work.last_receipt:
                 note["questions"]=[dict(locator="Collection A",range="frame 7",question="Read unit")]
             return note
@@ -120,6 +121,72 @@ class Scenario(unittest.TestCase):
         self.assertEqual(staged[0],[])
         frame,=staged[1]
         self.assertEqual((frame["status"],frame["questions"]),("needs_original",1))
+
+    def test_empty_index_keeps_one_receipt_and_never_awards_page_coverage(self):
+        work=self.execute([search("Q1",2),search("Q2",4)],export=self.case.home/"exchange")
+        with work:
+            for step in work:
+                name,d=step.kind,step.data
+                if name=="collect":
+                    self.assertEqual(d["task"]["id"],"Q1")
+                    self.fake_collection(step,total=0)
+                elif name=="findings":
+                    self.assertEqual((d["hits"],d["saved"],d["total"],d["reviewed"]),([],0,0,None))
+                    step.reply(dict(goal="Locate the report",summary="This edition returned no hits",
+                                    gaps=["Originals and other spellings remain unchecked"],
+                                    subjects_confirmed=True,next="Check spelling"))
+                else:
+                    if name=="record":
+                        event,=d["request"]["card"]["searches"]
+                        self.assertEqual((event["coverage"],event["reviewed"],event["result"]),("unknown",None,"partial"))
+                        self.assertEqual(d["frames"],[])
+                    step.approve()
+        receipt,=work.receipts
+        self.assertEqual((receipt["saved"],receipt["total"],receipt["reviewed"]),(0,0,None))
+        self.assertEqual(work.handoff["tasks"][1]["status"],"cancelled")
+        self.assertFalse(work.handoff["coverage_complete"])
+        import csv
+        with (self.case.home/"exchange"/"search-log.csv").open(encoding="utf-8-sig",newline="") as stream:
+            row=list(csv.DictReader(stream))[-1]
+        self.assertEqual(row["result_status"],"partial")
+        self.assertNotIn("1-0",row["filters"])
+        self.assertEqual(json.loads(row["filters"])["coverage"],"unknown")
+        job=self.execute([reuse("Q3")],id="second",follow=work.handoff["carry"],access=None)
+        with job:
+            for step in job:
+                if step.kind=="reuse":
+                    d=step.data
+                    self.assertEqual((d["hits"],d["parts"][0]["reviewed"],d["next"]),([],None,None))
+                    self.assertEqual(d["file"],receipt["file"])
+                    step.reply("Same verified zero-hit file. No pages inspected.")
+                else:
+                    self.assertIn(step.kind,("visit","close"))
+                    step.approve()
+        self.assertEqual(job.receipts,[])
+        self.assertEqual(job.handoff["tasks"][0]["matched"],[receipt["event"]])
+        saved=self.case.scratch/receipt["file"][0]
+        saved.write_bytes(saved.read_bytes()+b" ")
+        with self.assertRaises(flow.Stopped):
+            with self.execute([reuse("Q4")],id="third",follow=job.handoff["carry"],access=None) as changed:
+                for step in changed:
+                    self.assertEqual(step.kind,"visit")
+                    step.approve()
+
+    def test_false_does_not_count_as_an_empty_list_of_questions(self):
+        work=self.execute([search("Q1",2)])
+        with self.assertRaisesRegex(flow.Stopped,"check_reading_batch"):
+            with work:
+                for step in work:
+                    if step.kind=="collect":
+                        self.fake_collection(step)
+                    elif step.kind=="findings":
+                        step.reply(dict(goal="Locate the report",summary="Only the index was read",
+                                        gaps=["Check originals"],subjects_confirmed=True,
+                                        next="Read original",questions=False))
+                    else:
+                        self.assertNotEqual(step.kind,"record")
+                        step.approve()
+        self.assertEqual(work.receipts,[])
 
     def test_registered_mode_includes_the_reviewed_material(self):
         from test_research_session import Sessions

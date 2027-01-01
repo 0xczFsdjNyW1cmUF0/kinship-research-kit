@@ -218,9 +218,11 @@ def event_rows(db,r,proofs,since,stale,s,workspace,include_prior,valid,holds,*,i
             ref=r.sha(s.encode(["previous-receipt-v1",workspace,key,vid,e,proof]).encode())
         if (indexes is not None and ref and e.get("method")=="index" and e["resource"]=="gwar"
                 and key=="@index-"+e["id"] and proof["version"]==vid+1 and reader==e["operator"]
-                and binding.get("claim") and e["coverage"]==e["result"]=="partial"):
+                and binding.get("claim") and e["result"]=="partial"
+                and (e["coverage"]=="partial" or (e["coverage"]=="unknown" and e["reviewed"] is None))):
             # Only a paired event and receipt may precede the checkpoint
-            # control in this writer's transaction. No client-supplied log.
+            # control in this writer's transaction. verified_history checks
+            # unknown coverage against a single, complete zero-hit file.
             indexes[vid+2]=(binding["claim"],e,ref)
         if vid<=since:
             if ref and proof["version"]<=since:

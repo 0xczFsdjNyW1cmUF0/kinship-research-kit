@@ -143,6 +143,28 @@ class Stream(test_shift.ShiftCase):
                                 dict(locator="Collection A",range="frame 7",question="Read place")]
         return dict(self.review(packet),entry=entry)
 
+    def reject_empty_index(self,interval,with_question,error):
+        self.open()
+        packet=self.step(self.index())
+        snap=self.snap(0,0)
+        snap["coverage"]["limit"]=2
+        raw=test_shift.canonical(snap)
+        path=self.scratch/"zero.json"
+        path.write_bytes(raw)
+        entry=self.note(test_shift.digest(raw),path.name,interval=interval)
+        if with_question:
+            entry["questions"]=[dict(locator="Collection A",range="frame 1",question="Read unit")]
+        result=self.step(dict(self.review(packet),entry=entry),2)
+        self.assertEqual(result["error"],error)
+        self.end(2)
+        self.assertEqual(self.report()["revision"],self.rev)
+
+    def test_empty_index_cannot_invent_positions(self):
+        self.reject_empty_index("1-0",False,"check_reviewed_positions")
+
+    def test_empty_index_cannot_queue_unseen_frames(self):
+        self.reject_empty_index(None,True,"no_index_hits_for_questions")
+
     def test_hit_type_cannot_substitute_for_checkpoint_query(self):
         self.reject_collection_change(recompute=True)
 
@@ -590,6 +612,20 @@ class Stream(test_shift.ShiftCase):
         self.assertFalse(answer["written"])
         self.assertEqual(path.read_bytes(),b"changed")
         self.assertEqual(self.report()["revision"],self.rev)
+
+    def test_direct_preview_pins_file_identity_even_without_inspect(self):
+        self.open()
+        request=self.index_entry(self.step(self.index()))
+        preview=self.step(request)
+        source=self.scratch/"first.json"
+        replacement=self.scratch/"another.json"
+        replacement.write_bytes(source.read_bytes())
+        replacement.replace(source)
+        refusal=self.confirm(preview,2)
+        self.assertEqual(refusal["error"],"checkpoint_changed")
+        self.end(2)
+        self.assertEqual(self.report()["revision"],self.rev)
+        self.assertFalse(self.call("scan-review","queue")["original_requests"])
 
     def test_changed_checkpoint_while_checking_backup_blocks_all_cards(self):
         source=self.scratch/"first.json"

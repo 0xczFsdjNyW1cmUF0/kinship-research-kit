@@ -294,8 +294,15 @@ def check_result(c,v,file):
     s.require(len(controls)==1 and v.report["state"]=="index","check_index_record")
     checkpoint=json.loads(controls[0]["summary"])
     first,last=spec["start"],checkpoint["next_offset"]
-    s.require(checkpoint["limit"]==spec["limit"] and first<=last
+    # The collector can finish a new query without returning a single hit.
+    # An empty page before a positive total is rejected by the adapter.
+    empty=first==1 and last==checkpoint["total"]==0
+    s.require(checkpoint["limit"]==spec["limit"] and (first<=last or empty)
               and last-first+1==v.report["additional"],"check_reviewed_positions")
+    # Bind the first checked result (including its file identity) through
+    # every later inspection, preview and confirmation for this packet.
+    observation=s.encode(checkpoint)
+    s.require(c.prepared.setdefault("inspected",observation)==observation,"checkpoint_changed")
     return checkpoint,controls
 
 
@@ -311,12 +318,15 @@ def index_record(c,v,entry):
     name,pin=entry["file"]
     checkpoint,controls=check_result(c,v,entry["file"])
     first,last=spec["start"],checkpoint["next_offset"]
-    s.require(entry["reviewed"]==f"{first}-{last}","check_reviewed_positions")
+    reviewed=f"{first}-{last}" if last else None
+    s.require(entry["reviewed"]==reviewed,"check_reviewed_positions")
+    s.require(last or "questions" not in entry,"no_index_hits_for_questions")
     v.report["checkpoint"]=dict(name=name,sha256=pin,first=first,next_offset=last,total=checkpoint["total"],
                                  external_files_backed_up=False)
     event=dict(plan,id=entry["id"],operator=c.reader,shift=c.shift,date=entry["timestamp"][:10],
-               timestamp=entry["timestamp"],method="index",result="partial",coverage="partial",
-               gaps=entry["gaps"],reviewed=entry["reviewed"],link="confirmed",repeat_reason=None,evidence=[])
+               timestamp=entry["timestamp"],method="index",result="partial",
+               coverage="partial" if last else "unknown",gaps=entry["gaps"],reviewed=reviewed,
+               link="confirmed",repeat_reason=None,evidence=[])
     card=dict(schema=2,id="index-"+entry["id"],kind="check",branch=c.branch,base=0,status="unverified",
               summary=entry["summary"],source=f"{name} SHA-256 {pin}",next=entry["next"],
               people=plan["people"],resources=[resource(c,v)],searches=[event])

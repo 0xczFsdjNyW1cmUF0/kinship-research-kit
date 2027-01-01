@@ -152,7 +152,7 @@ def _reader_controls():
 
 
 def _reader_file(folder,stamp,name,*,identity=None,log=False,controls=None,
-                 limit=128*1024*1024,digest_only=False):
+                 limit=128*1024*1024,digest_only=False,with_identity=False):
     """Read one bounded, private child of the same CLI-verified reader directory."""
     _require(type(name) is str and re.fullmatch(r"[\w-][\w .-]{0,148}[\w-]",name)
              and (name=="search-log.csv" if log else name.endswith(".json"))
@@ -168,6 +168,8 @@ def _reader_file(folder,stamp,name,*,identity=None,log=False,controls=None,
             raw=file_digest(stream,"sha256").hexdigest() if log or digest_only else stream.read(limit+1)
         _require(log or digest_only or len(raw)==info.st_size)
     _require(folder.resolve(strict=True)==folder)
+    if with_identity:
+        return raw,_digest(scratch.stamp(info),ascii=False)
     return raw
 
 
@@ -386,8 +388,11 @@ class Shift:
                 answers.append(dict(file=file,data=data))
             else:
                 end=item["next_offset"]
-                _require(end>covered and item["reviewed"]==f"{covered+1}-{end}"
-                         and _pin(item["reuse_sha256"]) and type(item["event"]) is str,"review_index_history")
+                if data["total"]==0:
+                    _require(len(items)==1 and end==0 and item["reviewed"] is None,"review_index_history")
+                else:
+                    _require(end>covered and item["reviewed"]==f"{covered+1}-{end}","review_index_history")
+                _require(_pin(item["reuse_sha256"]) and type(item["event"]) is str,"review_index_history")
                 parts.append(dict(event=item["event"],reviewed=item["reviewed"],
                                   file=file,reuse_sha256=item["reuse_sha256"]))
                 covered=end
@@ -552,18 +557,23 @@ class Shift:
         _require(type(exit_code) is int and exit_code in (0,3),"check_collector_exit")
         _require(self._review and not self._pending and cp
                  and (self._copy==name if self._copy is not None else cp["state"]=="new"))
-        raw=_reader_file(self.folder,self._folder,name)
+        raw,identity=_reader_file(self.folder,self._folder,name,with_identity=True)
         file=[name,sha256(raw).hexdigest()]
         reply=self._ask("inspect_index",("index_checked",),file=file,packet_sha256=self._packet)
         item=reply["checkpoint"]
+        _require(item["identity"]==identity,"checkpoint_changed")
         _require(item["reader"]==self._reader and item["scratch"]==self._receipt
                  and [item["name"],item["sha256"]]==file and item["fingerprint"]==cp["fingerprint"])
         data=json.loads(raw.decode("utf-8-sig"),object_pairs_hook=_unique)
         lo,hi=cp["previous"]+1,item["next_offset"]
-        _require(hi==data["next_offset"] and item["limit"]==cp["limit"] and hi>=lo)
+        total=item["total"]
+        empty=lo==1 and hi==total==0 and cp["state"]=="new"
+        _require(type(hi) is int and type(total) is int and type(cp["previous"]) is int
+                 and total==data["total"] and hi==data["next_offset"]==len(data["hits"])
+                 and item["limit"]==cp["limit"] and (lo<=hi<=total or empty))
         _require(exit_code==(0 if data["coverage"]["complete"] else 3),"check_collector_exit")
-        reviewed=f"{lo}-{hi}"
-        self._observed=_digest([file,reviewed])
+        reviewed=None if empty else f"{lo}-{hi}"
+        self._observed=(_digest([file,reviewed]),_encode([lo,hi,total]))
         return dict(file=file,reviewed=reviewed,data=data)
 
     @_operation
@@ -573,7 +583,8 @@ class Shift:
         packet=review["packet"]
         _require(seen==[p["page_sha256"] for p in packet["pages"]],"review_all_pages")
         if entry is not None:
-            _require(self._observed==_digest([entry["file"],entry["reviewed"]]),"check_reviewed_file")
+            _require(self._observed and self._observed[0]==_digest([entry["file"],entry["reviewed"]]),
+                     "check_reviewed_file")
         opts=dict(request=request) if entry is None else dict(entry=entry)
         reply=self._ask("record",("review_record",),packet_sha256=review["packet_sha256"],seen=seen,**opts)
         body=reply["request"]
@@ -591,8 +602,10 @@ class Shift:
             _check_description(reply,packet["plan"],entry)
             cp=reply["checkpoint"]
             _require([cp["name"],cp["sha256"]]==entry["file"] and event["id"]==entry["id"]
-                     and event["coverage"]==event["result"]=="partial" and event["method"]=="index"
-                     and event["reviewed"]==entry["reviewed"]==f'{cp["first"]}-{cp["next_offset"]}')
+                     and _encode([cp["first"],cp["next_offset"],cp["total"]])==self._observed[1]
+                     and event["coverage"]==("unknown" if cp["total"]==0 else "partial")
+                     and event["result"]=="partial" and event["method"]=="index"
+                     and event["reviewed"]==entry["reviewed"])
         else:
             _require(_encode(body)==_encode(request))
         return self._preview(reply)
@@ -653,7 +666,7 @@ class Shift:
             _require(reply["written"] is True and reply["backup"]["verified"] is True
                      and all(reply[k]==preview[k] for k in ("receipt","event","expected_revision",
                              "live_csv_changed","export_sha256","pending_search_exports"))
-                     and all(reply.get(k)==preview.get(k) for k in ("checkpoint","frames")))
+                     and all(_encode(reply.get(k))==_encode(preview.get(k)) for k in ("checkpoint","frames")))
             card=preview["request"]["card"]
             event,=card["searches"]
             item=dict(self._scope,card=card["id"],event=reply["event"],revision=self.revision,

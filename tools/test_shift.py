@@ -300,6 +300,9 @@ class Checkpoints(ShiftCase):
                         ("fingerprint","0"*64),("builder","unknown"),("updated_at","2026-12-01")):
             with self.subTest(key=key):
                 self.store(dict(self.snap(3,8),**{key:val}),rc=2)
+        bad=self.snap(0,8)
+        bad["coverage"].update(limit=2,reason="empty-or-repeated-page-before-total")
+        self.store(bad,rc=2)
         bad=self.snap(3,8)
         bad["hits"][2]["_id"]="0"
         self.store(bad,rc=2)

@@ -77,12 +77,18 @@ def verified_history(v,s,key,head,latest,data,load,scope,indexes):
         claim,event,ref=indexes[vid]
         meta=json.loads(card["summary"],object_pairs_hook=r.unique_object)
         end=meta["next_offset"]
+        if data["total"]==0:
+            # One zero-hit observation, never a page range or an extension.
+            s.require(not rows and vid==head and end==0 and event["coverage"]=="unknown"
+                      and event["reviewed"] is None,fail)
+        else:
+            s.require(covered<end<=latest["next_offset"] and event["coverage"]=="partial"
+                      and event["reviewed"]==f"{covered+1}-{end}",fail)
         s.require(claim==scope["claim"] and event["operator"]==v.a.reader
                   and event["people"]==scope["people"] and event["period"]==scope["period"]
                   and event["query"]==data["query"]["last_name"] and not event["variants"]
                   and not ({"filters","fonds","inventory","sampling_step"} & event.keys())
                   and event.get("resource_version")==v.a.edition and data["entities"]==[event["locator"]]
-                  and covered<end<=latest["next_offset"] and event["reviewed"]==f"{covered+1}-{end}"
                   and event["range"]==f'{covered+1}-{meta["limit"]}',fail)
         # A regular saved file can share the same query. Only accept the
         # exact file cited by the search card preceding this receipt.
