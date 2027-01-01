@@ -438,7 +438,10 @@ class Versions(unittest.TestCase):
         self.assertRegex(info["payload_sha256"],"^[a-f0-9]{64}$")
         self.assertIn("1.80.0",info["tested_case_formats"])
         self.assertIn("1.84.0",info["tested_case_formats"])
-        self.assertEqual(info["tested_case_formats"],[f"1.{n}.0" for n in range(79,92)])
+        # The 1.79 CSV exchange predates per-release skill manifests.
+        contract = json.loads((CODE/"tools/skill_contract.json").read_bytes())
+        prior = sorted(contract["alternatives"],key=lambda v:tuple(map(int,v.split("."))))
+        self.assertEqual(info["tested_case_formats"],["1.79.0",*prior,contract["version"]])
         isolated = subprocess.run([sys.executable,"-IBS","-X","utf8",CODE/"toolkit.py",
                                    "versions","--offline"],capture_output=True,check=True)
         self.assertEqual(json.loads(isolated.stdout),info)
