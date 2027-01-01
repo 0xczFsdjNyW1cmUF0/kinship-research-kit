@@ -278,6 +278,15 @@ class Session:
             self.pending=None
         elif op=="inspect_index":
             return self.reports.inspect_index(self,msg)
+        elif op=="verify_reader":
+            # The caller has now finished reading the pinned files. Recheck
+            # its live scope without reopening the search or reissuing a write.
+            need(self.resumed and not self.prepared and self.start==self.rev and
+                 msg==dict(op=op,reader=self.reader,receipt=self.reader_dir["receipt"]),
+                 "check_at_resumption")
+            self.check()
+            self.scratch(msg["receipt"])
+            return dict(state="reader_checked",reader=self.reader,receipt=msg["receipt"])
         if op=="close":
             need(not self.prepared,"finish_prepared_search")
             return self.close(msg,raw)

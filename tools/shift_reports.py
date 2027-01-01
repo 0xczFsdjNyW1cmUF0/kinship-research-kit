@@ -228,11 +228,34 @@ def inspect_index(c,msg):
             current_packet(c,v,saved,msg)
             checkpoint,_=check_result(c,v,msg["file"])
     else:
-        s.require(c.resumed and c.start==c.rev and msg.keys()=={"op","identity","edition"},
-                  "check_at_resumption")
+        s.require(c.resumed and c.start==c.rev,"check_at_resumption")
+        batch=msg.keys()=={"op","queries"}
+        if batch:
+            requests=msg["queries"]
+            s.require(type(requests) is list and 1<=len(requests)<=32,"check_saved_queries")
+        else:
+            s.require(msg.keys()=={"op","identity","edition"},"check_at_resumption")
+            requests=[dict(identity=msg["identity"],edition=msg["edition"])]
+        adapter=c.app.load("checkpoints",r.ROOT)
+        seen=set()
+        for request in requests:
+            s.require(type(request) is dict and request.keys()=={"identity","edition"}
+                      and type(request["edition"]) is str,"check_saved_queries")
+            adapter.query(request["identity"],s)
+            key=s.encode(request)
+            s.require(key not in seen,"duplicate_saved_query")
+            seen.add(key)
+        # One read transaction. Scratch.read registers its own byte and path
+        # rechecks for every result. The visit guard runs before any reply.
         with visit(c) as v:
-            v.a.edition=msg["edition"]
-            checkpoint=c.app.load("checkpoints",r.ROOT).review(v,s,msg["identity"],saved_only=True)
+            v.remaining_index_bytes=128*1024*1024
+            items=[]
+            for request in requests:
+                v.a.edition=request["edition"]
+                items.append(adapter.review(v,s,request["identity"],saved_only=True))
+        if batch:
+            return dict(state="index_checked",checkpoints=items)
+        checkpoint=items[0]
     return dict(state="index_checked",checkpoint=checkpoint)
 
 

@@ -87,27 +87,84 @@ def _pages(packet):
              and _digest(merged,compact=False)==local["evidence_sha256"])
 
 
+def _check_description(reply,plan,entry):
+    """Check the interpretation against the approved scope, not just its internal hashes."""
+    body=reply["request"]
+    card=body["card"]
+    event,=card["searches"]
+    questions=entry.get("questions",[])
+    text=entry["summary"]+"".join(" | "+q["locator"]+" "+q["range"]+" "+q["question"] for q in questions)
+    frames=reply.get("frames",[])
+    required={}
+    for q in questions:
+        scope=dict(resource="gwar",locator=q["locator"],range=q["range"])
+        key="@krk-shift-frame-"+_digest(scope,ascii=False)
+        required.setdefault(key,set()).add(q["question"])
+    _require(_encode({k:event[k] for k in plan})==_encode(plan)
+             and card["people"]==plan["people"] and card["status"]=="unverified"
+             and card["summary"]==text and card["next"]==entry["next"]
+             and card["source"]==" SHA-256 ".join(entry["file"])
+             and body["research_goal"]==entry["goal"] and body["language_locale"]==entry.get("locale","ru")
+             and not body["artifact_ids"] and not body["blocker"]
+             and event["timestamp"]==entry["timestamp"] and event["gaps"]==entry["gaps"]
+             and event["link"]=="confirmed" and not event["evidence"]
+             and type(frames) is list and len(frames)==len(required)
+             and {f["frame"] for f in frames}==required.keys()
+             and all(f["status"]=="needs_original" and type(f["questions"]) is int
+                     and f["questions"]>=len(required[f["frame"]]) for f in frames),
+             "review_index_description")
+
+
+def _match_handoff(reply,tasks,receipts,start,reader,shift,pages,planned_end):
+    """Reconcile the submitted tasks and each observed write. Leave real gaps visible."""
+    h=reply["handoff"]
+    _require(h["since"]==start and h["pending_search_exports"]==reply["pending_search_exports"]
+             and h["coverage_complete"] is False and h["complete"] is False
+             and len(h["tasks"])==len(tasks) and len(h["events"])==len(receipts),"check_handoff")
+    _require(h["planned_end"]==planned_end and len(h["pages"])==len(pages),"check_continuations")
+    for page,row in zip(pages,h["pages"]):
+        _require(row["state"] in ("pending","restart")
+                 and _encode(page)==_encode({k:row[k] for k in page}),"check_continuations")
+    for task,row in zip(tasks,h["tasks"]):
+        _require(_encode(task)==_encode({k:row[k] for k in task}),"check_task")
+    indexed={row["id"]:row for row in h["events"]}
+    _require(len(indexed)==len(receipts),"duplicate_handoff_event")
+    for log in receipts:
+        row=indexed[log["event"]]
+        _require(row["operator"]==row["reader"]==reader and row["shift"]==shift
+                 and row["claim"]==log["claim"] and row["card"]=="@"+log["card"]
+                 and row["receipt"]=="@krk-search-receipt-"+sha256(log["card"].encode()).hexdigest()
+                 and row["receipt_version"]==row["version"]+1<=log["revision"]
+                 and row["binding_current"] is True and row["occurred_at"]==log["timestamp"]
+                 and all(row[k]==log[k] for k in ("reviewed","coverage","result","gaps"))
+                 and all(row[k]==log["plan"][k] for k in ("resource","locator","people")),
+                 "check_event_receipt")
+
+
 def _module(name):
     return SimpleNamespace(**runpy.run_path(str(TOOLS/(name+".py"))))
 
 
-def _reader_file(folder,stamp,name,*,identity=None,log=False):
+def _reader_controls():
+    return _module("scratch"),SimpleNamespace(boundary=vars(_module("boundary")))
+
+
+def _reader_file(folder,stamp,name,*,identity=None,log=False,controls=None,
+                 limit=128*1024*1024,digest_only=False):
     """Read one bounded, private child of the same CLI-verified reader directory."""
     _require(type(name) is str and re.fullmatch(r"[\w-][\w .-]{0,148}[\w-]",name)
              and (name=="search-log.csv" if log else name.endswith(".json"))
              and folder.resolve(strict=True)==folder,"check_reader_file")
-    scratch=_module("scratch")
-    r=SimpleNamespace(boundary=vars(_module("boundary")))
-    limit=128*1024*1024
+    scratch,r=controls or _reader_controls()
     with scratch.pinned(folder,stamp,r.boundary["windows"]) as parent:
         info=scratch.child(parent,name)
-        _require(stat.S_ISREG(info.st_mode) and info.st_nlink==1 and (log or info.st_size<=limit)
-                 and info.st_dev==stamp.st_dev)
+        _require(stat.S_ISREG(info.st_mode) and info.st_nlink==1 and info.st_dev==stamp.st_dev)
+        _require(log or info.st_size<=limit,"split_saved_queries")
         if identity is not None:
             _require(identity==_digest(scratch.stamp(info),ascii=False),"checkpoint_changed")
         with scratch.checked_file(r,parent,name,info) as stream:
-            raw=file_digest(stream,"sha256").hexdigest() if log else stream.read(limit+1)
-        _require(log or len(raw)==info.st_size)
+            raw=file_digest(stream,"sha256").hexdigest() if log or digest_only else stream.read(limit+1)
+        _require(log or digest_only or len(raw)==info.st_size)
     _require(folder.resolve(strict=True)==folder)
     return raw
 
@@ -128,6 +185,18 @@ class Shift:
         self._resumed=False
         self.active=False
         self.last={}
+        self.handoff=None
+        self._receipts=[]
+
+    @property
+    def receipts(self):
+        """Independent copies of confirmed events only. Save privately after each write."""
+        return json.loads(_encode(self._receipts))
+
+    @property
+    def last_receipt(self):
+        """One detached confirmed record without copying the entire history."""
+        return json.loads(_encode(self._receipts[-1])) if self._receipts else None
 
     def __enter__(self):
         _require(self.proc is None,"new_shift_required")
@@ -252,21 +321,68 @@ class Shift:
     @_operation
     def saved_index(self,surname,locator,edition):
         """Read a specific prior result at the resumed revision without a new search."""
+        return self._saved([(surname,locator,edition)])[0]
+
+    @_operation
+    def saved_indexes(self,queries):
+        """Check multiple results together. Return nothing until the last file checks out."""
+        return self._saved(queries)
+
+    def _saved(self,queries):
         _require(self._resumed and self.revision==self._initial and not self._pending and not self._review,
                  "check_at_resumption")
-        identity=dict(source="gwar",query=dict(last_name=surname),entities=[locator])
-        fp=_digest(identity,ascii=False)
-        reply=self._ask("inspect_index",("index_checked",),identity=identity,edition=edition)
-        item=reply["checkpoint"]
-        _require(item["reader"]==self._reader and item["scratch"]==self._receipt
-                 and item["edition"]==edition and item["fingerprint"]==fp
-                 and _pin(item["identity"]) and _pin(item["sha256"]))
-        raw=_reader_file(self.folder,self._folder,item["name"],identity=item["identity"])
-        _require(sha256(raw).hexdigest()==item["sha256"],"checkpoint_changed")
-        data=_module("checkpoints").parse(raw,identity,fp,SimpleNamespace(unique_object=_unique),_module("shift"))
-        _require(item["records"]==len(data["hits"]) and item["limit"]==data["coverage"]["limit"]
-                 and all(item[k]==data[k] for k in ("next_offset","updated_at","total")))
-        return dict(file=[item["name"],item["sha256"]],data=data)
+        _require(type(queries) in (tuple,list) and 1<=len(queries)<=32,"check_saved_queries")
+        requests=[]
+        for key in queries:
+            _require(type(key) in (tuple,list) and len(key)==3 and
+                     all(type(x) is str and x.strip() for x in key),"check_saved_queries")
+            surname,locator,edition=key
+            identity=dict(source="gwar",query=dict(last_name=surname),entities=[locator])
+            requests.append(dict(identity=identity,edition=edition))
+        _require(len({_digest(q) for q in requests})==len(requests),"duplicate_saved_query")
+        if len(requests)==1:
+            reply=self._ask("inspect_index",("index_checked",),**requests[0])
+            items=[reply["checkpoint"]]
+        else:
+            reply=self._ask("inspect_index",("index_checked",),queries=requests)
+            items=reply["checkpoints"]
+            _require(type(items) is list and len(items)==len(requests),"check_saved_count")
+        paths=_reader_controls()
+        parser,guards=_module("checkpoints"),_module("shift")
+        unique=SimpleNamespace(unique_object=_unique)
+        answers=[]
+        remaining=128*1024*1024
+        for request,item in zip(requests,items):
+            identity=request["identity"]
+            fp=_digest(identity,ascii=False)
+            _require(item["reader"]==self._reader and item["scratch"]==self._receipt
+                     and item["edition"]==request["edition"] and item["fingerprint"]==fp
+                     and _pin(item["identity"]) and _pin(item["sha256"]))
+            raw=_reader_file(self.folder,self._folder,item["name"],identity=item["identity"],
+                             controls=paths,limit=remaining)
+            _require(sha256(raw).hexdigest()==item["sha256"],"checkpoint_changed")
+            remaining-=len(raw)
+            data=parser.parse(raw,identity,fp,unique,guards)
+            del raw
+            _require(item["records"]==len(data["hits"]) and item["limit"]==data["coverage"]["limit"]
+                     and all(item[k]==data[k] for k in ("next_offset","updated_at","total")))
+            answers.append(dict(file=[item["name"],item["sha256"]],data=data))
+        if len(items)>1:
+            # One file may have changed while a later one was being decoded.
+            for item in items:
+                actual=_reader_file(self.folder,self._folder,item["name"],identity=item["identity"],
+                                    controls=paths,digest_only=True)
+                _require(actual==item["sha256"],"checkpoint_changed")
+        end=self._ask("verify_reader",("reader_checked",),reader=self._reader,receipt=self._receipt)
+        _require(end["reader"]==self._reader and end["receipt"]==self._receipt,"check_reader")
+        scratch,r=paths
+        with scratch.pinned(self.folder,self._folder,r.boundary["windows"]) as parent:
+            for item in items:
+                info=scratch.child(parent,item["name"])
+                _require(info.st_nlink==1 and _digest(scratch.stamp(info),ascii=False)==item["identity"],
+                         "checkpoint_changed")
+        _require(self.folder.resolve(strict=True)==self.folder,"check_reader_file")
+        return answers
 
     @_operation
     def prepare(self,claim,plan,*,gwar=None,registered=False):
@@ -288,6 +404,7 @@ class Shift:
         _pages(packet)
         self._review=_digest(reply)
         self._packet=reply["packet_sha256"]
+        self._scope=json.loads(_encode(dict(claim=claim,plan=plan)))
         self._checkpoint=self._copy=self._observed=None
         if gwar is not None:
             cp=reply["checkpoint"]
@@ -346,6 +463,7 @@ class Shift:
                  and _pin(proof["receipt_sha256"]) and _pin(reply["export_sha256"])
                  and type(reply["expected_revision"]) is int and reply["expected_revision"]>self.revision)
         if entry is not None:
+            _check_description(reply,packet["plan"],entry)
             cp=reply["checkpoint"]
             _require([cp["name"],cp["sha256"]]==entry["file"] and event["id"]==entry["id"]
                      and event["coverage"]==event["result"]=="partial" and event["method"]=="index"
@@ -364,6 +482,7 @@ class Shift:
             opts["export"]=str(self._export_path)
         reply=self._ask("close",("review_close",),tasks=tasks,**opts)
         _require(_pin(reply["handoff_sha256"]) and reply["handoff"]["revision"]==self.revision)
+        _match_handoff(reply,tasks,self._receipts,self._initial,self._reader,self._id,pages or [],planned_end)
         return self._preview(reply)
 
     @_operation
@@ -393,6 +512,16 @@ class Shift:
                      and all(reply[k]==preview[k] for k in ("receipt","event","expected_revision",
                              "live_csv_changed","export_sha256","pending_search_exports"))
                      and all(reply.get(k)==preview.get(k) for k in ("checkpoint","frames")))
+            card=preview["request"]["card"]
+            event,=card["searches"]
+            item=dict(self._scope,card=card["id"],event=reply["event"],revision=self.revision,
+                      receipt=reply["receipt"],backup_sha256=reply["backup"]["sha256"],
+                      timestamp=event["timestamp"],gaps=event.get("gaps",[]),frames=reply.get("frames",[]),
+                      reviewed=event["reviewed"],coverage=event["coverage"],result=event["result"])
+            if "checkpoint" in reply:
+                cp=reply["checkpoint"]
+                item.update(file=[cp["name"],cp["sha256"]],saved=cp["next_offset"],total=cp["total"])
+            self._receipts.append(json.loads(_encode(item)))
             self._projected=reply["export_sha256"]
             self._review=None
         else:
@@ -410,7 +539,15 @@ class Shift:
                 observed=_reader_file(self._export_path,self._export_path.lstat(),"search-log.csv",log=True)
                 _require(observed==reply["export_sha256"] and self._projected in (None,observed),"check_export")
                 self.export_sha256=observed
-            self.carry=dict(revision=self.revision,reader=self._reader,receipt=self._receipt,
-                            resume=json.loads(_encode(reply["resume"])))
+            carry=dict(revision=self.revision,reader=self._reader,receipt=self._receipt,
+                       resume=json.loads(_encode(reply["resume"])))
+            h=preview["handoff"]
+            note={k:h[k] for k in ("since","tasks","task_gaps","unassigned_events","unlinked_events",
+                                  "queues","pages","checkpoints","planned_end","verified_ranges",
+                                  "coverage_complete","pending_search_exports")}
+            note.update(carry=carry,state=reply["state"],receipts=self._receipts,
+                        export_sha256=self.export_sha256,handoff_sha256=reply["handoff_sha256"])
+            self.handoff=json.loads(_encode(note))
+            self.carry=carry
         self.last=reply
         return reply

@@ -87,8 +87,10 @@ class Scratch:
             with self.module.pinned(self.path,self.folder,r.boundary["windows"]) as folder:
                 info=self.module.child(folder,name)
                 import stat
-                require(stat.S_ISREG(info.st_mode) and info.st_nlink==1 and info.st_size<=limit
+                require(stat.S_ISREG(info.st_mode) and info.st_nlink==1
                         and info.st_dev==self.folder.st_dev,"unsafe_scratch_input")
+                require(info.st_size<=limit,"split_saved_queries" if hasattr(self.v,"remaining_index_bytes")
+                        else "unsafe_scratch_input")
                 stamp=self.module.stamp(info)
                 require(not previous or previous==stamp,"scratch_input_changed")
                 with self.module.checked_file(r,folder,name,info) as stream:

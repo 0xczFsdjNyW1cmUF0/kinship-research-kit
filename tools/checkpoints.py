@@ -79,7 +79,12 @@ def review(v,s,identity,*,start=False,collect=None,saved_only=False):
     owner=dict(schema=1,reader=a.reader,scratch=a.receipt,edition=a.edition,fingerprint=fp,adapter="gwar-v1")
     def load(name,pin):
         s.require(isinstance(name,str) and name.endswith(".json"),"checkpoint_json_required")
-        raw,stamp=scratch.read(name,pin)
+        if saved_only:
+            raw,stamp=scratch.read(name,pin,limit=v.remaining_index_bytes)
+            v.remaining_index_bytes-=len(raw)
+            s.require(v.remaining_index_bytes>=0,"split_saved_queries")
+        else:
+            raw,stamp=scratch.read(name,pin)
         data=parse(raw,identity,fp,r,s)
         meta=dict(owner,name=name,sha256=pin,records=len(data["hits"]),limit=data["coverage"]["limit"],
                   updated_at=data["updated_at"],next_offset=data["next_offset"],total=data["total"],

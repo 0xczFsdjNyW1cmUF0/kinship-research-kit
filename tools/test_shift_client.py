@@ -28,6 +28,108 @@ class Client(test_shift.ShiftCase):
         self.opening=dict(branch="P1",reader="reader",author="writer",id="shift-1",scratch=self.scratch)
         self.identity=dict(source="gwar",query={"last_name":"Учебная"},entities=["chelovek_donesenie"])
 
+    def test_receipt_bundle_and_original_queue_need_no_second_scan(self):
+        with client.Shift(workspace=self.work) as s:
+            initial=s.open(**self.opening)
+            self.assertIsNone(s.handoff)
+            self.assertEqual(s.receipts,[])
+            self.assertIsNone(s.last_receipt)
+            packet=s.prepare("C1",self.index()["plan"],gwar={"access":"allowed"})
+            name="first.json"
+            raw=test_shift.canonical(self.snap(2,5))
+            (self.scratch/name).write_bytes(raw)
+            batch=s.checkpoint(name,exit_code=3)
+            entry=self.note(batch["file"][1],name)
+            entry["questions"]=[dict(locator="Collection A",range="frame 7",question=q)
+                                for q in ("Read unit","Check spelling")]
+            draft=s.record(packet,entry=entry,seen=reviewed(packet))
+            self.assertEqual(s.receipts,[])
+            self.assertEqual(len(draft["frames"]),1)
+            result=s.confirm(draft)
+            first=s.last_receipt
+            self.assertEqual(first,s.receipts[0])
+            self.assertEqual(first["event"],"a1")
+            self.assertEqual(first["claim"],"C1")
+            self.assertEqual(first["plan"],self.index()["plan"])
+            self.assertEqual(first["file"],[name,test_shift.digest(raw)])
+            self.assertEqual(first["reviewed"],"1-2")
+            self.assertEqual(first["receipt"],result["receipt"])
+            self.assertEqual(first["revision"],result["revision"])
+            self.assertEqual(first["frames"][0]["questions"],2)
+            step=s.step
+            first["receipt"].clear()
+            result["receipt"].clear()
+            draft["request"].clear()
+            self.assertTrue(s.receipts[0]["receipt"])
+            self.assertEqual(s.step,step)
+            task=dict(id="Q1",reader="reader",claim="C1",events=["a1"],status="quota",reason="Limit")
+            page=dict(term="demo",reader="reader",offset=1,continuation="0"*64)
+            end=s.close([task],pages=[page],export=self.home/"export")
+            self.assertIsNone(s.handoff)
+            done=s.confirm(end)
+            h=s.handoff
+            self.assertEqual(h["carry"],s.carry)
+            self.assertEqual(h["receipts"],s.receipts)
+            self.assertEqual(h["state"],"reconcile_export")
+            self.assertEqual(h["export_sha256"],s.export_sha256)
+            self.assertEqual(h["tasks"][0]["gap"],task["reason"])
+            self.assertEqual(h["pending_search_exports"],done["pending_search_exports"])
+            self.assertEqual(h["queues"]["missing_originals"],1)
+            self.assertEqual(h["pages"],[dict(page,state="restart")])
+            self.assertEqual(h["checkpoints"][0]["next_offset"],2)
+            self.assertFalse(h["checkpoints"][0]["verified_now"])
+            self.assertFalse(h["coverage_complete"])
+            self.assertEqual(h["since"],initial["revision"])
+            self.assertNotIn("hits",json.dumps(h))
+            self.assertNotIn(str(self.home),json.dumps(h))
+            h["carry"].clear()
+            h["receipts"].clear()
+            self.assertTrue(s.carry and s.receipts)
+            self.assertEqual(s.step,step+2)
+
+    def test_reject_swapped_index_description_before_authorizing(self):
+        with self.assertRaises(client.Stopped):
+            with client.Shift(profile=self.profile) as s:
+                s.open(**self.opening)
+                packet=s.prepare("C1",self.index()["plan"],gwar={"access":"allowed"})
+                name="first.json"
+                (self.scratch/name).write_bytes(test_shift.canonical(self.snap(2,5)))
+                data=s.checkpoint(name,exit_code=3)
+                original=s._ask
+                def swapped(*args,**kw):
+                    v=original(*args,**kw)
+                    card=v["request"]["card"]
+                    card["searches"][0]["locator"]="chelovek_gospital"
+                    v["receipt"]["card_sha256"]=client._digest(card)
+                    v["receipt"]["request_sha256"]=client._digest(v["request"])
+                    return v
+                with patch.object(s,"_ask",swapped):
+                    s.record(packet,seen=reviewed(packet),entry=self.note(data["file"][1],name))
+                self.fail("caller accepted a record pointing at a different collection")
+        self.assertEqual(self.report()["revision"],self.rev)
+
+    def test_close_rejects_replaced_event_before_returning_preview(self):
+        with self.assertRaises(client.Stopped):
+            with client.Shift(workspace=self.work) as s:
+                s.open(**self.opening)
+                packet=s.prepare("C1",self.index()["plan"],gwar={"access":"allowed"})
+                name="first.json"
+                (self.scratch/name).write_bytes(test_shift.canonical(self.snap(2,5)))
+                data=s.checkpoint(name,exit_code=3)
+                proposal=s.record(packet,seen=reviewed(packet),entry=self.note(data["file"][1],name))
+                s.confirm(proposal)
+                original=s._ask
+                def swapped(*args,**kw):
+                    preview=original(*args,**kw)
+                    preview["handoff"]["events"][0]["reviewed"]="5-10"
+                    return preview
+                with patch.object(s,"_ask",swapped):
+                    s.close([dict(id="Q1",reader="reader",claim="C1",events=["a1"],status="reported")])
+                self.fail("a changed range must not reach approval")
+        self.assertIsNone(s.carry)
+        self.assertIsNone(s.handoff)
+        self.assertEqual(s.receipts[0]["event"],"a1")
+
     def test_explicit_record_export_and_resumed_extension(self):
         task=dict(id="Q1",reader="reader",claim="C1",events=["a1"],status="reported")
         saved=test_shift.canonical(self.snap(2,5))
@@ -93,6 +195,87 @@ class Client(test_shift.ShiftCase):
             end=s.close([dict(reuse,reuse=[prior])],export=self.home/"third")
             s.confirm(end)
             self.assertEqual(s.export_sha256,test_shift.digest((self.home/"third/search-log.csv").read_bytes()))
+
+    def two_indexes(self,n=2):
+        keys=[]
+        with client.Shift(profile=self.profile) as s:
+            s.open(**self.opening)
+            tasks=[]
+            for i,locator in enumerate(("chelovek_donesenie","chelovek_gospital"),1):
+                keys.append(("Учебная",locator,"v1"))
+                self.identity["entities"]=[locator]
+                plan=dict(self.index(1,n)["plan"],locator=locator)
+                p=s.prepare("C1",plan,gwar={"access":"allowed"})
+                name=f"part-{i}.json"
+                (self.scratch/name).write_bytes(test_shift.canonical(self.snap(n,n+1)))
+                data=s.checkpoint(name,exit_code=3)
+                note=self.note(data["file"][1],name,f"a{i}",f"1-{n}")
+                s.confirm(s.record(p,entry=note,seen=reviewed(p)))
+                tasks.append(dict(id=f"Q{i}",reader="reader",claim="C1",events=[f"a{i}"],status="reported"))
+            s.confirm(s.close(tasks))
+        return keys,s.carry
+
+    def test_batch_reads_independent_indexes_once_and_preserves_input_order(self):
+        keys,carry=self.two_indexes()
+        with client.Shift(workspace=self.work) as s:
+            opened=s.open(**dict(self.opening,id="shift-2"),previous=carry)
+            before=s.step
+            saved=s.saved_indexes(keys[::-1])
+            # One inspection plus one live guard after decoding all files.
+            self.assertEqual(s.step,before+2)
+            self.assertEqual([x["file"][0] for x in saved],["part-2.json","part-1.json"])
+            self.assertEqual(saved,[s.saved_index(*key) for key in keys[::-1]])
+            self.assertEqual(s.step,before+6)
+            self.assertEqual(s.receipts,[])
+            refs=[e["reuse_sha256"] for e in opened["previous"]["events"]]
+            task=dict(id="Q3",reader="reader",claim="C1",events=[],reuse=refs,status="reused",reason="Saved")
+            s.confirm(s.close([task]))
+            self.assertEqual(s.handoff["tasks"][0]["receipt_state"],"reused")
+
+    def test_batch_discards_all_hits_if_first_file_changes_while_loading_second(self):
+        keys,carry=self.two_indexes()
+        with self.assertRaisesRegex(client.Stopped,"checkpoint_changed"):
+            with client.Shift(workspace=self.work) as s:
+                s.open(**dict(self.opening,id="shift-2"),previous=carry)
+                read=client._reader_file
+                def change(folder,stamp,name,**opts):
+                    data=read(folder,stamp,name,**opts)
+                    if name=="part-2.json" and not opts.get("digest_only"):
+                        (self.scratch/"part-1.json").write_bytes(data)
+                    return data
+                with patch.object(client,"_reader_file",change):
+                    s.saved_indexes(keys)
+                self.fail("do not yield a stale earlier item")
+        self.assertIsNone(s.carry)
+
+    def _batch_changed(self,alter):
+        keys,carry=self.two_indexes()
+        with self.assertRaises(client.Stopped) as caught:
+            with client.Shift(profile=self.profile) as s:
+                s.open(**dict(self.opening,id="shift-2"),previous=carry)
+                read=client._reader_file
+                changed=[]
+                def change(folder,stamp,name,**opts):
+                    data=read(folder,stamp,name,**opts)
+                    if not changed and name=="part-1.json":
+                        changed.append(name)
+                        alter()
+                    return data
+                with patch.object(client,"_reader_file",change):
+                    s.saved_indexes(keys)
+                self.fail("the old selector no longer authorizes this batch")
+        self.assertEqual(changed,["part-1.json"])
+        self.assertEqual(caught.exception.reply["state"],"stopped")
+        self.assertIsNone(s.carry)
+
+    def test_batch_checks_live_profile_after_reading(self):
+        self._batch_changed(lambda:self.profile.write_text("{}"))
+
+    def test_batch_checks_reader_receipt_after_reading(self):
+        def move():
+            marker,=self.scratch.glob(".krk-scratch-*")
+            marker.rename(self.scratch/"moved")
+        self._batch_changed(move)
 
     def first(self):
         with client.Shift(profile=self.profile) as s:
@@ -229,6 +412,46 @@ class Client(test_shift.ShiftCase):
 
 
 class Protocol(unittest.TestCase):
+    def test_saved_budget_checks_size_before_parsing_another_file(self):
+        from types import SimpleNamespace
+        import checkpoints,shift
+        from hashlib import sha256
+        identity=dict(source="gwar",query=dict(last_name="Фамилия"),entities=["chelovek_donesenie"])
+        pin=lambda raw:sha256(raw).hexdigest()
+        fp=pin(shift.encode(identity).encode())
+        owner=dict(schema=1,reader="r",scratch="a"*64,edition="v1",fingerprint=fp,adapter="gwar-v1")
+        prior=dict(owner,name="file.json",sha256="b"*64)
+        remaining=[]
+        def read(name,digest,*,limit=128*1024*1024):
+            remaining.append(limit)
+            raise shift.Refused("split_saved_queries")
+        r=SimpleNamespace(sha=pin)
+        v=SimpleNamespace(r=r,a=SimpleNamespace(reader="r",receipt="a"*64,edition="v1",apply=None),
+                          report={},db=None,scratch=SimpleNamespace(read=read),remaining_index_bytes=83)
+        with patch.object(shift,"current",return_value=(1,prior)), patch.object(checkpoints,"parse") as parse:
+            with self.assertRaisesRegex(shift.Refused,"split_saved_queries"):
+                checkpoints.review(v,shift,identity,saved_only=True)
+            parse.assert_not_called()
+        self.assertEqual(remaining,[83])
+
+    def test_mismatched_reading_group_or_count_cannot_reach_confirmation(self):
+        entry=dict(id="a1",timestamp="2026-03-01T04:00:00Z",gaps=["scan"],file=["a.json","d"*64],
+                   summary="Check",next="Read",goal="Verify",
+                   questions=[dict(locator="A",range="frame 7",question=q) for q in ["read","date","read"]])
+        plan=dict(people=["P1"],locator="chelovek_donesenie")
+        event=dict(plan,link="confirmed",evidence=[],gaps=entry["gaps"],timestamp=entry["timestamp"])
+        text=entry["summary"]+" | A frame 7 read | A frame 7 date | A frame 7 read"
+        card=dict(searches=[event],people=plan["people"],status="unverified",summary=text,next="Read",
+                  source=" SHA-256 ".join(entry["file"]))
+        body=dict(card=card,artifact_ids=[],blocker="",research_goal="Verify",language_locale="ru")
+        key="@krk-shift-frame-"+test_shift.digest(test_shift.canonical(dict(resource="gwar",locator="A",range="frame 7")))
+        frame=dict(frame=key,status="needs_original",questions=2)
+        for change in (dict(frame="@krk-shift-frame-"+"f"*64),dict(questions=1),dict(questions=True)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                client._check_description(dict(request=body,frames=[dict(frame,**change)]),plan,entry)
+        for n in (2,4):  # A previous shift can already have questions about this frame.
+            client._check_description(dict(request=body,frames=[dict(frame,questions=n)]),plan,entry)
+
     def test_missing_ambiguous_or_false_acknowledgement(self):
         reply=dict(schema=1,step=1,code=0,revision=3,state="open",
                    network_authorized=False,kinship_verified=False,coverage_complete=False)
