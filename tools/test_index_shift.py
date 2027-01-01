@@ -105,6 +105,22 @@ class Scenario(unittest.TestCase):
                          more.handoff["export_sha256"])
         self.assertEqual(len(more.handoff["receipts"]),1)
 
+    def test_frame_list_matches_each_receipt_even_without_questions(self):
+        work=self.execute([search("Q1",2),search("Q2",4)])
+        original=self.case.note
+        def describe(*args):
+            note=original(*args)
+            if work.last_receipt:
+                note["questions"]=[dict(locator="Collection A",range="frame 7",question="Read unit")]
+            return note
+        with patch.object(self.case,"note",side_effect=describe):
+            log=self.visit(work)
+        staged=[d["frames"] for k,d in log if k=="record"]
+        self.assertEqual(staged,[d["frames"] for k,d in log if k=="receipt"])
+        self.assertEqual(staged[0],[])
+        frame,=staged[1]
+        self.assertEqual((frame["status"],frame["questions"]),("needs_original",1))
+
     def test_registered_mode_includes_the_reviewed_material(self):
         from test_research_session import Sessions
         Sessions.pin_document(self.case,"image.jpg")

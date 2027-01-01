@@ -224,7 +224,9 @@ class IndexShift:
         description.setdefault("timestamp",when)
         description.setdefault("id","gwar-"+_digest([self._opening["id"],self._opening["reader"],task["id"]])[:32])
         draft=s.index_record(description)
-        yield from _ask("record",dict(draft,task=task))
+        # Keep the optional wire field and the original draft intact. Callers
+        # can inspect the same list on a preview and its saved receipt.
+        yield from _ask("record",dict(draft,task=task,frames=draft.get("frames",[])))
         s.confirm(draft)
         receipt=s.last_receipt
         yield from _ask("receipt",receipt)
