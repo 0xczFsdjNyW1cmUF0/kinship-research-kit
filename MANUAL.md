@@ -601,6 +601,14 @@ python3 -IB -X utf8 toolkit.py --workspace "$w" case export "$HOME/Case-Checked"
 
 For an exact copy of the imported relationship register, add `--original-relations` to `case export` and choose a new folder. If later changes prevent a lossless reversal, use `store history registers/relationship-register.csv` to locate the original revision. The source folder and GEDCOM stay untouched.
 
+### How much of a book have I read?
+
+Keep the optional `book-coverage.csv` with the case, either at its root, in `registers/` or in `sources/`. Use a separate row for each copy. A film can contain all 120 frames and still lack a leaf found in a second copy. Record the frames viewed, entries read and missing or illegible sections separately.
+
+Read `book_coverage` in the inspection or audit. `copies` counts rows across the recognized sheets. `with_review_notes` counts rows marked for rechecking, difficult reading or gaps. Sheets counted in `unparsed_files` survive the exchange byte for byte but contribute no rows. Open the sheet for the actual page numbers. Keep the claim and its source locator in the standard registers.
+
+For example, the first image in your selection comes from frame 84 of a shared volume. Cite the volume, original frame 84 and the printed page or folio. Keep the local image number separately. Do not infer the original frame for the next image if the selection skips pages.
+
 ### Archive requests
 
 Suppose you asked about a birth and an employment record. You finished checking the first reply and still need to review the second. Four events concern just two questions. If your case has `requests/request-register.csv`, look for `requests` in the output of `case inspect` and `case audit`.

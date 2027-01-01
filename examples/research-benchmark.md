@@ -4,40 +4,42 @@ Command measurements count response tokens. Blind trials with session counters a
 
 ## Two shifts on one question
 
-Six agents worked in three independent pairs on one synthetic case with ex-ussr-kinship-research 1.91.0. Each pair received the same two assignments, five registers and a note. Each second agent saw its own predecessor’s handoff, without access to their code or conversation. The agents chose the commands. The assignments gave no Kit commands or expected matches. General project instructions mentioned Kit, and a public example included similar index sizes. This limits what the trial says about first-time discovery.
+Six agents worked in three pairs with ex-ussr-kinship-research 1.93.0 (`8138e80`) and a fictional case. All pairs received the same five registers, note and assignments. One used the skill alone. The other pairs had Kit with the [shift protocol](../SHIFT-API.md) or the [guided caller](../SHIFT.md). Each successor received the previous handoff and a list of saved files. During the run each successor could inspect the saved index files from the first shift. They had no access to the first agent’s script or conversation.
+
+The brief supplied no Kit commands or expected matches. Several agents reported seeing project instructions and development context supplied by their host. This limits conclusions about whether someone starting from scratch would discover Kit on their own.
 
 1. Retrieve the first 40 entries of a report index. Extend to 85 and stop. Separate namesakes, flag a difficult reading and preserve the original downloads.
-2. Answer the repeated question from local evidence. Complete the remaining 42 entries and review 47 entries in a hospital index. Return reasons, file references, record IDs, archival references and frames.
+2. Answer the repeated question from local evidence. Complete the report index up to the authorized limit. Then search the hospital index. Return reasons, file references, record IDs, archival references and frames.
 
-We used the skill’s collector with a deterministic offline transport. Every pair answered all six tasks, saved 174 distinct entries in four index-page requests with no repeated positions, found all four leads and excluded both namesakes. The unclear entry remained for human reading. Source files and earlier downloads were unchanged. Both Kit workflows also recorded four distinct search events with current receipts, queued a request for the missing original and left four events pending CSV reconciliation. No scan range was marked as read. A completed index search leaves the underlying documents to be checked.
+We used the skill’s collector with a deterministic offline transport. Every pair answered all six tasks, saved 174 distinct entries in four requests with no repeated positions, found four leads and excluded two namesakes. The ambiguous entry remained for human reading. Source files and earlier downloads were unchanged. Both Kit workflows also recorded four search events with current receipts, queued a request for the missing original and left four events pending CSV reconciliation. No scan range was marked as read.
 
-We also replayed the same scripts against a second response that the agents had not seen. The index sizes changed to 153 and 62, and all target, ambiguous and namesake record IDs and frame numbers changed. Each workflow returned 215 distinct entries, four correct references, two exclusions and one human reading request. This check is outside the timing table.
+We replayed the same scripts against a previously unseen response. The indexes changed from 127 and 47 entries to 153 and 62. Record IDs and frames for all four leads and both namesakes changed. Each workflow returned 215 unique entries, four correct references, two exclusions and a human reading request. The table excludes this control.
 
 ### Time to run the workflows
 
-Each agent wrote one script. The shift pair used `4e9c93a` to draft theirs. After correcting delivery to the coordinator folder, we replayed the same scripts unchanged. We timed each pair’s scripts six times in rotating order on one shared Debian x86-64 VM with Python 3.13.5 and SQLite 3.46.1. Every replay used a fresh case. Times include both scripts, command startup, checks and output. Initial setup, import, independent scoring, agent drafting and the scheduler queue are outside this timer. We measured the separate commands at `f38698d` and the [shift protocol](../SHIFT.md) at `56515f9`.
+Each agent wrote one script. We timed each pair’s scripts six times in rotating order on one shared Debian x86-64 VM with Python 3.13.5 and SQLite 3.46.1. Every replay used a fresh case. Times include both scripts, command startup, checks and output. Initial setup, import, independent scoring, agent drafting and the scheduler queue are outside this timer. We measured the shift protocol at `67858c3` and the guided caller at `3fad597`.
 
 | Workflow | Median s | Range s | Direct commands | Kit starts | Protocol messages | Operations |
 |---|---:|---:|---:|---:|---:|---:|
-| Skill alone | 1.72 | 1.41–1.92 | 8 | 0 | 0 | 8 |
-| Skill + Kit, separate commands | 53.05 | 52.68–53.88 | 76 | 68 | 0 | 76 |
-| Skill + Kit, shift protocol | 30.32 | 27.33–30.73 | 9 | 2 | 20 | 27 |
+| Skill alone | 0.96 | 0.93–1.47 | 6 | 0 | 0 | 6 |
+| Skill + Kit, shift protocol | 16.31 | 15.95–20.75 | 6 | 2 | 28 | 32 |
+| Skill + Kit, guided index shift | 15.95 | 14.57–19.88 | 6 | 2 | 28 | 32 |
 
-Direct commands count processes launched by the scripts, including all four offline collector calls. They exclude nested subprocesses. For operations, each protocol message replaces the count of its enclosing process start. This counts explicit preparations, previews and confirmations even when they share one process. Opening a shift runs the self-test and live checks. A write still needs its reviewed digest and a fresh check. An outstanding CSV reconciliation keeps the shift open.
+Direct commands count processes launched by the scripts, including all four offline collector calls. They exclude nested subprocesses. For operations, each protocol message replaces the count of its enclosing process start. This counts explicit preparations, previews and confirmations even when they share one process. Opening a shift runs the self-test and live checks. A write still needs its reviewed digest and a fresh check.
 
 ### Agent work to prepare the workflows
 
-Each row sums two agents, once, including all corrections. The six timed replays reused the scripts. The final shift pair completed the main case without a correction turn. Tool calls count the agents’ own actions while preparing the scripts, separately from commands inside those scripts. Active time sums agent turns and excludes time waiting for the test operator. Input includes cached tokens. Output includes reasoning where reported. The last column subtracts cached input. The counts exclude the test operator and the reviewer. Billing and production workload were outside this test.
+Each row sums two agents, once, including all corrections. The six timed replays reused the scripts. Tool calls count the agents’ own actions while preparing the scripts, separately from commands inside those scripts. Active time sums agent turns and excludes time waiting for the test operator. Input includes cached tokens. Output includes reasoning where reported. The last column subtracts cached input. The counts exclude the test operator and the reviewer. They do not measure billed costs.
 
 | Workflow | Agent tool calls | Active s | Input | Cached input | Output | Total | Total less cached input |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Skill alone | 25 | 450.312 | 1,412,425 | 1,311,095 | 18,610 | 1,431,035 | 119,940 |
-| Skill + Kit, separate commands | 63 | 841.035 | 5,715,108 | 5,476,615 | 32,464 | 5,747,572 | 270,957 |
-| Skill + Kit, shift protocol | 52 | 693.174 | 3,988,161 | 3,819,309 | 28,041 | 4,016,202 | 196,893 |
+| Skill alone | 17 | 407.989 | 612,159 | 545,870 | 7,866 | 620,025 | 74,155 |
+| Skill + Kit, shift protocol | 29 | 1693.643 | 1,363,032 | 1,294,697 | 10,080 | 1,373,112 | 78,415 |
+| Skill + Kit, guided index shift | 24 | 901.866 | 1,092,627 | 1,039,036 | 8,693 | 1,101,320 | 62,284 |
 
-For these two Kit pairs, the shift scripts made 88.2% fewer direct command calls and took 42.8% less time. During preparation the shift pair used 17.5% fewer tool calls and 30.1% fewer total tokens (27.3% excluding cached input). The skill alone had the shortest runtime and the lowest overall token use. One pair per workflow cannot establish typical savings across agents or cases.
+The guided pair drafted its scripts with `67af723`. The second script stopped on a preview with no questions because it expected a `frames` list. The agent corrected its script, and we counted that turn. The guided caller now includes an empty list in that case. The original script that stopped also passed on the updated caller. We used the corrected scripts unchanged for all timing runs.
 
-In a separate pilot, both agents assumed a hit’s row type must match the requested collection. With their two corrections, the pilot used 4,754,258 tokens. We clarified the distinction between the requested collection and the row type, then used a fresh pair for the shift column. Individual choices and cache reuse affect these results. The [separate retrieval benchmark](benchmark.json) measures response size for a single step.
+The guided pair used 17.2% fewer tool calls and 19.8% fewer total tokens than the other Kit pair. Both Kit pairs issued the same 28 protocol messages across two processes. The skill alone had the shortest runtime and the lowest overall token count. After subtracting cached input, the guided pair used 16.0% fewer tokens than the skill-only pair. One pair per workflow cannot establish typical savings across agents or cases. Context reuse and individual choices affect the totals. The [separate retrieval benchmark](benchmark.json) measures response size for a single step.
 
 ## Checking 24 search plans
 
