@@ -217,6 +217,60 @@ else:
             self.assertFalse(getattr(case, "__unittest_skip__", False), case.id())
             self.assertFalse(getattr(getattr(case,case._testMethodName), "__unittest_skip__", False),case.id())
 
+    def test_scratch_compares_windows_creation_and_change_times_separately(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        import scratch
+        # Windows 3.13 exposes creation time as path ctime and ChangeTime
+        # as descriptor ctime. They can differ after an ordinary write.
+        path = dict(st_dev=1,st_ino=2,st_mode=0o100666,st_nlink=1,st_size=5,
+                    st_birthtime_ns=10,st_ctime_ns=10,st_mtime_ns=20)
+        opened = dict(path,st_ctime_ns=30)
+        windows = runpy.run_path(str(CODE/"tools/windows_fs.py"))
+        windows["locked_file"] = lambda _:nullcontext(Mock())
+        r = SimpleNamespace(boundary=dict(windows=windows))
+        def check(first=opened,last=opened,current=path):
+            with patch.object(scratch,"child",return_value=SimpleNamespace(**current)), \
+                 patch.object(scratch.os,"fstat",side_effect=[SimpleNamespace(**first),SimpleNamespace(**last)]):
+                with scratch.checked_file(r,Path("reader"),"data.json",SimpleNamespace(**path)):
+                    pass
+        check()
+        for field in path:
+            with self.subTest(field=field):
+                if field!="st_ctime_ns":
+                    with self.assertRaises(scratch.Refused):
+                        check(first=dict(opened,**{field:opened[field]+1}))
+                with self.assertRaises(scratch.Refused):
+                    check(last=dict(opened,**{field:opened[field]+1}))
+                with self.assertRaises(scratch.Refused):
+                    check(current=dict(path,**{field:path[field]+1}))
+
+    def test_scratch_checks_published_file_and_refuses_same_bytes_replacement(self):
+        from types import SimpleNamespace
+        import scratch
+        boundary = runpy.run_path(str(CODE/"tools/boundary.py"))
+        r = SimpleNamespace(boundary=boundary)
+        folder = Path.home()/"reader"
+        folder.mkdir(mode=0o700)
+        name = "reader-0001.json"
+        path = folder/name
+        data = b'{"ok":true}'
+        def publish():
+            tmp = folder/"saved.tmp"
+            with os.fdopen(os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),"wb") as file:
+                file.write(data)
+            os.replace(tmp,path)
+        publish()
+        with scratch.pinned(folder,folder.lstat(),boundary["windows"]) as parent:
+            original = scratch.child(parent,name)
+            with scratch.checked_file(r,parent,name,original) as source:
+                self.assertEqual(source.read(),data)
+            publish()
+            with self.assertRaises(scratch.Refused):
+                with scratch.checked_file(r,parent,name,original):
+                    self.fail("replaced file was exposed")
+
     def test_document_key_equivalence(self):
         from itertools import product
         store = runpy.run_path(str(CODE/"tools/research.py"))

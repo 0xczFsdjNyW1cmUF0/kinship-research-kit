@@ -40,6 +40,14 @@ if os.name == "nt":
         token.Close()
 
 
+def input_identity(info):
+    """Use only fields with the same meaning on a Windows path and handle."""
+    # CPython 3.13 can report CreationTime as path ctime and ChangeTime
+    # as handle ctime. Compare creation across APIs and ctime within each.
+    return (info.st_dev,info.st_ino,info.st_mode,info.st_nlink,info.st_size,
+            info.st_mtime_ns,info.st_birthtime_ns)
+
+
 def local_path(path):
     if not re.fullmatch(r"[a-zA-Z]:", path.drive) or not path.is_absolute():
         raise ValueError("local absolute Windows path required")

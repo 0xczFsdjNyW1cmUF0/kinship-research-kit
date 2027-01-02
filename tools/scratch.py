@@ -210,10 +210,19 @@ def checked_file(r, parent, name, expected):
         r.boundary["restricted"](expected)
         stream = os.fdopen(os.open(name,os.O_NOFOLLOW|os.O_RDONLY|os.O_NONBLOCK,dir_fd=parent),"rb")
     with stream as src:
-        require(stamp(os.fstat(src.fileno()))==stamp(expected))
+        opened = os.fstat(src.fileno())
+        if windows:
+            identity = windows["input_identity"]
+            require(expected.st_nlink==1 and identity(opened)==identity(expected))
+            require(stamp(child(parent,name))==stamp(expected))
+        else:
+            require(stamp(opened)==stamp(expected))
         yield src
         current = child(parent,name)
         require(stamp(current)==stamp(expected) and current.st_nlink==1)
+        if windows:
+            after = os.fstat(src.fileno())
+            require(stamp(after)==stamp(opened) and identity(after)==identity(current)==identity(expected))
 
 
 def snapshots(r, pins):
