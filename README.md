@@ -52,7 +52,7 @@ Use Kit with [ex-ussr-kinship-research](https://github.com/DenisSergeevitch/ex-u
 
 ## What the agent saves and what it costs
 
-**On 50,000 synthetic files, five questions took 6.1 s in one verified search session versus 9.5 s for five scans.** For a separate two-term search, the Kit response used 889 tokens versus 5,071 for whole matching files, about 82% less. Matching lines alone used 717. These figures measure what the agent reads at that step.
+**On 50,000 synthetic files, five questions took 6.4 s in one verified search session versus 8.7 s for five scans.** For a separate two-term search, the Kit response used 889 tokens versus 5,071 for whole matching files, about 82% less. Matching lines alone used 717. These figures measure what the agent reads at that step.
 
 **Two shifts, one interrupted search.** The skill already resumes a saved search. In a six-task trial with skill 1.93.0, all three pairs retrieved 174 index entries once, found four leads and excluded two namesakes. Kit also recorded four search receipts, queued a request for the missing original and flagged the outstanding CSV reconciliation. No index hit counted as a page read.
 
@@ -65,13 +65,13 @@ We measured RC.6 with the same skill 1.93.0 output on a shared Debian x86-64 VM.
 
 | Files | Full files | Lines | Kit | Scan | Kit batch | 5 scans | Kit session |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 4951 | 711 | 877 | 79 | 362 | 325 | 383 |
-| 10000 | 5071 | 717 | 889 | 359 | 1391 | 1804 | 1459 |
-| 50000 | 5071 | 717 | 889 | 1687 | 6128 | 9499 | 6115 |
+| 1000 | 4951 | 711 | 877 | 76 | 400 | 384 | 502 |
+| 10000 | 5071 | 717 | 889 | 315 | 1252 | 2114 | 1777 |
+| 50000 | 5071 | 717 | 889 | 1637 | 5888 | 8701 | 6411 |
 
 <!-- KRK benchmark 0.1.0-rc.6 -->
 
-For five questions, the verified session saved **19% of the scan time on 10,000 files and 36% on 50,000**. It took 18% longer on 1,000 files. Scanning was quicker for two terms together at all three sizes. Kit checks the revision and the matching files. Results vary with hardware, load and archive contents. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
+For five questions, the verified session saved **16% of the scan time on 10,000 files and 26% on 50,000**. It took 31% longer on 1,000 files. Scanning was quicker for two terms together at all three sizes. Kit checks the revision and the matching files. Results vary with hardware, load and archive contents. [Method](GUIDE.en.md) · [Raw measurements](examples/benchmark.json)
 
 </details>
 
